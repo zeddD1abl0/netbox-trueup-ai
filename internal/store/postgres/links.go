@@ -49,7 +49,7 @@ func (s *Store) ChangeLinks(ctx context.Context, by audit.By, run store.LinkRun,
 		}
 		for _, l := range loads {
 			if _, err := q.LockSource(ctx, l.Source); errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("source %s: %w: it was never fetched", l.Source, store.ErrSnapshotChanged)
+				return fmt.Errorf("source %s: %w: it has no record, so it was never fetched, or was removed meanwhile", l.Source, store.ErrSnapshotChanged)
 			} else if err != nil {
 				return fmt.Errorf("source %s: %w", l.Source, err)
 			}

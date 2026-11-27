@@ -80,7 +80,7 @@ const (
 	// which one it is to follow needs choosing: Decision.Sources names them.
 	WhySeveralSources Why = "several_sources"
 	// WhyFollowsOther is an object managed already, following another
-	// definition, or NetBox: Decision.Link says what.
+	// definition than those compared, or NetBox: Decision.Link says what.
 	WhyFollowsOther Why = "follows_other"
 	// WhyLinkedElsewhere is an object whose definition is followed by a link
 	// to another NetBox object than it matches now, or matches none.
@@ -207,8 +207,11 @@ func (o Object) check() error {
 //     follows what it follows until a person switches it.
 //
 // An object is managed when a link is to its NetBox object, or a link or
-// request follows one of its definitions. It returns an error, deciding
-// nothing, for an object that isn't as compare gives one.
+// request follows one of its definitions, or, if neither, when a link or
+// request recorded its identity: one that follows another source's
+// definition, not compared, or a file since moved, which must not get a
+// second. It returns an error, deciding nothing, for an object that isn't as
+// compare gives one.
 func Import(objects []Object, links []store.Link) ([]Decision, error) {
 	ix := indexLinks(links)
 	out := make([]Decision, len(objects))
@@ -217,6 +220,9 @@ func Import(objects []Object, links []store.Link) ([]Decision, error) {
 			return nil, err
 		}
 		claims := ix.claiming(o)
+		if len(claims) == 0 {
+			claims = ix.byIdentity[identity{o.Type, o.Object}]
+		}
 		switch {
 		case len(claims) > 1:
 			out[i] = Decision{Action: ActionRefused, Why: WhyTwoLinks, Others: claims}
@@ -233,14 +239,17 @@ func Import(objects []Object, links []store.Link) ([]Decision, error) {
 // claims does.
 func importManaged(o Object, l store.Link) Decision {
 	if l.Requested() {
-		switch o.Outcome {
-		case compare.Candidate:
+		switch {
+		case !slices.Contains(o.Definitions, l.Follows):
+			// Found by its identity: it follows a definition this import
+			// didn't compare, which a plan creates the object from.
+			return Decision{Action: ActionAlreadyRequested, Why: WhyFollowsOther, Link: l}
+		case o.Outcome == compare.Candidate:
 			linked := l
 			linked.NetBoxID, linked.Object = o.NetBoxID, o.Object
 			return Decision{Action: ActionLinked, Link: linked, Change: &store.LinkChange{Link: linked, Name: o.Name}}
-		case compare.Conflict:
+		case o.Outcome == compare.Conflict:
 			return Decision{Action: ActionAlreadyRequested, Why: WhyConflict, Link: l}
-		case compare.Absent:
 		}
 		return Decision{Action: ActionAlreadyRequested, Link: l}
 	}

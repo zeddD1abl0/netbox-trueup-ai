@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store/engine"
+	trueupsync "github.com/zeddD1abl0/netbox-trueup-ai/internal/sync"
 )
 
 // linksOut decodes what import, follow and unlink print as JSON.
@@ -347,6 +349,11 @@ func TestImportChoosesWhatItNames(t *testing.T) {
 	if diff := cmp.Diff([]string{"Netgear GS105: already_linked"}, actions(out)); diff != "" {
 		t.Errorf("--manufacturer with --model (-want +got):\n%s", diff)
 	}
+	// Exit 4 for a name nothing defines says what was refused too.
+	r := runCLIApp(t, nil, configure, env, "import", "--manufacturer", "NETGEAR", "--manufacturer", "Nope")
+	if r.code != exitLinksProblems || !strings.Contains(r.stderr, `no source read defines the manufacturer "Nope"; 1 of the 2 objects chosen were refused`) {
+		t.Errorf("exit code %d\nstderr: %s", r.code, r.stderr)
+	}
 	// A name nothing defines: the rest is imported, but the exit code says
 	// so.
 	out = runLinks(t, configure, env, exitLinksProblems, "import", "--model", "GS105", "--model", "GS999")
@@ -364,7 +371,7 @@ func TestImportAcrossSources(t *testing.T) {
 	if diff := cmp.Diff([]string{"Netgear GS105: refused (several_sources)"}, actions(out)); diff != "" {
 		t.Errorf("both (-want +got):\n%s", diff)
 	}
-	if r := out.Objects[0].Reasons; len(r) != 1 || r[0] != `defined by lib and ours: import it from one, as in 'netbox-trueup-ai import lib --manufacturer "Netgear" --model "GS105"'` {
+	if r := out.Objects[0].Reasons; len(r) != 1 || r[0] != `defined by lib and ours; to import it from one: netbox-trueup-ai import lib --manufacturer 'Netgear' --model 'GS105'` {
 		t.Errorf("reasons = %q", r)
 	}
 	if links := storedLinks(t, dataDir); len(links) != 0 {
@@ -386,7 +393,7 @@ func TestImportAcrossSources(t *testing.T) {
 		t.Errorf("lib (-want +got):\n%s", diff)
 	}
 	if r := out.Objects[0].Reasons; len(r) != 1 || !strings.Contains(r[0], "following ours (device-types/Ours/GS105.yaml)") ||
-		!strings.Contains(r[0], `'netbox-trueup-ai follow SOURCE --manufacturer "Netgear" --model "GS105"' switches it`) {
+		!strings.HasSuffix(r[0], `; to switch it: netbox-trueup-ai follow SOURCE --manufacturer 'Netgear' --model 'GS105'`) {
 		t.Errorf("reasons = %q", r)
 	}
 	r := runCLIApp(t, nil, configure, env, "import", "lib", "--model", "GS105")
@@ -446,8 +453,15 @@ func TestImportLinksARequestNetBoxHasNow(t *testing.T) {
 		!strings.Contains(string(events[1].Details), `"requested_at":`) {
 		t.Errorf("events = %q", eventsText(events))
 	}
-	// follow --netbox can't take a request, but can a link.
+	// GS105 deleted from NetBox: the link stays, to #10, which the table
+	// shows, though the definition matches nothing now.
 	nb.setDeviceTypes(all[1:])
+	r := runCLIApp(t, nil, configure, env, "import", "--model", "GS105")
+	if r.code != exitOK || !strings.Contains(r.stdout, "\nmanaged  device type  Netgear       GS105  #10     lib ") ||
+		!strings.Contains(r.stdout, "is followed by the link to NetBox's #10, though it matches nothing in NetBox now") {
+		t.Errorf("import, GS105 gone: exit code %d\n%s", r.code, r.stdout)
+	}
+	// follow --netbox can't take a request, but can a link.
 	runLinks(t, configure, env, exitOK, "import", "--model", "NE8000-X8")
 	out = runLinks(t, configure, env, exitOK, "follow", "--netbox", "--all")
 	if diff := cmp.Diff([]string{"Netgear GS105: switched", "Huawei NE8000-X8: switched"}, actions(out)); diff != "" {
@@ -460,16 +474,19 @@ func TestFollowRefuses(t *testing.T) {
 	nb := libraryNetBox(t)
 	env, dataDir, configure := twoSourcesEnv(t, nb, nil, map[string]string{"GS105.yaml": oursGS105(t), "NE8000-X8.yaml": gs105As(t, "GS108", "netgear-gs108")})
 	runLinks(t, configure, env, exitOK, "import", "lib", "--model", "GS510TLP")
-	// Nothing chosen is linked, and a request can't follow NetBox.
+	// Nothing chosen is linked, which is listed, since it was named; and a
+	// request can't follow NetBox.
 	out := runLinks(t, configure, env, exitLinksProblems, "follow", "ours", "--model", "GS105")
-	if len(out.Objects) != 0 || out.Counts["not_linked"] != 1 || len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0].Message, "nothing chosen is linked or requested") {
-		t.Errorf("not linked: %+v", out)
+	if diff := cmp.Diff([]string{"Netgear GS105: not_linked"}, actions(out)); diff != "" || out.Counts["not_linked"] != 1 || len(out.Warnings) != 1 ||
+		!strings.Contains(out.Warnings[0].Message, "nothing chosen is linked or requested") ||
+		out.Objects[0].Reasons[0] != `nothing links or requests it, so follow left it out; to import it: netbox-trueup-ai import --manufacturer 'Netgear' --model 'GS105'` {
+		t.Errorf("not linked (-want +got):\n%s\n%+v", diff, out)
 	}
 	out = runLinks(t, configure, env, exitLinksRefused, "follow", "--netbox", "--model", "GS510TLP")
 	if diff := cmp.Diff([]string{"NETGEAR GS510TLP: refused (request_not_netbox)"}, actions(out)); diff != "" {
 		t.Errorf("a request (-want +got):\n%s", diff)
 	}
-	if r := out.Objects[0].Reasons; len(r) != 1 || !strings.Contains(r[0], `'netbox-trueup-ai unlink --manufacturer "NETGEAR" --model "GS510TLP"' withdraws it`) {
+	if r := out.Objects[0].Reasons; len(r) != 1 || !strings.HasSuffix(r[0], `; to withdraw it: netbox-trueup-ai unlink --manufacturer 'NETGEAR' --model 'GS510TLP'`) {
 		t.Errorf("reasons = %q", r)
 	}
 	// A name the source doesn't define.
@@ -598,7 +615,7 @@ func TestImportRecordsNothingWhenASourceCantBeRead(t *testing.T) {
 		t.Errorf("import = %+v", out)
 	}
 	r := runCLIApp(t, nil, configure, env, "import", "--model", "GS105")
-	if !strings.Contains(r.stderr, "nothing was imported, since source other couldn't be read: name the sources to import from") {
+	if !strings.Contains(r.stderr, "nothing was imported, since source other couldn't be read: fetch it with 'netbox-trueup-ai source fetch', or leave it out by naming the sources to import from") {
 		t.Errorf("stderr: %s", r.stderr)
 	}
 	if links := storedLinks(t, dataDir); len(links) != 0 {
@@ -638,6 +655,90 @@ func TestImportRecordsNothingWhenTheSourceIsLoadedAgain(t *testing.T) {
 	}
 }
 
+// TestImportFindsRequestsByTheirObject checks that an object requested from
+// one source isn't requested again, or linked beside its request, when
+// another source's definition alone is compared.
+func TestImportFindsRequestsByTheirObject(t *testing.T) {
+	t.Parallel()
+	nb := libraryNetBox(t)
+	all := slices.Clone(nb.deviceTypes)
+	nb.setDeviceTypes(all[1:])
+	env, dataDir, configure := twoSourcesEnv(t, nb, nil, map[string]string{"GS105.yaml": oursGS105(t)})
+	runLinks(t, configure, env, exitOK, "import", "lib", "--model", "GS105")
+	out := runLinks(t, configure, env, exitOK, "import", "ours", "--model", "GS105")
+	if diff := cmp.Diff([]string{"Netgear GS105: already_requested (follows_other)"}, actions(out)); diff != "" {
+		t.Errorf("absent (-want +got):\n%s", diff)
+	}
+	if r := out.Objects[0].Reasons; len(r) != 1 || !strings.HasPrefix(r[0], "requested already, following lib (device-types/Netgear/GS105.yaml); to switch it: ") {
+		t.Errorf("reasons = %q", r)
+	}
+	// NetBox has it now: ours' definition doesn't link it beside lib's request.
+	nb.setDeviceTypes(all)
+	out = runLinks(t, configure, env, exitOK, "import", "ours", "--model", "GS105")
+	if diff := cmp.Diff([]string{"Netgear GS105: already_requested (follows_other)"}, actions(out)); diff != "" {
+		t.Errorf("in NetBox (-want +got):\n%s", diff)
+	}
+	if links := storedLinks(t, dataDir); len(links) != 1 || !links[0].Requested() || links[0].Follows.Source != "lib" {
+		t.Errorf("links = %+v", links)
+	}
+	// lib's definition links it, in place.
+	out = runLinks(t, configure, env, exitOK, "import", "lib", "--model", "GS105")
+	if diff := cmp.Diff([]string{"Netgear GS105: linked"}, actions(out)); diff != "" {
+		t.Errorf("lib (-want +got):\n%s", diff)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"PowerEdge R640": `'PowerEdge R640'`,
+		"x$(id)`id`":     `'x$(id)` + "`id`" + `'`,
+		"it's":           `'it'\''s'`,
+		"":               `''`,
+	} {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestFillMade(t *testing.T) {
+	t.Parallel()
+	a := &store.LinkChange{Link: store.Link{ObjectType: "dcim.devicetype"}, Name: "Dell / A"}
+	b := &store.LinkChange{Link: store.Link{ID: 4}, Remove: true, Name: "Dell / B"}
+	decisions := []trueupsync.Decision{{Change: a}, {Action: trueupsync.ActionAlreadyLinked}, {Change: b}}
+	made := []store.LinkChange{{Link: store.Link{ID: 9, ObjectType: "dcim.devicetype"}, Name: "Dell / A"}, {Link: store.Link{ID: 4, NetBoxID: 3}, Remove: true, Name: "Dell / B"}}
+	if err := fillMade(decisions, made); err != nil || decisions[0].Link.ID != 9 || decisions[2].Link.NetBoxID != 3 || decisions[1].Link.ID != 0 {
+		t.Errorf("fillMade = %v, %+v", err, decisions)
+	}
+	for name, made := range map[string][]store.LinkChange{
+		"one short":    made[:1],
+		"one more":     append(slices.Clone(made), made[1]),
+		"out of order": {made[1], made[0]},
+	} {
+		if err := fillMade(slices.Clone(decisions), made); err == nil || !strings.Contains(err.Error(), "please report it") {
+			t.Errorf("%s: fillMade = %v", name, err)
+		}
+	}
+}
+
+// closingStore is a store whose Close fails.
+type closingStore struct{ store.Store }
+
+func (closingStore) Close() error { return errors.New("disk full") }
+
+func TestCloseAfterChanges(t *testing.T) {
+	t.Parallel()
+	err := closeAfterChanges(closingStore{}, linksResult{Recorded: true}, nil)
+	if err == nil || !strings.Contains(err.Error(), "the changes were recorded, but closing the database failed: disk full") {
+		t.Errorf("recorded: %v", err)
+	}
+	err = closeAfterChanges(closingStore{}, linksResult{}, errors.New("NetBox is down"))
+	if err == nil || strings.Contains(err.Error(), "recorded") || !strings.Contains(err.Error(), "NetBox is down") || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("not recorded: %v", err)
+	}
+}
+
 func TestImportStaleLoadSaysWhy(t *testing.T) {
 	t.Parallel()
 	nb := libraryNetBox(t)
@@ -653,8 +754,9 @@ func TestImportStaleLoadSaysWhy(t *testing.T) {
 		})
 	}
 	r := runCLIApp(t, nil, configure, env, "import", "--all")
-	if r.code != exitLinksProblems || !strings.Contains(r.stderr, "nothing was imported: ") || !strings.Contains(r.stderr, "loaded again meanwhile; import again") {
-		t.Errorf("exit code %d\nstderr: %s", r.code, r.stderr)
+	if r.code != exitLinksProblems || !strings.Contains(r.stderr, "nothing was imported: ") || !strings.Contains(r.stderr, "loaded again meanwhile; import again") ||
+		!strings.HasSuffix(r.stdout, "\nWarnings:\n  "+strings.SplitN(strings.TrimPrefix(strings.TrimSpace(r.stderr[strings.LastIndex(r.stderr, "Error: "):]), "Error: "), "; 1 of", 2)[0]+"\n\nNothing was recorded.\n") {
+		t.Errorf("exit code %d\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
 	}
 }
 
@@ -714,5 +816,23 @@ func TestFollowAll(t *testing.T) {
 	r = runCLIApp(t, nil, configure, env, "follow", "lib", "--all")
 	if r.code != exitOK || !strings.Contains(r.stdout, "\n5 objects the source defines among those chosen aren't linked or requested, so follow left them out.\n") {
 		t.Errorf("follow lib --all: exit code %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// TestImportInvalidFilesNameTheirSource checks that an invalid file is
+// reported, with its source, and the rest imported.
+func TestImportInvalidFilesNameTheirSource(t *testing.T) {
+	t.Parallel()
+	nb := libraryNetBox(t)
+	repo, pool, _ := libraryRepo(t, map[string]string{"device-types/Netgear/Bad.yaml": "---\nmanufacturer: Netgear\nmodel: [bad\n"})
+	env, dataDir := sourcesEnv(t, `[{"name":"lib","kind":"git","url":"`+repo+`","format":"devicetype-library"}]`)
+	fetched(t, pool, env)
+	env = append(env, checkEnv(t, nb.srv, checkToken)...)
+	r := runCLIApp(t, nil, trust(pool), env, "import", "--model", "GS105")
+	if r.code != exitLinksProblems || !strings.Contains(r.stderr, "Error: source lib: 1 file is invalid") {
+		t.Errorf("exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+	if links := storedLinks(t, dataDir); len(links) != 1 {
+		t.Errorf("links = %+v", links)
 	}
 }

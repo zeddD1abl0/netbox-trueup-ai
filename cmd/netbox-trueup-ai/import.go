@@ -111,10 +111,7 @@ Exit codes:
 				return err
 			}
 			result, err := a.runImport(cmd.Context(), cfg, sources, sel)
-			if err != nil {
-				return withBranchHint(err)
-			}
-			return writeLinksResult(cmd, out, result)
+			return finishLinks(cmd, out, result, withBranchHint(err))
 		},
 	}
 	addOutputFlag(cmd, &out)
@@ -140,10 +137,11 @@ from now on, which must be the same object: its definition is compared with
 NetBox's main, as "compare" compares it, and must be a candidate for the
 NetBox object the link names, or absent for a request. A file of the same
 source works too, as when a file moves upstream. Objects the source defines
-that nothing links or requests are left out, and counted. A conflict, a
-definition that matches another NetBox object or none, and a request whose
-object NetBox has now ('netbox-trueup-ai import' links it first) are
-refused.
+that nothing links or requests are left out, and counted, and listed when
+named; links of objects the source doesn't define are left as they are. A
+conflict, a definition that matches another NetBox object or none, and a
+request whose object NetBox has now ('netbox-trueup-ai import' links it
+first) are refused.
 
 With --netbox, each link chosen follows NetBox from now on, which means
 "leave it as it is": plans change none of its fields, and the object stays
@@ -191,10 +189,8 @@ Exit codes:
 			}
 			var result linksResult
 			if toNB {
-				if result, err = a.runLinkChange(cmd.Context(), cfg, nil, sel, sync.FollowNetBox); err != nil {
-					return err
-				}
-				return writeLinksResult(cmd, out, result)
+				result, err = a.runLinkChange(cmd.Context(), cfg, nil, sel, sync.FollowNetBox)
+				return finishLinks(cmd, out, result, err)
 			}
 			if len(cfg.Settings.Sources) == 0 {
 				return configError{errors.New("no sources are configured: add them to the sources list in the config file, or set TRUEUP_SOURCES")}
@@ -206,10 +202,8 @@ Exit codes:
 			if err := requireNetBox(cfg.Settings.NetBox); err != nil {
 				return err
 			}
-			if result, err = a.runFollow(cmd.Context(), cfg, sources[0], sel); err != nil {
-				return withBranchHint(err)
-			}
-			return writeLinksResult(cmd, out, result)
+			result, err = a.runFollow(cmd.Context(), cfg, sources[0], sel)
+			return finishLinks(cmd, out, result, withBranchHint(err))
 		},
 	}
 	addOutputFlag(cmd, &out)
@@ -259,10 +253,7 @@ Exit codes:
 				return err
 			}
 			result, err := a.runLinkChange(cmd.Context(), cfg, args, sel, sync.Unlink)
-			if err != nil {
-				return err
-			}
-			return writeLinksResult(cmd, out, result)
+			return finishLinks(cmd, out, result, err)
 		},
 	}
 	addOutputFlag(cmd, &out)
@@ -442,16 +433,12 @@ func (a *app) runFollow(ctx context.Context, cfg *config.Config, source config.S
 // source that defines it.
 func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources []config.Source, sel compareSelection, verb string,
 	decide func([]sync.Object, []store.Link) ([]sync.Decision, error),
-) (_ linksResult, err error) {
+) (result linksResult, err error) {
 	db, _, err := a.openStore(ctx, cfg)
 	if err != nil {
 		return linksResult{}, err
 	}
-	defer func() {
-		if closeErr := db.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-	}()
+	defer func() { err = closeAfterChanges(db, result, err) }()
 	// Who acts, before anything is read.
 	by, err := a.by(ctx)
 	if err != nil {
@@ -467,10 +454,11 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	}
 	scope := found.result.Scope
 	info := c.Info()
-	result := linksResult{
+	result = linksResult{
 		OK: found.result.OK, Scope: &scope,
 		NetBox:   linksNetBoxJSON{URL: info.URL, Version: &info.Version},
 		Sources:  []compareSourceJSON{},
+		Counts:   map[string]int{},
 		Objects:  []linkedObjectJSON{},
 		Warnings: found.result.Warnings,
 		problems: found.result.unknown,
@@ -502,7 +490,9 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 		row.InStep, row.Differing, row.Absent, row.Conflicts = counts.InStep, counts.Differing, counts.Absent, counts.Conflicts
 		if !row.OK {
 			result.OK = false
-			result.problems = append(result.problems, problemSummary(row.InvalidFiles, filelessErrors(row.Problems))...)
+			for _, p := range problemSummary(row.InvalidFiles, filelessErrors(row.Problems)) {
+				result.problems = append(result.problems, "source "+row.Name+": "+p)
+			}
 		}
 		result.Sources = append(result.Sources, row)
 		run.Loads = append(run.Loads, store.SourceLoad{Source: row.Name, Loaded: sc.status.Loaded, LoadedAt: sc.status.LoadedAt})
@@ -512,7 +502,7 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	}
 	if len(unread) > 0 {
 		result.OK = false
-		result.problems = append(result.problems, fmt.Sprintf("nothing was %s, since %s couldn't be read: name the sources to %s from, or fetch it with 'netbox-trueup-ai source fetch'",
+		result.problems = append(result.problems, fmt.Sprintf("nothing was %s, since %s couldn't be read: fetch it with 'netbox-trueup-ai source fetch', or leave it out by naming the sources to %s from",
 			pastTense(verb), sourcesText(unread), verb))
 		return result, nil
 	}
@@ -521,6 +511,14 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	objects, chosen, err := linkObjects(specs, found.objects, follows, sel)
 	if err != nil {
 		return linksResult{}, err
+	}
+	// Each object's comparison is written before anything is recorded, so
+	// that nothing fails once it is.
+	written := make([]linkedObjectJSON, len(chosen))
+	for i, o := range chosen {
+		if written[i], err = objectBase(o); err != nil {
+			return linksResult{}, err
+		}
 	}
 	var decisions []sync.Decision
 	made, err := db.ChangeLinks(ctx, by, run, func(links []store.Link) ([]store.LinkChange, error) {
@@ -534,34 +532,37 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 		result.OK = false
 		// No quote before the error, which can hold JSON (CodeQL's
 		// go/unsafe-quoting).
-		result.problems = append(result.problems, fmt.Sprintf("nothing was %s: %v; %s again, or if a source was fetched meanwhile, run 'netbox-trueup-ai source fetch' first", pastTense(verb), err, verb))
+		msg := fmt.Sprintf("nothing was %s: %v; %s again, or if a source was fetched meanwhile, run 'netbox-trueup-ai source fetch' first", pastTense(verb), err, verb)
+		result.problems = append(result.problems, msg)
+		result.Warnings = append(result.Warnings, warningJSON{Message: msg})
 		return result, nil
 	}
 	if err != nil {
 		return linksResult{}, err
 	}
 	result.Recorded = true
-	fillMade(decisions, made)
+	if err := fillMade(decisions, made); err != nil {
+		return result, err
+	}
 	for i, d := range decisions {
 		// follow leaves out what nothing links or requests, which can be
-		// most of a source: they are only counted.
+		// most of a source: they are counted, and listed only when they
+		// were named.
 		if d.Action == sync.ActionNotLinked {
 			result.notLinked++
-			continue
+			if scope != scopeSelection {
+				continue
+			}
 		}
-		out, err := objectResult(chosen[i], d)
-		if err != nil {
-			return linksResult{}, err
-		}
+		out := written[i]
+		out.Reasons = reasonsText(out.Type, out.Identity, d, &chosen[i])
+		fillDecision(&out, d)
 		result.add(out, d)
 	}
 	if result.notLinked > 0 {
-		if result.Counts == nil {
-			result.Counts = map[string]int{}
-		}
 		result.Counts[string(sync.ActionNotLinked)] = result.notLinked
 	}
-	if result.notLinked > 0 && len(result.Objects) == 0 {
+	if result.notLinked > 0 && result.notLinked == len(decisions) {
 		msg := "nothing chosen is linked or requested: 'netbox-trueup-ai import' imports it first"
 		a.logger.Warn(msg)
 		result.OK = false
@@ -571,15 +572,38 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	return result, nil
 }
 
-// fillMade gives each decision's link the ID and times its change made.
-func fillMade(decisions []sync.Decision, made []store.LinkChange) {
+// fillMade gives each decision's link the ID and times its change made,
+// which ChangeLinks returns in the changes' order.
+func fillMade(decisions []sync.Decision, made []store.LinkChange) error {
 	k := 0
 	for i := range decisions {
-		if decisions[i].Change != nil && k < len(made) {
-			decisions[i].Link = made[k].Link
-			k++
+		c := decisions[i].Change
+		if c == nil {
+			continue
 		}
+		if k >= len(made) || made[k].Name != c.Name || made[k].Remove != c.Remove {
+			return fmt.Errorf("the changes were recorded, but %d were made for the %d decided; please report it", len(made), len(sync.Changes(decisions)))
+		}
+		decisions[i].Link = made[k].Link
+		k++
 	}
+	if k != len(made) {
+		return fmt.Errorf("the changes were recorded, but %d were made for the %d decided; please report it", len(made), k)
+	}
+	return nil
+}
+
+// closeAfterChanges closes the database, and says, if that fails once
+// changes are recorded, that they were.
+func closeAfterChanges(db store.Store, result linksResult, err error) error {
+	closeErr := db.Close()
+	switch {
+	case closeErr == nil:
+		return err
+	case result.Recorded:
+		return errors.Join(err, fmt.Errorf("the changes were recorded, but closing the database failed: %w", closeErr))
+	}
+	return errors.Join(err, closeErr)
 }
 
 // linkObjects returns the objects compared that a command chooses, as
@@ -633,8 +657,9 @@ func auditName(typ string, identity map[string]model.Value) string {
 	return manufacturer + " / " + modelName
 }
 
-// objectResult is an object compared, and what a command did with it.
-func objectResult(o compare.Object, d sync.Decision) (linkedObjectJSON, error) {
+// objectBase is an object compared, as a command's result gives it before
+// what the command did with it.
+func objectBase(o compare.Object) (linkedObjectJSON, error) {
 	head := o
 	head.Rows, head.Columns, head.Definitions = nil, nil, nil
 	raw, err := json.Marshal(head)
@@ -651,8 +676,6 @@ func objectResult(o compare.Object, d sync.Decision) (linkedObjectJSON, error) {
 		Collisions: fields["collisions"], Unresolved: fields["unresolved"], DuplicatedIn: fields["duplicated_in"], Clashes: fields["clashes"],
 		name: objectName(o.Type, o.Identity),
 	}
-	out.Reasons = reasonsText(o.Type, o.Identity, d, &o)
-	fillDecision(&out, d)
 	return out, nil
 }
 
@@ -702,7 +725,10 @@ func (r *linksResult) add(o linkedObjectJSON, d sync.Decision) {
 	if r.Counts == nil {
 		r.Counts = map[string]int{}
 	}
-	r.Counts[string(d.Action)]++
+	// What follow leaves out is counted whether it is listed or not.
+	if d.Action != sync.ActionNotLinked {
+		r.Counts[string(d.Action)]++
+	}
 	if d.Action == sync.ActionRefused {
 		r.refused++
 	}
@@ -712,6 +738,9 @@ func (r *linksResult) add(o linkedObjectJSON, d sync.Decision) {
 // reasonsText says in words why an object was refused, or what else is
 // worth knowing of one left as it was. o is its comparison, or nil.
 func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o *compare.Object) []string {
+	if d.Action == sync.ActionNotLinked {
+		return []string{"nothing links or requests it, so follow left it out; to import it: netbox-trueup-ai import " + selectionFor(typ, identity)}
+	}
 	switch d.Why {
 	case sync.WhyConflict:
 		if o != nil && o.Outcome == compare.Conflict {
@@ -722,11 +751,15 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 		if len(d.Sources) < 2 {
 			return []string{fmt.Sprintf("%s defines it more than once", sourcesText(d.Sources))}
 		}
-		return []string{fmt.Sprintf("defined by %s: import it from one, as in 'netbox-trueup-ai import %s %s'",
+		return []string{fmt.Sprintf("defined by %s; to import it from one: netbox-trueup-ai import %s %s",
 			format.List(d.Sources), d.Sources[0], selectionFor(typ, identity))}
 	case sync.WhyFollowsOther:
-		return []string{fmt.Sprintf("linked already, following %s: 'netbox-trueup-ai follow SOURCE %s' switches it",
-			followsText(d.Link.Follows), selectionFor(typ, identity))}
+		already := "linked already"
+		if d.Link.Requested() {
+			already = "requested already"
+		}
+		return []string{fmt.Sprintf("%s, following %s; to switch it: netbox-trueup-ai follow SOURCE %s",
+			already, followsText(d.Link.Follows), selectionFor(typ, identity))}
 	case sync.WhyLinkedElsewhere:
 		now := "nothing in NetBox"
 		if o != nil && o.NetBoxID != 0 {
@@ -750,21 +783,28 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 		if o != nil {
 			id = o.NetBoxID
 		}
-		return []string{fmt.Sprintf("it is requested, and NetBox has it now, as #%d: 'netbox-trueup-ai import %s' links it first", id, selectionFor(typ, identity))}
+		return []string{fmt.Sprintf("it is requested, and NetBox has it now, as #%d; to link it first: netbox-trueup-ai import %s", id, selectionFor(typ, identity))}
 	case sync.WhyRequestNotNetBox:
-		return []string{fmt.Sprintf("a request can't follow NetBox, which has nothing to create it from: 'netbox-trueup-ai unlink %s' withdraws it", selectionFor(typ, identity))}
+		return []string{"a request can't follow NetBox, which has nothing to create it from; to withdraw it: netbox-trueup-ai unlink " + selectionFor(typ, identity)}
 	}
 	return nil
 }
 
 // selectionFor writes the flags that choose an object, such as
-// --manufacturer "Dell" --model "PowerEdge R640".
+// --manufacturer 'Dell' --model 'PowerEdge R640', each name quoted for a
+// shell, since a source can give it any text.
 func selectionFor(typ string, identity map[string]model.Value) string {
 	manufacturer, modelName := identityCells(typ, identity)
 	if typ == "dcim.manufacturer" {
-		return "--manufacturer " + strconv.Quote(manufacturer)
+		return "--manufacturer " + shellQuote(manufacturer)
 	}
-	return "--manufacturer " + strconv.Quote(manufacturer) + " --model " + strconv.Quote(modelName)
+	return "--manufacturer " + shellQuote(manufacturer) + " --model " + shellQuote(modelName)
+}
+
+// shellQuote quotes s for a POSIX shell, in which nothing between single
+// quotes is special: a single quote itself is written '\”.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // followsText says what a link follows, such as devicetype-library
@@ -811,7 +851,7 @@ func pastTense(verb string) string {
 // without reading NetBox: unlink, and follow --netbox.
 func (a *app) runLinkChange(ctx context.Context, cfg *config.Config, sources []string, sel compareSelection,
 	decide func([]sync.Linked) []sync.Decision,
-) (_ linksResult, err error) {
+) (result linksResult, err error) {
 	url, err := netboxURL(cfg)
 	if err != nil {
 		return linksResult{}, err
@@ -820,11 +860,7 @@ func (a *app) runLinkChange(ctx context.Context, cfg *config.Config, sources []s
 	if err != nil {
 		return linksResult{}, err
 	}
-	defer func() {
-		if closeErr := db.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-	}()
+	defer func() { err = closeAfterChanges(db, result, err) }()
 	by, err := a.by(ctx)
 	if err != nil {
 		return linksResult{}, err
@@ -850,15 +886,17 @@ func (a *app) runLinkChange(ctx context.Context, cfg *config.Config, sources []s
 	if err != nil {
 		return linksResult{}, err
 	}
-	result := linksResult{
-		OK: len(unknown) == 0, Recorded: true, NetBox: linksNetBoxJSON{URL: url},
+	result = linksResult{
+		OK: len(unknown) == 0, Recorded: true, NetBox: linksNetBoxJSON{URL: url}, Counts: map[string]int{},
 		Sources: []compareSourceJSON{}, Objects: []linkedObjectJSON{}, Warnings: []warningJSON{}, problems: unknown,
 	}
 	for _, u := range unknown {
 		a.logger.Warn("a name or source given chooses no link or request", "warning", u)
 		result.Warnings = append(result.Warnings, warningJSON{Message: u})
 	}
-	fillMade(decisions, made)
+	if err := fillMade(decisions, made); err != nil {
+		return result, err
+	}
 	for i, d := range decisions {
 		result.add(linkResult(chosen[i].Linked, chosen[i].identity, d), d)
 	}
@@ -993,7 +1031,11 @@ func writeLinksResult(cmd *cobra.Command, out output, r linksResult) error {
 		return err
 	}
 	if !r.OK {
-		return outcomeError{code: exitLinksProblems, err: errors.New(strings.Join(r.problems, "; "))}
+		problems := r.problems
+		if r.refused > 0 {
+			problems = append(slices.Clone(problems), fmt.Sprintf("%d of the %d objects chosen were refused", r.refused, len(r.Objects)))
+		}
+		return outcomeError{code: exitLinksProblems, err: errors.New(strings.Join(problems, "; "))}
 	}
 	if r.refused > 0 {
 		return outcomeError{code: exitLinksRefused, err: fmt.Errorf("%d of the %d objects chosen were refused", r.refused, len(r.Objects))}
@@ -1001,16 +1043,34 @@ func writeLinksResult(cmd *cobra.Command, out output, r linksResult) error {
 	return nil
 }
 
+// finishLinks prints what a command did and returns the error its exit code
+// needs; or, if the command failed, the error, printing what it did first if
+// it recorded changes, such as when closing the database failed afterwards.
+func finishLinks(cmd *cobra.Command, out output, r linksResult, err error) error {
+	if err == nil {
+		return writeLinksResult(cmd, out, r)
+	}
+	if r.Recorded {
+		if werr := writeLinksResult(cmd, out, r); werr != nil {
+			if _, ok := errors.AsType[outcomeError](werr); !ok {
+				return errors.Join(err, werr)
+			}
+		}
+	}
+	return err
+}
+
 // actionOrder is the order counts are written in.
 var actionOrder = []sync.Action{
 	sync.ActionLinked, sync.ActionRequested, sync.ActionSwitched, sync.ActionUnlinked, sync.ActionWithdrawn,
-	sync.ActionAlreadyLinked, sync.ActionAlreadyRequested, sync.ActionAlready, sync.ActionRefused,
+	sync.ActionAlreadyLinked, sync.ActionAlreadyRequested, sync.ActionAlready, sync.ActionNotLinked, sync.ActionRefused,
 }
 
 var actionWords = map[sync.Action]string{
 	sync.ActionLinked: "linked", sync.ActionRequested: "requested", sync.ActionSwitched: "switched",
 	sync.ActionUnlinked: "unlinked", sync.ActionWithdrawn: "withdrawn", sync.ActionAlreadyLinked: "linked already",
 	sync.ActionAlreadyRequested: "requested already", sync.ActionAlready: "following it already", sync.ActionRefused: "refused",
+	sync.ActionNotLinked: "not linked",
 }
 
 // actionCells are the words the table gives each action.
@@ -1018,6 +1078,7 @@ var actionCells = map[sync.Action]string{
 	sync.ActionLinked: "linked", sync.ActionRequested: "requested", sync.ActionSwitched: "switched",
 	sync.ActionUnlinked: "unlinked", sync.ActionWithdrawn: "withdrawn", sync.ActionAlreadyLinked: "managed",
 	sync.ActionAlreadyRequested: "managed", sync.ActionAlready: "already", sync.ActionRefused: "refused",
+	sync.ActionNotLinked: "not linked",
 }
 
 func writeLinksText(w io.Writer, r linksResult) error {
@@ -1075,10 +1136,17 @@ func writeLinksText(w io.Writer, r linksResult) error {
 			b.WriteString("  " + cell(o.name+": "+strings.Join(o.Reasons, "; ")) + "\n")
 		}
 	}
-	if r.notLinked == 1 {
+	// What follow left out and didn't list.
+	unlisted := r.notLinked
+	for _, o := range r.Objects {
+		if o.Action == sync.ActionNotLinked {
+			unlisted--
+		}
+	}
+	if unlisted == 1 {
 		b.WriteString("\n1 object the source defines among those chosen isn't linked or requested, so follow left it out.\n")
-	} else if r.notLinked > 1 {
-		fmt.Fprintf(&b, "\n%d objects the source defines among those chosen aren't linked or requested, so follow left them out.\n", r.notLinked)
+	} else if unlisted > 1 {
+		fmt.Fprintf(&b, "\n%d objects the source defines among those chosen aren't linked or requested, so follow left them out.\n", unlisted)
 	}
 	if len(r.Warnings) > 0 {
 		b.WriteString("\nWarnings:\n")
@@ -1086,10 +1154,16 @@ func writeLinksText(w io.Writer, r linksResult) error {
 			b.WriteString("  " + cell(warn.Message) + "\n")
 		}
 	}
-	if len(r.Objects) > 0 {
+	switch {
+	case len(r.Objects) > 0:
 		var counts []string
 		for _, action := range actionOrder {
-			if n := r.Counts[string(action)]; n > 0 {
+			n := r.Counts[string(action)]
+			if action == sync.ActionNotLinked {
+				// Those listed: the rest are said above.
+				n -= unlisted
+			}
+			if n > 0 {
 				counts = append(counts, fmt.Sprintf("%d %s", n, actionWords[action]))
 			}
 		}
@@ -1098,7 +1172,9 @@ func writeLinksText(w io.Writer, r linksResult) error {
 			objects = "object"
 		}
 		fmt.Fprintf(&b, "\n%d %s: %s.\n", len(r.Objects), objects, strings.Join(counts, ", "))
-	} else if r.Recorded && r.notLinked == 0 {
+	case !r.Recorded:
+		b.WriteString("\nNothing was recorded.\n")
+	case r.notLinked == 0:
 		b.WriteString("\nNothing was chosen.\n")
 	}
 	if _, err := io.WriteString(w, b.String()); err != nil {
@@ -1191,6 +1267,7 @@ func (a *app) listLinks(ctx context.Context, cfg *config.Config, sources []strin
 		return linksListJSON{}, err
 	}
 	for _, u := range unknown {
+		a.logger.Warn("a name or source given chooses no link or request", "warning", u)
 		out.Warnings = append(out.Warnings, warningJSON{Message: u})
 	}
 	for _, c := range chosen {

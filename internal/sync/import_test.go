@@ -62,6 +62,12 @@ func TestImport(t *testing.T) {
 		{"claimed by two links", object(compare.Candidate, 3, libA, ourA), []store.Link{link(1, 3, store.Follows{}), link(2, 0, ourA)}, sync.Decision{
 			Action: sync.ActionRefused, Why: sync.WhyTwoLinks, Others: []store.Link{link(1, 3, store.Follows{}), link(2, 0, ourA)},
 		}},
+		// Found by the identity they recorded: never a second.
+		{"requested from a source not compared", object(compare.Absent, 0, ourA), []store.Link{request}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyFollowsOther, Link: request}},
+		{"requested from a source not compared, and in NetBox now", object(compare.Candidate, 3, ourA), []store.Link{request}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyFollowsOther, Link: request}},
+		{"requested from a file moved since", object(compare.Absent, 0, libA2), []store.Link{request}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyFollowsOther, Link: request}},
+		{"linked from a source not compared, its object gone", object(compare.Absent, 0, ourA), []store.Link{linked3}, sync.Decision{Action: sync.ActionAlreadyLinked, Why: sync.WhyLinkedElsewhere, Link: linked3}},
+		{"linked following NetBox, its object gone", object(compare.Absent, 0, libA), []store.Link{link(1, 3, store.Follows{})}, sync.Decision{Action: sync.ActionAlreadyLinked, Why: sync.WhyLinkedElsewhere, Link: link(1, 3, store.Follows{})}},
 		{
 			"another type's link to the same ID", object(compare.Candidate, 3, libA),
 			[]store.Link{{ID: 1, ObjectType: "dcim.manufacturer", NetBoxID: 3, Follows: dell, Object: `{"name":"Dell"}`}},

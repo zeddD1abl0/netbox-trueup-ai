@@ -109,8 +109,8 @@ type Store interface {
 	// decides from the links stays true until they are made: two commands
 	// changing one NetBox's links take turns. change runs while the database
 	// is locked for writing, so it must be quick and do no I/O; it isn't
-	// called when a load changed, and an error it returns is returned as it
-	// is, recording nothing. It returns the changes made, in change's order,
+	// called when a load changed, and an error it returns is returned,
+	// wrapped, recording nothing. It returns the changes made, in change's order,
 	// as PrepareLinkChanges returns them, each link added with its ID.
 	ChangeLinks(ctx context.Context, by audit.By, run LinkRun, change func(links []Link) ([]LinkChange, error)) ([]LinkChange, error)
 	// RecordEvents records audit events, all of them or none, for actions
