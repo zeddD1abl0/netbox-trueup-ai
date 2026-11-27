@@ -314,7 +314,8 @@ func (c *Client) Info() Info {
 
 // URLOf returns NetBox's URL as a client for raw gives it in Info.URL,
 // without connecting: what TrueUp records links by, for commands that change
-// links without reading NetBox.
+// links without reading NetBox. Two spellings of one URL that baseURL makes
+// alike give the same.
 func URLOf(raw string) (string, error) {
 	u, err := baseURL(raw)
 	if err != nil {
@@ -324,8 +325,10 @@ func URLOf(raw string) (string, error) {
 }
 
 // baseURL checks NetBox's URL as the netbox.url setting does, since options
-// can come from elsewhere, such as tests, and drops trailing slashes from its
-// path.
+// can come from elsewhere, such as tests, and writes it one way, since links
+// are recorded by it: its scheme and host in lower case, which name the same
+// NetBox in any case, without the scheme's default port, and without
+// trailing slashes on its path.
 func baseURL(raw string) (*url.URL, error) {
 	if problem := config.NetBoxURLProblem(raw); problem != "" {
 		return nil, errors.New("NetBox's URL " + problem)
@@ -333,6 +336,19 @@ func baseURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, errors.New("NetBox's URL can't be read") // NetBoxURLProblem parsed it, so this can't happen
+	}
+	// url.Parse lowers the scheme already.
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+		port = ""
+	}
+	switch {
+	case port != "":
+		u.Host = net.JoinHostPort(host, port)
+	case strings.Contains(host, ":"):
+		u.Host = "[" + host + "]"
+	default:
+		u.Host = host
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawPath = ""

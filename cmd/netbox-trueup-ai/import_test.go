@@ -342,6 +342,11 @@ func TestImportChoosesWhatItNames(t *testing.T) {
 	if links := storedLinks(t, dataDir); len(links) != 4 {
 		t.Errorf("%d links recorded, want 4", len(links))
 	}
+	// With --model, --manufacturer narrows the device types alone.
+	out = runLinks(t, configure, env, exitOK, "import", "--manufacturer", "Netgear", "--model", "GS105")
+	if diff := cmp.Diff([]string{"Netgear GS105: already_linked"}, actions(out)); diff != "" {
+		t.Errorf("--manufacturer with --model (-want +got):\n%s", diff)
+	}
 	// A name nothing defines: the rest is imported, but the exit code says
 	// so.
 	out = runLinks(t, configure, env, exitLinksProblems, "import", "--model", "GS105", "--model", "GS999")
@@ -455,10 +460,10 @@ func TestFollowRefuses(t *testing.T) {
 	nb := libraryNetBox(t)
 	env, dataDir, configure := twoSourcesEnv(t, nb, nil, map[string]string{"GS105.yaml": oursGS105(t), "NE8000-X8.yaml": gs105As(t, "GS108", "netgear-gs108")})
 	runLinks(t, configure, env, exitOK, "import", "lib", "--model", "GS510TLP")
-	// Not linked, and a request can't follow NetBox.
-	out := runLinks(t, configure, env, exitLinksRefused, "follow", "ours", "--model", "GS105")
-	if diff := cmp.Diff([]string{"Netgear GS105: refused (not_linked)"}, actions(out)); diff != "" {
-		t.Errorf("not linked (-want +got):\n%s", diff)
+	// Nothing chosen is linked, and a request can't follow NetBox.
+	out := runLinks(t, configure, env, exitLinksProblems, "follow", "ours", "--model", "GS105")
+	if len(out.Objects) != 0 || out.Counts["not_linked"] != 1 || len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0].Message, "nothing chosen is linked or requested") {
+		t.Errorf("not linked: %+v", out)
 	}
 	out = runLinks(t, configure, env, exitLinksRefused, "follow", "--netbox", "--model", "GS510TLP")
 	if diff := cmp.Diff([]string{"NETGEAR GS510TLP: refused (request_not_netbox)"}, actions(out)); diff != "" {
@@ -482,17 +487,20 @@ func TestUnlink(t *testing.T) {
 	nb := libraryNetBox(t)
 	env, dataDir, _, configure := compareEnv(t, nb)
 	runLinks(t, configure, env, exitLinksRefused, "import", "--all")
-	// With --manufacturer, --model chooses that manufacturer's device types
-	// with the model, as compare does: Huawei has no GS510TLP.
+	// With --model, --manufacturer narrows the device types alone, as the
+	// commands import's notes suggest choose one object: Huawei has no
+	// GS510TLP, and Huawei itself isn't chosen.
 	out := runLinks(t, configure, env, exitLinksProblems, "unlink", "--model", "GS510TLP", "--manufacturer", "Huawei")
-	if diff := cmp.Diff([]string{"Huawei: unlinked"}, actions(out)); diff != "" {
+	if len(out.Objects) != 0 || len(out.Warnings) != 1 ||
+		out.Warnings[0].Message != `no link or request chosen is of a device type with the model "GS510TLP" of the manufacturer "Huawei"` {
+		t.Errorf("unlink = %+v", out)
+	}
+	out = runLinks(t, configure, env, exitOK, "unlink", "--manufacturer", "Huawei", "--model", "NE8000-X8")
+	if diff := cmp.Diff([]string{"Huawei NE8000-X8: unlinked"}, actions(out)); diff != "" {
 		t.Errorf("unlink (-want +got):\n%s", diff)
 	}
-	if len(out.Warnings) != 1 || out.Warnings[0].Message != `no link or request chosen is of a device type with the model "GS510TLP" of the manufacturer "Huawei"` {
-		t.Errorf("warnings = %+v", out.Warnings)
-	}
-	out = runLinks(t, configure, env, exitOK, "unlink", "--model", "GS510TLP", "--model", "NE8000-X8")
-	if diff := cmp.Diff([]string{"Huawei NE8000-X8: unlinked", "NETGEAR GS510TLP: withdrawn"}, actions(out)); diff != "" {
+	out = runLinks(t, configure, env, exitOK, "unlink", "--model", "GS510TLP")
+	if diff := cmp.Diff([]string{"NETGEAR GS510TLP: withdrawn"}, actions(out)); diff != "" {
 		t.Errorf("unlink (-want +got):\n%s", diff)
 	}
 	// What matches nothing is said, and the rest unlinked.
@@ -505,7 +513,7 @@ func TestUnlink(t *testing.T) {
 	gone := withEnv(env, "TRUEUP_SOURCES", `[{"name":"other","kind":"git","url":"https://git.example.com/other.git","format":"devicetype-library"}]`)
 	listed := len(nb.listed("/api/dcim/manufacturers/"))
 	out = runLinks(t, configure, gone, exitOK, "unlink", "lib", "--all")
-	if diff := cmp.Diff([]string{"Netgear: unlinked"}, actions(out)); diff != "" {
+	if diff := cmp.Diff([]string{"Huawei: unlinked", "Netgear: unlinked"}, actions(out)); diff != "" {
 		t.Errorf("unlink lib (-want +got):\n%s", diff)
 	}
 	if got := len(nb.listed("/api/dcim/manufacturers/")); got != listed {
@@ -682,5 +690,29 @@ func TestImportEscapes(t *testing.T) {
 	r := runCLIApp(t, nil, configure, env, "import", "--model", "GS105\u202e")
 	if strings.ContainsRune(r.stdout+r.stderr, '\u202e') {
 		t.Errorf("a name reached the terminal as it is:\n%s%s", r.stdout, r.stderr)
+	}
+}
+
+// TestFollowAll checks that follow --all switches what is linked, and leaves
+// out, counting them, the source's other objects.
+func TestFollowAll(t *testing.T) {
+	t.Parallel()
+	nb := libraryNetBox(t)
+	env, dataDir, configure := twoSourcesEnv(t, nb, nil, map[string]string{"GS105.yaml": oursGS105(t)})
+	runLinks(t, configure, env, exitOK, "import", "ours", "--model", "GS105")
+	out := runLinks(t, configure, env, exitOK, "follow", "lib", "--all")
+	if diff := cmp.Diff([]string{"Netgear GS105: switched"}, actions(out)); diff != "" || out.Counts["not_linked"] != 5 || !out.OK {
+		t.Errorf("follow lib --all (-want +got):\n%s\n%+v", diff, out)
+	}
+	if links := storedLinks(t, dataDir); len(links) != 1 || links[0].Follows.Source != "lib" {
+		t.Errorf("links = %+v", links)
+	}
+	r := runCLIApp(t, nil, configure, env, "follow", "ours", "--all")
+	if r.code != exitOK || !strings.Contains(r.stdout, "\n1 object: 1 switched.\n") {
+		t.Errorf("follow ours --all: exit code %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	r = runCLIApp(t, nil, configure, env, "follow", "lib", "--all")
+	if r.code != exitOK || !strings.Contains(r.stdout, "\n5 objects the source defines among those chosen aren't linked or requested, so follow left them out.\n") {
+		t.Errorf("follow lib --all: exit code %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 }

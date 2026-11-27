@@ -59,6 +59,9 @@ const (
 	// ActionUnlinked is a link removed, and ActionWithdrawn a request.
 	ActionUnlinked  Action = "unlinked"
 	ActionWithdrawn Action = "withdrawn"
+	// ActionNotLinked is an object follow leaves out, since nothing links
+	// or requests it: follow switches only what is managed already.
+	ActionNotLinked Action = "not_linked"
 	// ActionRefused is an object left as it was, for the reason the
 	// decision gives.
 	ActionRefused Action = "refused"
@@ -85,9 +88,6 @@ const (
 	// WhyTwoLinks is an object that two links claim, its NetBox object's
 	// and its definition's: Decision.Others gives them.
 	WhyTwoLinks Why = "two_links"
-	// WhyNotLinked is an object that follow can't switch, since nothing
-	// links or requests it.
-	WhyNotLinked Why = "not_linked"
 	// WhyNotMatched is a linked object whose definition, in the source to
 	// follow, matches another NetBox object, or none.
 	WhyNotMatched Why = "not_matched"
@@ -283,8 +283,9 @@ func importNew(o Object) Decision {
 // as they are. Each object must be managed already, and its definition
 // match what its link names: a candidate for the linked NetBox object, or
 // absent for a request. The link then follows the source's definition. An
-// object nothing claims, a conflict, a definition that matches another NetBox
-// object or none, and a request whose object NetBox has now are refused.
+// object nothing claims is left out (ActionNotLinked), and a conflict, a
+// definition that matches another NetBox object or none, and a request whose
+// object NetBox has now are refused.
 func Follow(objects []Object, links []store.Link) ([]Decision, error) {
 	ix := indexLinks(links)
 	out := make([]Decision, len(objects))
@@ -300,7 +301,7 @@ func Follow(objects []Object, links []store.Link) ([]Decision, error) {
 		}
 		switch {
 		case len(claims) == 0:
-			out[i] = Decision{Action: ActionRefused, Why: WhyNotLinked}
+			out[i] = Decision{Action: ActionNotLinked}
 			continue
 		case len(claims) > 1:
 			out[i] = Decision{Action: ActionRefused, Why: WhyTwoLinks, Others: claims}

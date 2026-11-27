@@ -71,10 +71,10 @@ What to import must be said:
   --manufacturer  that manufacturer, as NetBox would store its name, and its
                   device types; repeat it for more.
   --model         the device types with that model, in every manufacturer,
-                  or in those --manufacturer names; repeat it for more. Their
-                  manufacturers are compared, but not imported: one NetBox
-                  has is referred to and left alone, and a plan creates one
-                  it hasn't got.
+                  or in those --manufacturer names, which then narrows the
+                  device types alone; repeat it for more. Their manufacturers
+                  are compared, but not imported: one NetBox has is referred
+                  to and left alone, and a plan creates one it hasn't got.
   --existing      every object NetBox has that a source defines: what
                   "compare" compares by default.
   --all           every definition: everything NetBox hasn't got is
@@ -139,10 +139,11 @@ With a source, each object chosen follows that source's definition of it
 from now on, which must be the same object: its definition is compared with
 NetBox's main, as "compare" compares it, and must be a candidate for the
 NetBox object the link names, or absent for a request. A file of the same
-source works too, as when a file moves upstream. An object that isn't linked
-or requested, a conflict, a definition that matches another NetBox object or
-none, and a request whose object NetBox has now ('netbox-trueup-ai import'
-links it first) are refused.
+source works too, as when a file moves upstream. Objects the source defines
+that nothing links or requests are left out, and counted. A conflict, a
+definition that matches another NetBox object or none, and a request whose
+object NetBox has now ('netbox-trueup-ai import' links it first) are
+refused.
 
 With --netbox, each link chosen follows NetBox from now on, which means
 "leave it as it is": plans change none of its fields, and the object stays
@@ -153,7 +154,8 @@ the object they recorded, without reading NetBox.
   --manufacturer  that manufacturer, as NetBox would store its name, and its
                   device types; repeat it for more.
   --model         the device types with that model, in every manufacturer,
-                  or in those --manufacturer names; repeat it for more.
+                  or in those --manufacturer names, which then narrows the
+                  device types alone; repeat it for more.
   --all           every one.
 
 Nothing is written to NetBox. Each switch is recorded in the audit log.
@@ -168,8 +170,9 @@ Exit codes:
   3  The configuration is invalid, or netbox.url, or with a source
      netbox.token, isn't set.
   4  Nothing was switched, since the source couldn't be read, or was fetched
-     or loaded again while it was compared; or the rest was switched, but
-     some names match nothing, or some files are invalid.
+     or loaded again while it was compared, or nothing chosen is linked or
+     requested; or the rest was switched, but some names match nothing, or
+     some files are invalid.
   5  Some objects were refused.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -234,7 +237,8 @@ that links whose definition has gone can be unlinked too. NetBox isn't read.
   --manufacturer  that manufacturer, as NetBox would store its name, and its
                   device types; repeat it for more.
   --model         the device types with that model, in every manufacturer,
-                  or in those --manufacturer names; repeat it for more.
+                  or in those --manufacturer names, which then narrows the
+                  device types alone; repeat it for more.
   --all           every one.
 
 Nothing is written to NetBox. Each unlink is recorded in the audit log.
@@ -372,10 +376,11 @@ type linksResult struct {
 	Objects  []linkedObjectJSON  `json:"objects"`
 	Warnings []warningJSON       `json:"warnings"`
 
-	// refused counts the objects refused, for the exit code; problems says
-	// why the result isn't OK.
-	refused  int
-	problems []string
+	// refused counts the objects refused, for the exit code, and notLinked
+	// those follow left out, since nothing links or requests them; problems
+	// says why the result isn't OK.
+	refused, notLinked int
+	problems           []string
 }
 
 type linksNetBoxJSON struct {
@@ -408,8 +413,11 @@ type linkedObjectJSON struct {
 	// knowing.
 	Reasons []string `json:"reasons"`
 
-	// name names it in text.
-	name string
+	// name names it in text, and linkNetBoxID is its link's NetBox object,
+	// or 0 for a request or none, which text shows rather than the object
+	// the comparison matched.
+	name         string
+	linkNetBoxID int64
 }
 
 // runImport compares the sources chosen with NetBox's main, and links or
@@ -535,12 +543,30 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	result.Recorded = true
 	fillMade(decisions, made)
 	for i, d := range decisions {
-		o := chosen[i]
-		out, err := objectResult(o, d)
+		// follow leaves out what nothing links or requests, which can be
+		// most of a source: they are only counted.
+		if d.Action == sync.ActionNotLinked {
+			result.notLinked++
+			continue
+		}
+		out, err := objectResult(chosen[i], d)
 		if err != nil {
 			return linksResult{}, err
 		}
 		result.add(out, d)
+	}
+	if result.notLinked > 0 {
+		if result.Counts == nil {
+			result.Counts = map[string]int{}
+		}
+		result.Counts[string(sync.ActionNotLinked)] = result.notLinked
+	}
+	if result.notLinked > 0 && len(result.Objects) == 0 {
+		msg := "nothing chosen is linked or requested: 'netbox-trueup-ai import' imports it first"
+		a.logger.Warn(msg)
+		result.OK = false
+		result.problems = append(result.problems, msg)
+		result.Warnings = append(result.Warnings, warningJSON{Message: msg})
 	}
 	return result, nil
 }
@@ -573,7 +599,8 @@ func linkObjects(specs []*model.Spec, objects []compare.Object, follows []store.
 	var out []sync.Object
 	var chosen []compare.Object
 	for _, o := range objects {
-		if sel.scope() == scopeSelection && o.Type == "dcim.manufacturer" && !named[text(o.Identity["name"])] {
+		// With --model, --manufacturer narrows the device types alone.
+		if sel.scope() == scopeSelection && o.Type == "dcim.manufacturer" && (len(sel.models) > 0 || !named[text(o.Identity["name"])]) {
 			continue
 		}
 		identity, err := json.Marshal(o.Identity)
@@ -645,6 +672,7 @@ func linkResult(l sync.Linked, identity map[string]model.Value, d sync.Decision)
 
 func fillDecision(out *linkedObjectJSON, d sync.Decision) {
 	out.Action = d.Action
+	out.linkNetBoxID = d.Link.NetBoxID
 	if d.Why != "" {
 		why := d.Why
 		out.Why = &why
@@ -711,8 +739,6 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 			links = append(links, linkText(l))
 		}
 		return []string{fmt.Sprintf("two links claim it, %s: unlink one", format.List(links))}
-	case sync.WhyNotLinked:
-		return []string{"nothing links or requests it: 'netbox-trueup-ai import' imports it"}
 	case sync.WhyNotMatched:
 		now := "matches nothing in NetBox"
 		if o != nil && o.NetBoxID != 0 {
@@ -829,7 +855,7 @@ func (a *app) runLinkChange(ctx context.Context, cfg *config.Config, sources []s
 		Sources: []compareSourceJSON{}, Objects: []linkedObjectJSON{}, Warnings: []warningJSON{}, problems: unknown,
 	}
 	for _, u := range unknown {
-		a.logger.Warn(u)
+		a.logger.Warn("a name or source given chooses no link or request", "warning", u)
 		result.Warnings = append(result.Warnings, warningJSON{Message: u})
 	}
 	fillMade(decisions, made)
@@ -894,11 +920,16 @@ func chooseLinks(specs []*model.Spec, links []store.Link, sources []string, sel 
 		}
 		if named {
 			manufacturer, m := identityCells(l.ObjectType, identity)
-			switch {
-			case l.ObjectType == "dcim.manufacturer" && manufacturers[manufacturer]:
+			// A manufacturer is known if anything linked is of it, as
+			// compare knows one any definition is of.
+			if manufacturers[manufacturer] {
 				usedManufacturers[manufacturer] = true
+			}
+			switch {
+			// With --model, --manufacturer narrows the device types alone.
+			case l.ObjectType == "dcim.manufacturer" && manufacturers[manufacturer] && len(models) == 0:
 			case l.ObjectType == "dcim.devicetype" && (len(manufacturers) == 0 || manufacturers[manufacturer]) && (len(models) == 0 || models[m]):
-				usedManufacturers[manufacturer], usedModels[m] = true, true
+				usedModels[m] = true
 			default:
 				continue
 			}
@@ -1019,8 +1050,8 @@ func writeLinksText(w io.Writer, r linksResult) error {
 		for _, o := range listed {
 			manufacturer, modelName := identityCells(o.Type, o.Identity)
 			netboxID := "-"
-			if o.Follows != nil && o.NetBoxID != nil {
-				netboxID = "#" + strconv.FormatInt(*o.NetBoxID, 10)
+			if o.linkNetBoxID != 0 {
+				netboxID = "#" + strconv.FormatInt(o.linkNetBoxID, 10)
 			}
 			follows, file := "-", "-"
 			if f := o.Follows; f != nil {
@@ -1044,6 +1075,11 @@ func writeLinksText(w io.Writer, r linksResult) error {
 			b.WriteString("  " + cell(o.name+": "+strings.Join(o.Reasons, "; ")) + "\n")
 		}
 	}
+	if r.notLinked == 1 {
+		b.WriteString("\n1 object the source defines among those chosen isn't linked or requested, so follow left it out.\n")
+	} else if r.notLinked > 1 {
+		fmt.Fprintf(&b, "\n%d objects the source defines among those chosen aren't linked or requested, so follow left them out.\n", r.notLinked)
+	}
 	if len(r.Warnings) > 0 {
 		b.WriteString("\nWarnings:\n")
 		for _, warn := range r.Warnings {
@@ -1062,7 +1098,7 @@ func writeLinksText(w io.Writer, r linksResult) error {
 			objects = "object"
 		}
 		fmt.Fprintf(&b, "\n%d %s: %s.\n", len(r.Objects), objects, strings.Join(counts, ", "))
-	} else if r.Recorded {
+	} else if r.Recorded && r.notLinked == 0 {
 		b.WriteString("\nNothing was chosen.\n")
 	}
 	if _, err := io.WriteString(w, b.String()); err != nil {
