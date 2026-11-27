@@ -188,7 +188,7 @@ func TestMigrations(t *testing.T) {
 	}
 	tables := query(t, s.db, "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
 	wantTables := []string{
-		"audit_events", "comparisons", "definition_loads", "definition_problems", "definitions", "goose_db_version",
+		"audit_events", "comparisons", "definition_loads", "definition_problems", "definitions", "goose_db_version", "links",
 		"snapshot_files", "snapshot_skipped", "snapshots", "sources", "sqlite_sequence",
 	}
 	if diff := cmp.Diff(wantTables, tables); diff != "" {
@@ -287,6 +287,40 @@ func TestTargetsMigrationKeepsData(t *testing.T) {
 	check(t, s)
 }
 
+func TestLinksSchema(t *testing.T) {
+	t.Parallel()
+	s, _, err := Open(t.Context(), Options{Path: filepath.Join(t.TempDir(), "trueup.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	storetest.CheckLinksSchema(t, s, func(statement string) error {
+		_, err := s.db.ExecContext(t.Context(), statement)
+		return err
+	})
+}
+
+func TestLinksMigrationKeepsData(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "trueup.db")
+	files, after := storetest.MigrationsUpTo(t, migrationFiles, 6)
+	before, _, err := open(t.Context(), Options{Path: dbPath}, files, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := storetest.FillForLinksMigration(t, before)
+	closeStore(t, before)
+	s, migrated, err := Open(t.Context(), Options{Path: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	if diff := cmp.Diff(after, migrated.Applied); diff != "" {
+		t.Errorf("applied (-want +got):\n%s", diff)
+	}
+	check(t, s)
+}
+
 // sqlOn returns what the shared migration tests need to fill s directly.
 func sqlOn(s *Store) storetest.SQL {
 	return storetest.SQL{Exec: execOn(s), Bytes: func(b []byte) string { return "X'" + hex.EncodeToString(b) + "'" }}
@@ -311,17 +345,17 @@ func TestNewerSchemaRefused(t *testing.T) {
 	}
 	closeStore(t, s)
 	db := rawDB(t, dbPath)
-	if _, err := db.ExecContext(t.Context(), "INSERT INTO goose_db_version (version_id, is_applied) VALUES (7, 1)"); err != nil {
+	if _, err := db.ExecContext(t.Context(), "INSERT INTO goose_db_version (version_id, is_applied) VALUES (8, 1)"); err != nil {
 		t.Fatal(err)
 	}
 
 	_, _, err = Open(t.Context(), Options{Path: dbPath})
 	var tooNew *store.SchemaTooNewError
-	if !errors.As(err, &tooNew) || tooNew.Version != 7 || tooNew.Known != latest(t) {
-		t.Fatalf("Open = %v, want a SchemaTooNewError for version 7 against %d", err, latest(t))
+	if !errors.As(err, &tooNew) || tooNew.Version != 8 || tooNew.Known != latest(t) {
+		t.Fatalf("Open = %v, want a SchemaTooNewError for version 8 against %d", err, latest(t))
 	}
-	if v := query(t, db, "SELECT MAX(version_id) FROM goose_db_version"); !slices.Equal(v, []string{"7"}) {
-		t.Errorf("the schema's version after refusing = %v, want it left at 7", v)
+	if v := query(t, db, "SELECT MAX(version_id) FROM goose_db_version"); !slices.Equal(v, []string{"8"}) {
+		t.Errorf("the schema's version after refusing = %v, want it left at 8", v)
 	}
 }
 

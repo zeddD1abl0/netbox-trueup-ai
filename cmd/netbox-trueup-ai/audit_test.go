@@ -240,7 +240,7 @@ func TestAuditFlags(t *testing.T) {
 	}{
 		{[]string{"--since", "yesterday"}, `--since "yesterday" is neither an RFC 3339 time`},
 		{[]string{"--until", "-5m"}, `--until "-5m" is a duration back from now that is negative`},
-		{[]string{"--action", "source.deleted"}, "--action source.deleted isn't an action TrueUp records; it records source.added, source.new_version, source.reconfigured, source.removed"},
+		{[]string{"--action", "source.deleted"}, "--action source.deleted isn't an action TrueUp records; it records link.added, link.primary_changed, link.removed, request.added, request.withdrawn, source.added, source.new_version, source.reconfigured, source.removed"},
 		{[]string{"--limit", "-1"}, "--limit must be 0, for all, or more, not -1"},
 		{[]string{"extra"}, `takes no arguments, but got "extra"`},
 		{[]string{"--since="}, "--since needs a time"},

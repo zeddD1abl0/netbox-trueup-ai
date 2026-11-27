@@ -2,7 +2,7 @@
 
 This guide takes you from a configuration file to a comparison of [devicetype-library](https://github.com/netbox-community/devicetype-library) with your NetBox: which of the library's manufacturers and device types NetBox already has, which it lacks, and how those it has differ, field by field and component by component.
 
-So far TrueUp only reads. It fetches the library, reads its device types as NetBox's own YAML import would, and compares them with what NetBox holds. Nothing writes to NetBox yet: importing and syncing come in milestone 2 ([roadmap](roadmap.md)). Of a device type's component templates, its console ports, console server ports, power ports, power outlets, interfaces, rear ports, front ports with their mappings to rear ports, module bays and device bays are compared. Inventory items aren't: NetBox has deprecated them in favour of modules, and `list` and `compare` warn about a file that has any, or refuse it if they aren't a list of mappings, as NetBox's import does ([ADR 0028](adr/0028-no-inventory-item-templates.md)).
+So far TrueUp only reads NetBox. It fetches the library, reads its device types as NetBox's own YAML import would, and compares them with what NetBox holds; importing chooses which of them TrueUp is to manage. Nothing writes to NetBox yet: plans and syncing come later in milestone 2 ([roadmap](roadmap.md)). Of a device type's component templates, its console ports, console server ports, power ports, power outlets, interfaces, rear ports, front ports with their mappings to rear ports, module bays and device bays are compared. Inventory items aren't: NetBox has deprecated them in favour of modules, and `list` and `compare` warn about a file that has any, or refuse it if they aren't a list of mappings, as NetBox's import does ([ADR 0028](adr/0028-no-inventory-item-templates.md)).
 
 Every setting mentioned here is described in [configuration.md](configuration.md), and every command's `--help` lists its flags and exit codes.
 
@@ -238,9 +238,65 @@ netbox-trueup-ai compare --branch lab-device-types
 
 `netbox check --branch` checks that every object type can be read through the branch. `compare --branch` compares with what the branch holds, and says so: `NetBox:  https://netbox.example.com, release 4.7.2, branch "lab-device-types" (f3ih5j6p)`. Without `--branch`, and with branching on, it compares with main, even while main is protected, and says `main`. The branch must exist and be ready, or the command exits with 1; if it stops being ready while it is read, such as when someone starts merging it, the command stops with an error that says so. `--branch` with branching off exits with 2.
 
+## Import and link
+
+TrueUp manages only the NetBox objects you import ([ADR 0006](adr/0006-manage-only-linked-objects.md)). Importing an object NetBox has links it: TrueUp manages that NetBox object from then on, following its definition. Importing one NetBox hasn't got requests it, for a plan to create. Nothing is written to NetBox yet: plans, which a person approves, do that.
+
+```sh
+netbox-trueup-ai import --manufacturer Netgear
+```
+
+```text
+NetBox:  https://netbox.example.com, release 4.7.2, main
+
+ACTION     TYPE          MANUFACTURER  MODEL     NETBOX  FOLLOWS             FILE
+linked     manufacturer  Netgear       -         #1      devicetype-library  derived
+linked     device type   Netgear       GS105     #10     devicetype-library  device-types/Netgear/GS105.yaml
+requested  device type   Netgear       GS108     -       devicetype-library  device-types/Netgear/GS108.yaml
+
+Refused:
+  device type Netgear "GS110TP": devicetype-library (device-types/Netgear/GS110TP.yaml): its manufacturer and slug match NetBox's device type #12, Netgear "GS110TPv3"
+
+4 objects: 2 linked, 1 requested, 1 refused.
+```
+
+`import` compares the definitions it is given with NetBox, as `compare` does, and acts on each object's outcome:
+
+| Outcome | Importing it |
+| --- | --- |
+| candidate | links it to the NetBox object it matches |
+| absent | requests it: the next plan creates it, and links it |
+| conflict | refuses it, saying why: settle the clash in NetBox or the source first |
+
+- **Say what to import.** `--manufacturer` imports a manufacturer and its device types, and `--model` device types by model, as `compare` chooses them; repeat either for more. `--model` compares the device types' manufacturers but doesn't import them: a manufacturer NetBox has is left as it is, and a plan creates one it hasn't got. `--existing` imports every object NetBox has that a source defines, what `compare` compares by default: the first import into a NetBox that already holds the library's device types. `--all` imports every definition, requesting everything NetBox hasn't got. `import` alone is refused, since importing changes what TrueUp manages.
+- **Several sources.** An object that two sources define is refused until you choose: `import our-types --model "PowerEdge R640"` imports it from `our-types` alone. Source names narrow what is compared, as for `compare`. A source that can't be read, such as one never fetched, stops the whole import, since it might define any of the objects.
+- **Already managed.** An object linked or requested already is left as it is, following what it follows, and the output says so; `follow` switches it. A request whose object NetBox has now, because someone created it, is linked.
+- **Main, and branches.** A link serves NetBox's main and every branch, since netbox-branching keeps an object's ID in all of them. So `import` compares with main, also with `netbox.branching` on and main protected: importing changes what TrueUp manages, not what NetBox holds ([ADR 0037](adr/0037-link-each-netbox-object-once-for-every-target.md)).
+- **What a link follows.** A link follows its definition's file, whatever the file defines: a model renamed in the library is a rename the next plan makes. A link whose file goes, or whose source is no longer configured, stays until you unlink it.
+- **Exit codes.** 0 when every object chosen was linked or requested, or already was; 4 when nothing was imported, because a source couldn't be read or was fetched or loaded again meanwhile, or when some files are invalid or a name matches nothing (the rest is imported); 5 when some objects were refused. `--output json` prints `objects`, each with `type`, `identity`, its comparison's `outcome`, `netbox_id`, `collisions`, `unresolved`, `duplicated_in` and `clashes`, then `action` (`linked`, `requested`, `already_linked`, `already_requested` or `refused`), `why`, `link`, `follows` and `reasons`, with `counts` by action, `sources` as `compare` gives them, and `recorded`.
+
+### Follow another definition, or NetBox
+
+```sh
+netbox-trueup-ai follow our-types --model "PowerEdge R640"
+netbox-trueup-ai follow --netbox --model "PowerEdge R640"
+```
+
+`follow SOURCE` switches the linked objects chosen, and requests, to that source's definition of them, which must be the same object: a candidate for the NetBox object the link names, or absent, for a request. `follow --netbox` leaves the objects as NetBox has them: plans change none of their fields, but they stay managed, and `import` won't link them again. A request can't follow NetBox, since a plan would have nothing to create it from. Exit codes are those of `import`, with 5 for objects refused, such as one not linked, or whose definition in that source matches another NetBox object.
+
+### Unlink, and list what is linked
+
+```sh
+netbox-trueup-ai unlink --model "PowerEdge R640"
+netbox-trueup-ai unlink old-source --all
+netbox-trueup-ai links
+```
+
+`unlink` stops managing the objects chosen, leaving each in NetBox as it is, and withdraws requests. It chooses by the object each link recorded and, with source names, by the source it follows, configured or not, without reading NetBox, so links whose file or source has gone can be unlinked too. It exits with 4 when a name or source matches nothing. `links` lists the links and requests of the NetBox `netbox.url` names, and counts those of any other NetBox, such as one `netbox.url` named before, which TrueUp leaves alone. `--output json` prints `links`, each with `id`, `type`, `identity`, `state`, `netbox_id`, `follows`, `requested_at` and `linked_at`, `counts`, and `other_netboxes`.
+
 ## See who changed what
 
-Every action that changes what TrueUp manages, what NetBox holds, or what sources TrueUp reads is recorded in an audit log in the database, never changed or deleted ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)). So far that is what fetching changes, with `source fetch`, or with `list` or `compare` and `--fetch`: a source added, its kind, URL or ref changed, a new version fetched, and a source no longer configured removed. Fetching a version TrueUp holds, loading, listing and comparing change nothing that is audited. A command that can't tell who runs it fetches nothing. Importing, planning and applying will be recorded as they arrive.
+Every action that changes what TrueUp manages, what NetBox holds, or what sources TrueUp reads is recorded in an audit log in the database, never changed or deleted ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)). So far that is what fetching changes, with `source fetch`, or with `list` or `compare` and `--fetch`: a source added, its kind, URL or ref changed, a new version fetched, and a source no longer configured removed; and what importing, following and unlinking change: an object linked (`link.added`) or requested (`request.added`), what one follows switched (`link.primary_changed`), and one unlinked (`link.removed`) or a request withdrawn (`request.withdrawn`). Fetching a version TrueUp holds, loading, listing and comparing change nothing that is audited, and nor does importing an object already managed, or one refused. A command that can't tell who runs it fetches and imports nothing. Planning and applying will be recorded as they arrive.
 
 ```sh
 netbox-trueup-ai audit

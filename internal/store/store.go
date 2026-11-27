@@ -96,6 +96,23 @@ type Store interface {
 	// definitions, in every target: main's first, then each branch's by its
 	// schema ID, each sorted by object type, path and identity.
 	Comparisons(ctx context.Context, source string) ([]RecordedComparison, error)
+	// Links returns every recorded link and request, of every NetBox, sorted
+	// by NetBox URL and then ID.
+	Links(ctx context.Context) ([]Link, error)
+	// ChangeLinks changes a NetBox's links, all of the changes or none, and
+	// records each change's audit event (LinkEvent) as by's action, in the
+	// same transaction. It first checks, in the transaction, that each of
+	// the run's loads is still its source's latest (SourceLoad.Check),
+	// returning an error wrapping ErrSnapshotChanged otherwise. Then it
+	// calls change with the NetBox's links as they are, sorted by ID, and
+	// makes the changes it returns (PrepareLinkChanges), so that what change
+	// decides from the links stays true until they are made: two commands
+	// changing one NetBox's links take turns. change runs while the database
+	// is locked for writing, so it must be quick and do no I/O; it isn't
+	// called when a load changed, and an error it returns is returned as it
+	// is, recording nothing. It returns the changes made, in change's order,
+	// as PrepareLinkChanges returns them, each link added with its ID.
+	ChangeLinks(ctx context.Context, by audit.By, run LinkRun, change func(links []Link) ([]LinkChange, error)) ([]LinkChange, error)
 	// RecordEvents records audit events, all of them or none, for actions
 	// that change nothing else TrueUp records, such as a write to NetBox.
 	// It returns an error, recording nothing, if an event isn't as

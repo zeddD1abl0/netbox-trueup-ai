@@ -312,6 +312,17 @@ func (c *Client) Info() Info {
 	return info
 }
 
+// URLOf returns NetBox's URL as a client for raw gives it in Info.URL,
+// without connecting: what TrueUp records links by, for commands that change
+// links without reading NetBox.
+func URLOf(raw string) (string, error) {
+	u, err := baseURL(raw)
+	if err != nil {
+		return "", err
+	}
+	return u.String(), nil
+}
+
 // baseURL checks NetBox's URL as the netbox.url setting does, since options
 // can come from elsewhere, such as tests, and drops trailing slashes from its
 // path.

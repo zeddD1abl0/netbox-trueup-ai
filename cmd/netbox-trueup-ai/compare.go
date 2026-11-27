@@ -443,182 +443,17 @@ func (a *app) runCompare(ctx context.Context, cfg *config.Config, sources []conf
 
 // compareSources reads each source's last fetched version, chooses the
 // definitions to compare, compares them with NetBox, groups them into the
-// objects they define, and records the comparisons. It reads each
-// definition cut down to its unique values first, and whole only once it is
-// chosen: by default, once its unique values, or those of another
-// definition of its object, match a NetBox object, or collide with one. A
+// objects they define (compareObjects), and records the comparisons. A
 // source that can't be read, or whose comparisons can't be recorded, is
 // reported in the result; NetBox and the database failing are errors.
 func (a *app) compareSources(ctx context.Context, cfg *config.Config, db store.Store, c *netbox.Client, sources []config.Source,
 	fetchErrors map[string]string, sel compareSelection, forText bool,
 ) (compareJSON, error) {
-	specs := dcim.Specs()
-	scope := sel.scope()
-	result := compareJSON{
-		OK: true, Scope: scope, Sources: []compareSourceJSON{}, Objects: []objectOut{}, Warnings: []warningJSON{},
-		branching: cfg.Settings.NetBox.Branching,
-	}
-	var compared []sourceCompared
-	for _, s := range sources {
-		row := &compareSourceJSON{Name: s.Name, Format: s.Format, Problems: []problemJSON{}}
-		sc := sourceCompared{row: row}
-		if msg, ok := fetchErrors[s.Name]; ok {
-			a.failSource(row, msg)
-		} else if read, err := a.readSource(ctx, db, cfg, s, scope); err != nil {
-			if ctx.Err() != nil {
-				return compareJSON{}, fmt.Errorf("interrupted while reading source %s: %w", s.Name, ctx.Err())
-			}
-			if _, ok := errors.AsType[sourceProblem](err); !ok {
-				return compareJSON{}, err
-			}
-			a.failSource(row, err.Error())
-		} else {
-			res := read.result
-			row.Ref, row.Version = &read.ref, &read.version
-			row.Files, row.InvalidFiles, row.Definitions = res.Files, res.Invalid, len(res.Definitions)
-			row.OK = readCleanly(res)
-			row.Problems = problemsOf(res.Problems)
-			sc.status, sc.rows = read.status, read.rows
-			// What the rows are kept for is their IDs and keys, and
-			// what a selection finds them by.
-			for i := range sc.rows {
-				sc.rows[i].JSON, sc.rows[i].UniqueValues = nil, nil
-			}
-			sc.unique = make([]compare.Definition, len(res.Definitions))
-			for i, d := range res.Definitions {
-				sc.unique[i] = compare.Definition{Source: s.Name, Definition: d}
-			}
-			if scope == scopeAll {
-				sc.whole = sc.unique
-			}
-		}
-		compared = append(compared, sc)
-	}
-
-	// A name nothing defines, such as a typing mistake, leaves the
-	// comparison short of what was asked for, so the run isn't OK.
-	invalid := slices.ContainsFunc(compared, func(sc sourceCompared) bool { return sc.row.InvalidFiles > 0 })
-	unknown, err := sel.choose(specs, compared)
+	found, err := a.compareObjects(ctx, cfg, db, c, sources, fetchErrors, sel)
 	if err != nil {
 		return compareJSON{}, err
 	}
-	for _, u := range unknown {
-		if u.flag == "manufacturer" {
-			a.logger.Warn("no source read defines the manufacturer", "manufacturer", u.name)
-		} else {
-			a.logger.Warn("no source read defines a device type with the model", "model", u.name, "manufacturers", u.of)
-		}
-		msg := u.message()
-		result.unknown = append(result.unknown, msg)
-		if invalid {
-			msg += "; some files are invalid, and one of them may"
-		}
-		result.Warnings = append(result.Warnings, warningJSON{Message: msg})
-		result.OK = false
-	}
-	// The objects the definitions define, across the sources read: each is
-	// compared with all of its definitions, or not at all
-	// (docs/adr/0032-compare-definitions-across-sources-as-objects.md).
-	// --all and the default scope have chosen every definition.
-	var groups [][]definitionAt
-	if scope != scopeAll {
-		if groups, err = groupDefinitions(specs, compared); err != nil {
-			return compareJSON{}, err
-		}
-	}
-	if scope == scopeSelection {
-		chooseWhole(compared, groups)
-	}
-
-	// NetBox's objects that stand on their own, which the definitions
-	// chosen could match or collide with, read for their unique values.
-	var first []compare.Definition
-	for _, sc := range compared {
-		for _, i := range sc.chosen {
-			first = append(first, sc.unique[i])
-		}
-	}
-	var observed []compare.Observed
-	if len(first) > 0 {
-		var err error
-		if observed, err = readStandalone(ctx, c, specs, first); err != nil {
-			return compareJSON{}, err
-		}
-	}
-	// By default, only what NetBox has is compared: the objects any of
-	// whose definitions' unique values match or collide with a NetBox
-	// object, which their whole definitions do too (compare.UniqueValues).
-	if scope == scopeNetBox && len(first) > 0 {
-		if err := chooseWhatNetBoxHas(specs, compared, groups, first, observed); err != nil {
-			return compareJSON{}, err
-		}
-	}
-	// The unique values have chosen what to read whole: let them go first.
-	for j := range compared {
-		compared[j].unique = nil
-	}
-
-	// The whole of each definition compared, which --all read already.
-	readFailed := false
-	for j := range compared {
-		sc := &compared[j]
-		if sc.row.Version == nil || scope == scopeAll {
-			continue
-		}
-		if err := readChosen(ctx, db, specs, sc); err != nil {
-			if ctx.Err() != nil {
-				return compareJSON{}, fmt.Errorf("interrupted while reading source %s: %w", sc.row.Name, ctx.Err())
-			}
-			if _, ok := errors.AsType[sourceProblem](err); !ok {
-				return compareJSON{}, err
-			}
-			// As a source that couldn't be read at all shows.
-			*sc.row = compareSourceJSON{Name: sc.row.Name, Format: sc.row.Format, Problems: []problemJSON{}}
-			a.failSource(sc.row, err.Error())
-			sc.chosen, sc.matched, sc.whole = nil, nil, nil
-			readFailed = true
-		}
-	}
-	// A source that couldn't be read whole leaves its definitions out: by
-	// default, an object compared for one of them alone isn't compared.
-	if scope == scopeNetBox && readFailed {
-		dropUnmatched(compared, groups)
-	}
-	var defs []compare.Definition
-	for _, sc := range compared {
-		defs = append(defs, sc.whole...)
-	}
-	var results []compare.Result
-	if len(defs) > 0 {
-		children, childrenRead, err := readChildrenOf(ctx, c, specs, defs, observed)
-		if err != nil {
-			return compareJSON{}, err
-		}
-		if results, err = compare.Compare(specs, defs, append(observed, children...)); err != nil {
-			return compareJSON{}, fmt.Errorf("compare with NetBox: %w", err)
-		}
-		// An object whose children weren't read would show every one of
-		// them as missing.
-		for _, r := range results {
-			if s := model.SpecOf(specs, r.Type); s != nil && len(s.Children) > 0 && r.NetBoxID != 0 && !childrenRead[r.Type][r.NetBoxID] {
-				return compareJSON{}, fmt.Errorf("compare with NetBox: the children of NetBox's %s #%d weren't read", typeName(r.Type), r.NetBoxID)
-			}
-		}
-	}
-	info := c.Info()
-	result.NetBox = compareNetBoxJSON{URL: info.URL, Version: info.Version, Branch: branchRef(info)}
-	// To the microsecond, as the database records it.
-	result.ComparedAt = time.Now().UTC().Truncate(time.Microsecond)
-
-	if err := checkResults(compared, results, scope); err != nil {
-		return compareJSON{}, err
-	}
-	// Every result comes from one reading of NetBox, so Objects failing is
-	// TrueUp's own failure.
-	objects, err := compare.Objects(specs, results)
-	if err != nil {
-		return compareJSON{}, fmt.Errorf("compare with NetBox: %w; please report it", err)
-	}
+	result, compared, results, objects, scope := found.result, found.compared, found.results, found.objects, found.result.Scope
 
 	// Each definition's comparison, and each object, is written as JSON,
 	// an object at a time, and then let go, since a result takes more memory
@@ -692,6 +527,199 @@ func (a *app) compareSources(ctx context.Context, cfg *config.Config, db store.S
 		result.objects = objects
 	}
 	return result, nil
+}
+
+// objectsFound is what compareObjects found: the result as far as it goes,
+// without its sources, counts and objects; the sources read, each with the
+// definitions compared; each definition's comparison, in the sources' order
+// and each source's chosen order; and the objects they define, in the order
+// of their first definitions.
+type objectsFound struct {
+	result   compareJSON
+	compared []sourceCompared
+	results  []compare.Result
+	objects  []compare.Object
+}
+
+// compareObjects reads each source's last fetched version, chooses the
+// definitions to compare, compares them with NetBox, and groups them into the
+// objects they define. It reads each definition cut down to its unique values
+// first, and whole only once it is chosen: by default, once its unique
+// values, or those of another definition of its object, match a NetBox
+// object, or collide with one. A source that can't be read is reported in its
+// row; NetBox and the database failing are errors.
+func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.Store, c *netbox.Client, sources []config.Source,
+	fetchErrors map[string]string, sel compareSelection,
+) (objectsFound, error) {
+	specs := dcim.Specs()
+	scope := sel.scope()
+	result := compareJSON{
+		OK: true, Scope: scope, Sources: []compareSourceJSON{}, Objects: []objectOut{}, Warnings: []warningJSON{},
+		branching: cfg.Settings.NetBox.Branching,
+	}
+	var compared []sourceCompared
+	for _, s := range sources {
+		row := &compareSourceJSON{Name: s.Name, Format: s.Format, Problems: []problemJSON{}}
+		sc := sourceCompared{row: row}
+		if msg, ok := fetchErrors[s.Name]; ok {
+			a.failSource(row, msg)
+		} else if read, err := a.readSource(ctx, db, cfg, s, scope); err != nil {
+			if ctx.Err() != nil {
+				return objectsFound{}, fmt.Errorf("interrupted while reading source %s: %w", s.Name, ctx.Err())
+			}
+			if _, ok := errors.AsType[sourceProblem](err); !ok {
+				return objectsFound{}, err
+			}
+			a.failSource(row, err.Error())
+		} else {
+			res := read.result
+			row.Ref, row.Version = &read.ref, &read.version
+			row.Files, row.InvalidFiles, row.Definitions = res.Files, res.Invalid, len(res.Definitions)
+			row.OK = readCleanly(res)
+			row.Problems = problemsOf(res.Problems)
+			sc.status, sc.rows = read.status, read.rows
+			// What the rows are kept for is their IDs and keys, and
+			// what a selection finds them by.
+			for i := range sc.rows {
+				sc.rows[i].JSON, sc.rows[i].UniqueValues = nil, nil
+			}
+			sc.unique = make([]compare.Definition, len(res.Definitions))
+			for i, d := range res.Definitions {
+				sc.unique[i] = compare.Definition{Source: s.Name, Definition: d}
+			}
+			if scope == scopeAll {
+				sc.whole = sc.unique
+			}
+		}
+		compared = append(compared, sc)
+	}
+
+	// A name nothing defines, such as a typing mistake, leaves the
+	// comparison short of what was asked for, so the run isn't OK.
+	invalid := slices.ContainsFunc(compared, func(sc sourceCompared) bool { return sc.row.InvalidFiles > 0 })
+	unknown, err := sel.choose(specs, compared)
+	if err != nil {
+		return objectsFound{}, err
+	}
+	for _, u := range unknown {
+		if u.flag == "manufacturer" {
+			a.logger.Warn("no source read defines the manufacturer", "manufacturer", u.name)
+		} else {
+			a.logger.Warn("no source read defines a device type with the model", "model", u.name, "manufacturers", u.of)
+		}
+		msg := u.message()
+		result.unknown = append(result.unknown, msg)
+		if invalid {
+			msg += "; some files are invalid, and one of them may"
+		}
+		result.Warnings = append(result.Warnings, warningJSON{Message: msg})
+		result.OK = false
+	}
+	// The objects the definitions define, across the sources read: each is
+	// compared with all of its definitions, or not at all
+	// (docs/adr/0032-compare-definitions-across-sources-as-objects.md).
+	// --all and the default scope have chosen every definition.
+	var groups [][]definitionAt
+	if scope != scopeAll {
+		if groups, err = groupDefinitions(specs, compared); err != nil {
+			return objectsFound{}, err
+		}
+	}
+	if scope == scopeSelection {
+		chooseWhole(compared, groups)
+	}
+
+	// NetBox's objects that stand on their own, which the definitions
+	// chosen could match or collide with, read for their unique values.
+	var first []compare.Definition
+	for _, sc := range compared {
+		for _, i := range sc.chosen {
+			first = append(first, sc.unique[i])
+		}
+	}
+	var observed []compare.Observed
+	if len(first) > 0 {
+		var err error
+		if observed, err = readStandalone(ctx, c, specs, first); err != nil {
+			return objectsFound{}, err
+		}
+	}
+	// By default, only what NetBox has is compared: the objects any of
+	// whose definitions' unique values match or collide with a NetBox
+	// object, which their whole definitions do too (compare.UniqueValues).
+	if scope == scopeNetBox && len(first) > 0 {
+		if err := chooseWhatNetBoxHas(specs, compared, groups, first, observed); err != nil {
+			return objectsFound{}, err
+		}
+	}
+	// The unique values have chosen what to read whole: let them go first.
+	for j := range compared {
+		compared[j].unique = nil
+	}
+
+	// The whole of each definition compared, which --all read already.
+	readFailed := false
+	for j := range compared {
+		sc := &compared[j]
+		if sc.row.Version == nil || scope == scopeAll {
+			continue
+		}
+		if err := readChosen(ctx, db, specs, sc); err != nil {
+			if ctx.Err() != nil {
+				return objectsFound{}, fmt.Errorf("interrupted while reading source %s: %w", sc.row.Name, ctx.Err())
+			}
+			if _, ok := errors.AsType[sourceProblem](err); !ok {
+				return objectsFound{}, err
+			}
+			// As a source that couldn't be read at all shows.
+			*sc.row = compareSourceJSON{Name: sc.row.Name, Format: sc.row.Format, Problems: []problemJSON{}}
+			a.failSource(sc.row, err.Error())
+			sc.chosen, sc.matched, sc.whole = nil, nil, nil
+			readFailed = true
+		}
+	}
+	// A source that couldn't be read whole leaves its definitions out: by
+	// default, an object compared for one of them alone isn't compared.
+	if scope == scopeNetBox && readFailed {
+		dropUnmatched(compared, groups)
+	}
+	var defs []compare.Definition
+	for _, sc := range compared {
+		defs = append(defs, sc.whole...)
+	}
+	var results []compare.Result
+	if len(defs) > 0 {
+		children, childrenRead, err := readChildrenOf(ctx, c, specs, defs, observed)
+		if err != nil {
+			return objectsFound{}, err
+		}
+		if results, err = compare.Compare(specs, defs, append(observed, children...)); err != nil {
+			return objectsFound{}, fmt.Errorf("compare with NetBox: %w", err)
+		}
+		// An object whose children weren't read would show every one of
+		// them as missing.
+		for _, r := range results {
+			if s := model.SpecOf(specs, r.Type); s != nil && len(s.Children) > 0 && r.NetBoxID != 0 && !childrenRead[r.Type][r.NetBoxID] {
+				return objectsFound{}, fmt.Errorf("compare with NetBox: the children of NetBox's %s #%d weren't read", typeName(r.Type), r.NetBoxID)
+			}
+		}
+	}
+	info := c.Info()
+	result.NetBox = compareNetBoxJSON{URL: info.URL, Version: info.Version, Branch: branchRef(info)}
+	// To the microsecond, as the database records it.
+	result.ComparedAt = time.Now().UTC().Truncate(time.Microsecond)
+
+	if err := checkResults(compared, results, scope); err != nil {
+		return objectsFound{}, err
+	}
+	// Every result comes from one reading of NetBox, so Objects failing is
+	// TrueUp's own failure.
+	objects, err := compare.Objects(specs, results)
+	if err != nil {
+		return objectsFound{}, fmt.Errorf("compare with NetBox: %w; please report it", err)
+	}
+
+	return objectsFound{result: result, compared: compared, results: results, objects: objects}, nil
 }
 
 // definitionAt is a definition of one of the sources compared: the source,

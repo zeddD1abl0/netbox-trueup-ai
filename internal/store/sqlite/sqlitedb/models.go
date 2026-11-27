@@ -91,6 +91,20 @@ type DefinitionProblem struct {
 	Reason       string
 }
 
+type Link struct {
+	ID          int64
+	NetboxUrl   string
+	ObjectType  string
+	NetboxID    sql.NullInt64
+	Follows     string
+	Source      sql.NullString
+	Path        sql.NullString
+	Identity    sql.NullString
+	Object      string
+	RequestedAt sql.NullString
+	LinkedAt    sql.NullString
+}
+
 type Snapshot struct {
 	Source    string
 	Url       string

@@ -60,6 +60,14 @@ type compareNetBox struct {
 	branchHeaders map[string][]string
 }
 
+// setDeviceTypes changes the device types NetBox has in main, as someone
+// editing NetBox between two commands would.
+func (f *compareNetBox) setDeviceTypes(deviceTypes []map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deviceTypes = deviceTypes
+}
+
 // nbBranch is a branch as netbox-branching's API gives it.
 func nbBranch(id int, name, schemaID, status string) map[string]any {
 	return map[string]any{
@@ -128,6 +136,10 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 		f.queries[r.URL.Path] = append(f.queries[r.URL.Path], q)
 		f.branchHeaders[r.URL.Path] = append(f.branchHeaders[r.URL.Path], header)
 		status := f.branchStatus(header)
+		manufacturers, deviceTypes := f.manufacturers, f.deviceTypes
+		if inBranch {
+			manufacturers, deviceTypes = f.branchManufacturers, f.branchDeviceTypes
+		}
 		f.mu.Unlock()
 		// As netbox-branching's middleware does, before anything but
 		// /api/status/, with Django's plain-text 400.
@@ -141,10 +153,6 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 				_, _ = io.WriteString(w, "Selected branch is not ready.")
 			}
 			return
-		}
-		manufacturers, deviceTypes := f.manufacturers, f.deviceTypes
-		if inBranch {
-			manufacturers, deviceTypes = f.branchManufacturers, f.branchDeviceTypes
 		}
 		var objects []map[string]any
 		switch {
