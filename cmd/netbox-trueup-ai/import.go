@@ -166,7 +166,7 @@ Exit codes:
      chosen, --all is given with another choice, a name given is white
      space alone, or the source isn't a configured source.
   3  The configuration is invalid, or netbox.url, or with a source
-     netbox.token, isn't set.
+     netbox.token, isn't set, or with a source no sources are configured.
   4  Nothing was switched, since the source couldn't be read, or was fetched
      or loaded again while it was compared, or nothing chosen is linked or
      requested; or the rest was switched, but some names match nothing, or
@@ -519,8 +519,11 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	}
 	if len(unread) > 0 {
 		result.OK = false
-		result.problems = append(result.problems, fmt.Sprintf("nothing was %s, since %s couldn't be read: fetch it with 'netbox-trueup-ai source fetch', or leave it out by naming the sources to %s from",
-			pastTense(verb), sourcesText(unread), verb))
+		msg := fmt.Sprintf("nothing was %s, since %s couldn't be read: fetch it with 'netbox-trueup-ai source fetch'", pastTense(verb), sourcesText(unread))
+		if len(found.compared) > len(unread) {
+			msg += ", or leave it out by naming the sources to " + verb + " from"
+		}
+		result.problems = append(result.problems, msg)
 		return result, nil
 	}
 
@@ -558,9 +561,9 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 		return linksResult{}, err
 	}
 	result.Recorded = true
-	if err := fillMade(decisions, made); err != nil {
-		return result, err
-	}
+	// Should what was made not match what was decided, the changes are
+	// recorded all the same: they are listed, as decided, with the error.
+	madeErr := fillMade(decisions, made)
 	for i, d := range decisions {
 		// follow leaves out what nothing links or requests, which can be
 		// most of a source: they are counted, and listed only when they
@@ -578,6 +581,9 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	}
 	if result.notLinked > 0 {
 		result.Counts[string(sync.ActionNotLinked)] = result.notLinked
+	}
+	if madeErr != nil {
+		return result, madeErr
 	}
 	if result.notLinked > 0 && result.notLinked == len(decisions) {
 		msg := "nothing chosen is linked or requested: 'netbox-trueup-ai import' imports it first"
@@ -912,13 +918,11 @@ func (a *app) runLinkChange(ctx context.Context, cfg *config.Config, sources []s
 		a.logger.Warn("a name or source given chooses no link or request", "warning", u)
 		result.Warnings = append(result.Warnings, warningJSON{Message: u})
 	}
-	if err := fillMade(decisions, made); err != nil {
-		return result, err
-	}
+	madeErr := fillMade(decisions, made)
 	for i, d := range decisions {
 		result.add(linkResult(chosen[i].Linked, chosen[i].identity, d), d)
 	}
-	return result, nil
+	return result, madeErr
 }
 
 // netboxURL returns the URL links are recorded by for the NetBox netbox.url

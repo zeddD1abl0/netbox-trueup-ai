@@ -215,7 +215,7 @@ func (o Object) check() error {
 // nothing, for an object that isn't as compare gives one.
 func Import(objects []Object, links []store.Link) ([]Decision, error) {
 	ix := indexLinks(links)
-	claims, err := ix.claimAll(objects)
+	claims, _, err := ix.claimAll(objects)
 	if err != nil {
 		return nil, err
 	}
@@ -241,18 +241,25 @@ type claim struct {
 	byIdentity bool
 }
 
-// claimAll returns what claims each object: the links claiming finds, or,
-// where it finds none, those that recorded the object's identity, but for
-// links claiming finds for another object, which are that object's: a
+// claimAll returns what claims each object: the link to its NetBox object,
+// the links and requests that follow its definitions, and those that
+// recorded its identity, but for any of the last that another object claims
+// by its NetBox object or a definition, which are that object's, since a
 // recorded identity can be stale, as when a file now defines another model.
-func (ix linkIndex) claimAll(objects []Object) ([]claim, error) {
+// More than one is two links claiming one object, which a command refuses.
+// It also returns, by link ID, the object that claims each link by its
+// NetBox object.
+func (ix linkIndex) claimAll(objects []Object) ([]claim, map[int64]int, error) {
 	claims := make([]claim, len(objects))
-	owner := map[int64]int{}
+	owner, byNetBoxID := map[int64]int{}, map[int64]int{}
 	for i, o := range objects {
 		if err := o.check(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		claims[i].links = ix.claiming(o)
+		if l, ok := ix.byObject[objectID{o.Type, o.NetBoxID}]; ok && o.NetBoxID != 0 {
+			byNetBoxID[l.ID] = i
+		}
 		for _, l := range claims[i].links {
 			if _, ok := owner[l.ID]; !ok {
 				owner[l.ID] = i
@@ -260,17 +267,18 @@ func (ix linkIndex) claimAll(objects []Object) ([]claim, error) {
 		}
 	}
 	for i, o := range objects {
-		if len(claims[i].links) > 0 {
-			continue
-		}
+		primary := len(claims[i].links) > 0
 		for _, l := range ix.byIdentity[identity{o.Type, o.Object}] {
-			if j, ok := owner[l.ID]; !ok || j == i {
+			if j, ok := owner[l.ID]; ok && j != i {
+				continue
+			}
+			if !slices.ContainsFunc(claims[i].links, func(c store.Link) bool { return c.ID == l.ID }) {
 				claims[i].links = append(claims[i].links, l)
 			}
 		}
-		claims[i].byIdentity = len(claims[i].links) > 0
+		claims[i].byIdentity = !primary && len(claims[i].links) > 0
 	}
-	return claims, nil
+	return claims, byNetBoxID, nil
 }
 
 // importManaged decides what importing an object that a link or request
@@ -348,13 +356,19 @@ func importNew(o Object) Decision {
 // that follows it already.
 func Follow(objects []Object, links []store.Link) ([]Decision, error) {
 	ix := indexLinks(links)
-	claims, err := ix.claimAll(objects)
+	claims, byNetBoxID, err := ix.claimAll(objects)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]Decision, len(objects))
 	for i, o := range objects {
-		c := claims[i].links
+		// A link another object claims by its NetBox object is that
+		// object's to switch, though this one's definition is what it
+		// follows now, as when the file defines another model upstream.
+		c := slices.DeleteFunc(slices.Clone(claims[i].links), func(l store.Link) bool {
+			j, ok := byNetBoxID[l.ID]
+			return ok && j != i
+		})
 		switch {
 		case len(c) == 0:
 			out[i] = Decision{Action: ActionNotLinked}

@@ -623,8 +623,13 @@ func TestImportRecordsNothingWhenASourceCantBeRead(t *testing.T) {
 	if links := storedLinks(t, dataDir); len(links) != 0 {
 		t.Errorf("links recorded: %+v", links)
 	}
-	// Naming the source that can be read imports from it alone.
+	// Naming the source that can be read imports from it alone; follow of
+	// the other can't leave it out.
 	runLinks(t, configure, env, exitOK, "import", "lib", "--model", "GS105")
+	r = runCLIApp(t, nil, configure, env, "follow", "other", "--all")
+	if r.code != exitLinksProblems || !strings.HasSuffix(strings.TrimSpace(r.stderr), "nothing was switched, since source other couldn't be read: fetch it with 'netbox-trueup-ai source fetch'") {
+		t.Errorf("follow other: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
 }
 
 func TestImportRecordsNothingWhenTheSourceIsLoadedAgain(t *testing.T) {

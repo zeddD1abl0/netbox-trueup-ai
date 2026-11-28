@@ -289,3 +289,50 @@ func TestImportRefreshesARequestsObject(t *testing.T) {
 		t.Errorf("by identity: %+v, %v", got, err)
 	}
 }
+
+// TestClaimsAcrossObjects checks the two cases where objects claim one
+// link in several ways: a link two objects claim, one by its NetBox object
+// and one by the definition it follows, is the first's to switch; and a
+// second request that recorded an object's identity is found beside the one
+// its definition claims, and refused, rather than letting two requests ask
+// for one object.
+func TestClaimsAcrossObjects(t *testing.T) {
+	t.Parallel()
+	// Link L to #5 follows lib's a.yaml, which defines Y now, while X, #5,
+	// moved to a-moved.yaml.
+	l := link(1, 5, libA)
+	l.Object = `{"model":"X"}`
+	x := sync.Object{Type: "dcim.devicetype", Object: `{"model":"X"}`, Name: "Dell / X", Outcome: compare.Candidate, NetBoxID: 5, Definitions: []store.Follows{libA2}}
+	y := sync.Object{Type: "dcim.devicetype", Object: `{"model":"Y"}`, Name: "Dell / Y", Outcome: compare.Absent, Definitions: []store.Follows{libA}}
+	for _, order := range [][]sync.Object{{x, y}, {y, x}} {
+		got, err := sync.Follow(order, []store.Link{l})
+		if err != nil {
+			t.Fatal(err)
+		}
+		byName := map[string]sync.Action{}
+		for i, d := range got {
+			byName[order[i].Name] = d.Action
+		}
+		if diff := cmp.Diff(map[string]sync.Action{"Dell / X": sync.ActionSwitched, "Dell / Y": sync.ActionNotLinked}, byName); diff != "" {
+			t.Errorf("Follow (-want +got):\n%s", diff)
+		}
+	}
+	// import leaves both as they are, Y's note saying whose link follows its
+	// definition.
+	got, err := sync.Import([]sync.Object{x, y}, []store.Link{l})
+	if err != nil || got[0].Action != sync.ActionAlreadyLinked || got[0].Why != sync.WhyFollowsOther || got[1].Action != sync.ActionAlreadyLinked || got[1].Why != sync.WhyLinkedElsewhere {
+		t.Errorf("Import = %+v, %v", got, err)
+	}
+
+	// Request A follows lib's a.yaml, recorded as X, whose model is Y now;
+	// request B follows ours' file, recorded as Y.
+	a, b := link(1, 0, libA), link(2, 0, ourA)
+	a.Object, b.Object = `{"model":"X"}`, `{"model":"Y"}`
+	got, err = sync.Import([]sync.Object{y}, []store.Link{a, b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]sync.Decision{{Action: sync.ActionRefused, Why: sync.WhyTwoLinks, Others: []store.Link{a, b}}}, got); diff != "" {
+		t.Errorf("Import (-want +got):\n%s", diff)
+	}
+}
