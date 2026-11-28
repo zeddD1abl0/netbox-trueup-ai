@@ -854,3 +854,15 @@ func TestImportInvalidFilesNameTheirSource(t *testing.T) {
 		t.Errorf("links = %+v", links)
 	}
 }
+
+func TestLinksResultChosen(t *testing.T) {
+	t.Parallel()
+	r := linksResult{notLinked: 498, Objects: []linkedObjectJSON{{Action: trueupsync.ActionSwitched}, {Action: trueupsync.ActionRefused}}}
+	if n := r.chosen(); n != 500 {
+		t.Errorf("chosen = %d, want 500", n)
+	}
+	r = linksResult{notLinked: 1, Objects: []linkedObjectJSON{{Action: trueupsync.ActionNotLinked}, {Action: trueupsync.ActionRefused}}}
+	if n := r.chosen(); n != 2 {
+		t.Errorf("chosen, listed = %d, want 2", n)
+	}
+}

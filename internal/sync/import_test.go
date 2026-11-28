@@ -336,3 +336,50 @@ func TestClaimsAcrossObjects(t *testing.T) {
 		t.Errorf("Import (-want +got):\n%s", diff)
 	}
 }
+
+// TestFollowRefusesADefinitionTaken checks that follow never switches a link
+// to a definition another follows now, which the database would refuse: as
+// when files move upstream, one now defining what another did.
+func TestFollowRefusesADefinitionTaken(t *testing.T) {
+	t.Parallel()
+	// L1 (#1, model A) follows a.yaml; L2 (#2, model B) follows a-moved.yaml,
+	// which defines A now, B having moved to ours' file.
+	l1, l2 := link(1, 1, libA), link(2, 2, libA2)
+	l2.Object = `{"model":"B"}`
+	a := sync.Object{Type: "dcim.devicetype", Object: `{"model":"A"}`, Name: "Dell / A", Outcome: compare.Candidate, NetBoxID: 1, Definitions: []store.Follows{libA2}}
+	b := sync.Object{Type: "dcim.devicetype", Object: `{"model":"B"}`, Name: "Dell / B", Outcome: compare.Candidate, NetBoxID: 2, Definitions: []store.Follows{ourA}}
+	got, err := sync.Follow([]sync.Object{a, b}, []store.Link{l1, l2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Action != sync.ActionRefused || got[0].Why != sync.WhyDefinitionMoving || got[0].Link != l1 || len(got[0].Others) != 1 || got[0].Others[0] != l2 {
+		t.Errorf("A = %+v", got[0])
+	}
+	if got[1].Action != sync.ActionSwitched || got[1].Link.Follows != ourA {
+		t.Errorf("B = %+v", got[1])
+	}
+	if changes := sync.Changes(got); len(changes) != 1 || changes[0].Link.ID != 2 {
+		t.Errorf("changes = %+v", changes)
+	}
+	// B a conflict, still matching #2 by its identity: its link stays, so
+	// A's switch would never be taken.
+	b.Outcome = compare.Conflict
+	got, err = sync.Follow([]sync.Object{a, b}, []store.Link{l1, l2})
+	if err != nil || got[0].Why != sync.WhyDefinitionFollowed || got[1].Action != sync.ActionRefused || len(sync.Changes(got)) != 0 {
+		t.Errorf("B a conflict: %+v, %v", got, err)
+	}
+	// Nothing claims B's #2: A is claimed by both links, and refused.
+	b.NetBoxID = 0
+	got, err = sync.Follow([]sync.Object{a, b}, []store.Link{l1, l2})
+	if err != nil || got[0].Why != sync.WhyTwoLinks || len(sync.Changes(got)) != 0 {
+		t.Errorf("B unmatched: %+v, %v", got, err)
+	}
+	// A renamed request following its definition records it.
+	r := link(3, 0, libA)
+	renamed := object(compare.Absent, 0, libA)
+	renamed.Object = `{"model":"A2"}`
+	got, err = sync.Follow([]sync.Object{renamed}, []store.Link{r})
+	if err != nil || got[0].Action != sync.ActionAlready || got[0].Change == nil || got[0].Change.Link.Object != `{"model":"A2"}` {
+		t.Errorf("a request renamed: %+v, %v", got, err)
+	}
+}

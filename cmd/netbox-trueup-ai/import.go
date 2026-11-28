@@ -743,6 +743,18 @@ func optionalID(id int64) *int64 {
 	return &id
 }
 
+// chosen counts the objects chosen: those listed, and those follow left out
+// without listing them.
+func (r linksResult) chosen() int {
+	n := len(r.Objects) + r.notLinked
+	for _, o := range r.Objects {
+		if o.Action == sync.ActionNotLinked {
+			n--
+		}
+	}
+	return n
+}
+
 // add adds an object to the result, counting its action.
 func (r *linksResult) add(o linkedObjectJSON, d sync.Decision) {
 	if r.Counts == nil {
@@ -807,6 +819,15 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 			id = o.NetBoxID
 		}
 		return []string{fmt.Sprintf("it is still requested, and NetBox has it now, as #%d; to link it: netbox-trueup-ai import %s %s", id, d.Link.Follows.Source, selectionFor(typ, identity))}
+	case sync.WhyDefinitionFollowed, sync.WhyDefinitionMoving:
+		other := "another link"
+		if len(d.Others) > 0 {
+			other = linkText(d.Others[0])
+		}
+		if d.Why == sync.WhyDefinitionMoving {
+			return []string{fmt.Sprintf("its definition is followed by %s, which this follow switches away: follow again to switch this one", other)}
+		}
+		return []string{fmt.Sprintf("its definition is followed by %s, which stays: switch or unlink that one first", other)}
 	case sync.WhyRequestNotNetBox:
 		return []string{"a request can't follow NetBox, which has nothing to create it from; to withdraw it: netbox-trueup-ai unlink " + selectionFor(typ, identity)}
 	}
@@ -1055,12 +1076,12 @@ func writeLinksResult(cmd *cobra.Command, out output, r linksResult) error {
 	if !r.OK {
 		problems := r.problems
 		if r.refused > 0 {
-			problems = append(slices.Clone(problems), fmt.Sprintf("%d of the %d objects chosen were refused", r.refused, len(r.Objects)))
+			problems = append(slices.Clone(problems), fmt.Sprintf("%d of the %d objects chosen were refused", r.refused, r.chosen()))
 		}
 		return outcomeError{code: exitLinksProblems, err: errors.New(strings.Join(problems, "; "))}
 	}
 	if r.refused > 0 {
-		return outcomeError{code: exitLinksRefused, err: fmt.Errorf("%d of the %d objects chosen were refused", r.refused, len(r.Objects))}
+		return outcomeError{code: exitLinksRefused, err: fmt.Errorf("%d of the %d objects chosen were refused", r.refused, r.chosen())}
 	}
 	return nil
 }

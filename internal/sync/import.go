@@ -98,6 +98,12 @@ const (
 	// WhyRequestNotNetBox is a request asked to follow NetBox, which would
 	// leave a plan nothing to create it from.
 	WhyRequestNotNetBox Why = "request_not_netbox"
+	// WhyDefinitionFollowed is a switch to a definition another link or
+	// request follows now, which stays as it is: Decision.Others gives it.
+	// WhyDefinitionMoving is one whose other link this follow switches
+	// away: running follow again takes it.
+	WhyDefinitionFollowed Why = "definition_followed"
+	WhyDefinitionMoving   Why = "definition_moving"
 )
 
 // Decision is what a command does with one object.
@@ -207,12 +213,14 @@ func (o Object) check() error {
 //   - any other object managed already is left as it is: a link or request
 //     follows what it follows until a person switches it.
 //
-// An object is managed when a link is to its NetBox object, or a link or
-// request follows one of its definitions, or, if neither, when a link or
-// request recorded its identity: one that follows another source's
+// An object is managed when a link is to its NetBox object, a link or
+// request follows one of its definitions, or one recorded its identity,
+// unless another object claims that one by its NetBox object or a
+// definition (claimAll): such as one that follows another source's
 // definition, not compared, or a file since moved, which must not get a
-// second, and which is left as it is. It returns an error, deciding
-// nothing, for an object that isn't as compare gives one.
+// second. Found by its identity alone, it is left as it is; two claiming one
+// object are refused. It returns an error, deciding nothing, for an object
+// that isn't as compare gives one.
 func Import(objects []Object, links []store.Link) ([]Decision, error) {
 	ix := indexLinks(links)
 	claims, _, err := ix.claimAll(objects)
@@ -385,6 +393,13 @@ func Follow(objects []Object, links []store.Link) ([]Decision, error) {
 			if l.Requested() && o.Outcome == compare.Candidate {
 				d.Why = WhyInNetBox
 			}
+			// A request whose file defines another object now records it,
+			// as import has it record it.
+			if l.Requested() && l.Object != o.Object {
+				refreshed := l
+				refreshed.Object = o.Object
+				d.Link, d.Change = refreshed, &store.LinkChange{Link: refreshed, Name: o.Name}
+			}
 			out[i] = d
 		case o.Outcome == compare.Conflict || len(o.Definitions) != 1:
 			out[i] = Decision{Action: ActionRefused, Why: WhyConflict, Link: l}
@@ -401,7 +416,48 @@ func Follow(objects []Object, links []store.Link) ([]Decision, error) {
 			out[i] = d
 		}
 	}
+	refuseTaken(out, links)
 	return out, nil
+}
+
+// refuseTaken refuses each switch to a definition that another link or
+// request follows now, which one link at a time can follow: as when files
+// move upstream and one now defines what another did. Should this follow
+// switch the other away, following again takes it.
+func refuseTaken(out []Decision, links []store.Link) {
+	holders := map[followed]store.Link{}
+	for _, l := range links {
+		if !l.Follows.NetBox() {
+			holders[followed{l.ObjectType, l.Follows}] = l
+		}
+	}
+	byID := make(map[int64]store.Link, len(links))
+	for _, l := range links {
+		byID[l.ID] = l
+	}
+	// First what is refused, so that what still leaves is known.
+	taken := map[int]store.Link{}
+	for i, d := range out {
+		if d.Action != ActionSwitched || d.Link.Follows.NetBox() {
+			continue
+		}
+		if h, ok := holders[followed{d.Link.ObjectType, d.Link.Follows}]; ok && h.ID != d.Link.ID {
+			taken[i] = h
+		}
+	}
+	leaving := map[int64]bool{}
+	for i, d := range out {
+		if _, refused := taken[i]; d.Action == ActionSwitched && !refused {
+			leaving[d.Link.ID] = true
+		}
+	}
+	for i, h := range taken {
+		why := WhyDefinitionFollowed
+		if leaving[h.ID] {
+			why = WhyDefinitionMoving
+		}
+		out[i] = Decision{Action: ActionRefused, Why: why, Link: byID[out[i].Link.ID], Others: []store.Link{h}}
+	}
 }
 
 // FollowNetBox decides what following NetBox does to links: a link follows
