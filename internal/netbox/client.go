@@ -337,8 +337,14 @@ func baseURL(raw string) (*url.URL, error) {
 	if err != nil {
 		return nil, errors.New("NetBox's URL can't be read") // NetBoxURLProblem parsed it, so this can't happen
 	}
-	// url.Parse lowers the scheme already.
-	host, port := strings.ToLower(u.Hostname()), u.Port()
+	// url.Parse lowers the scheme already. An IPv6 zone, after %, names an
+	// interface, whose name may depend on case.
+	host, port := u.Hostname(), u.Port()
+	if name, zone, ok := strings.Cut(host, "%"); ok {
+		host = strings.ToLower(name) + "%" + zone
+	} else {
+		host = strings.ToLower(host)
+	}
 	if (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
 		port = ""
 	}

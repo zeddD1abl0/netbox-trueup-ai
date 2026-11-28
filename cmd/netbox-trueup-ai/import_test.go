@@ -174,6 +174,8 @@ func TestImportNeedsAScope(t *testing.T) {
 		{[]string{"unlink"}, "say what to unlink"},
 		{[]string{"unlink", "--all", "--model", "GS105"}, "--all chooses every one"},
 		{[]string{"links", "--manufacturer", "\t"}, "--manufacturer needs a name"},
+		{[]string{"unlink", "", "--all"}, `a source needs a name, not ""`},
+		{[]string{"links", " "}, `a source needs a name, not " "`},
 	} {
 		r := runCLIApp(t, nil, configure, env, tt.args...)
 		if r.code != exitUsage || !strings.Contains(r.stderr, tt.want) || r.stdout != "" {
@@ -458,7 +460,7 @@ func TestImportLinksARequestNetBoxHasNow(t *testing.T) {
 	nb.setDeviceTypes(all[1:])
 	r := runCLIApp(t, nil, configure, env, "import", "--model", "GS105")
 	if r.code != exitOK || !strings.Contains(r.stdout, "\nmanaged  device type  Netgear       GS105  #10     lib ") ||
-		!strings.Contains(r.stdout, "is followed by the link to NetBox's #10, though it matches nothing in NetBox now") {
+		!strings.Contains(r.stdout, "linked already, to NetBox's #10, following lib (device-types/Netgear/GS105.yaml), though this definition matches nothing in NetBox now") {
 		t.Errorf("import, GS105 gone: exit code %d\n%s", r.code, r.stdout)
 	}
 	// follow --netbox can't take a request, but can a link.
@@ -672,19 +674,25 @@ func TestImportFindsRequestsByTheirObject(t *testing.T) {
 	if r := out.Objects[0].Reasons; len(r) != 1 || !strings.HasPrefix(r[0], "requested already, following lib (device-types/Netgear/GS105.yaml); to switch it: ") {
 		t.Errorf("reasons = %q", r)
 	}
-	// NetBox has it now: ours' definition doesn't link it beside lib's request.
+	// NetBox has it now: ours' definition links lib's request in place,
+	// still following lib's, rather than adding a link beside it; follow
+	// then switches it.
 	nb.setDeviceTypes(all)
+	request := storedLinks(t, dataDir)[0]
 	out = runLinks(t, configure, env, exitOK, "import", "ours", "--model", "GS105")
-	if diff := cmp.Diff([]string{"Netgear GS105: already_requested (follows_other)"}, actions(out)); diff != "" {
+	if diff := cmp.Diff([]string{"Netgear GS105: linked (follows_other)"}, actions(out)); diff != "" {
 		t.Errorf("in NetBox (-want +got):\n%s", diff)
 	}
-	if links := storedLinks(t, dataDir); len(links) != 1 || !links[0].Requested() || links[0].Follows.Source != "lib" {
-		t.Errorf("links = %+v", links)
+	if r := out.Objects[0].Reasons; len(r) != 1 || !strings.HasPrefix(r[0], "linked, as NetBox has it now, still following lib (device-types/Netgear/GS105.yaml); to switch it: ") {
+		t.Errorf("reasons = %q", r)
 	}
-	// lib's definition links it, in place.
-	out = runLinks(t, configure, env, exitOK, "import", "lib", "--model", "GS105")
-	if diff := cmp.Diff([]string{"Netgear GS105: linked"}, actions(out)); diff != "" {
-		t.Errorf("lib (-want +got):\n%s", diff)
+	links := storedLinks(t, dataDir)
+	if len(links) != 1 || links[0].ID != request.ID || links[0].NetBoxID != 10 || links[0].Follows.Source != "lib" {
+		t.Errorf("links = %+v, the request was #%d", links, request.ID)
+	}
+	out = runLinks(t, configure, env, exitOK, "follow", "ours", "--model", "GS105")
+	if diff := cmp.Diff([]string{"Netgear GS105: switched"}, actions(out)); diff != "" {
+		t.Errorf("follow ours (-want +got):\n%s", diff)
 	}
 }
 

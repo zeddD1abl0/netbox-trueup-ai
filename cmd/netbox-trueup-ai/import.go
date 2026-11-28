@@ -241,11 +241,14 @@ Exit codes:
   0  Everything chosen was unlinked or withdrawn.
   1  The database can't be opened or written.
   2  Nothing to unlink is chosen, --all is given with another choice, or a
-     name given is white space alone.
+     name or source given is white space alone.
   3  The configuration is invalid, or netbox.url isn't set.
   4  Some names given, or sources named, match no link or request.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkLinkScope(sel, "unlink"); err != nil {
+				return err
+			}
+			if err := checkSourceNames(args); err != nil {
 				return err
 			}
 			cfg, err := a.loadConfig(cmd)
@@ -282,11 +285,14 @@ such as one netbox.url named before, are counted.
 Exit codes:
   0  The links were listed.
   1  The database can't be opened or read.
-  2  A name given is white space alone.
+  2  A name or source given is white space alone.
   3  The configuration is invalid, or netbox.url isn't set.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := sel.check(dcim.Specs()); err != nil {
 				return usageError{err}
+			}
+			if err := checkSourceNames(args); err != nil {
+				return err
 			}
 			cfg, err := a.loadConfig(cmd)
 			if err != nil {
@@ -330,6 +336,17 @@ func checkImportScope(sel compareSelection, existing bool) error {
 	}
 	if err := sel.check(dcim.Specs()); err != nil {
 		return usageError{err}
+	}
+	return nil
+}
+
+// checkSourceNames refuses a source named as nothing, which would choose the
+// links that follow NetBox, whose source is "".
+func checkSourceNames(names []string) error {
+	for _, name := range names {
+		if strings.TrimSpace(name) == "" {
+			return usageError{fmt.Errorf("a source needs a name, not %s", strconv.Quote(name))}
+		}
 	}
 	return nil
 }
@@ -754,18 +771,21 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 		return []string{fmt.Sprintf("defined by %s; to import it from one: netbox-trueup-ai import %s %s",
 			format.List(d.Sources), d.Sources[0], selectionFor(typ, identity))}
 	case sync.WhyFollowsOther:
-		already := "linked already"
-		if d.Link.Requested() {
-			already = "requested already"
+		already := "linked already, following"
+		switch {
+		case d.Action == sync.ActionLinked:
+			already = "linked, as NetBox has it now, still following"
+		case d.Link.Requested():
+			already = "requested already, following"
 		}
-		return []string{fmt.Sprintf("%s, following %s; to switch it: netbox-trueup-ai follow SOURCE %s",
+		return []string{fmt.Sprintf("%s %s; to switch it: netbox-trueup-ai follow SOURCE %s",
 			already, followsText(d.Link.Follows), selectionFor(typ, identity))}
 	case sync.WhyLinkedElsewhere:
 		now := "nothing in NetBox"
 		if o != nil && o.NetBoxID != 0 {
 			now = fmt.Sprintf("NetBox's #%d", o.NetBoxID)
 		}
-		return []string{fmt.Sprintf("its definition, %s, is followed by the link to NetBox's #%d, though it matches %s now", followsText(d.Link.Follows), d.Link.NetBoxID, now)}
+		return []string{fmt.Sprintf("linked already, to NetBox's #%d, following %s, though this definition matches %s now", d.Link.NetBoxID, followsText(d.Link.Follows), now)}
 	case sync.WhyTwoLinks:
 		var links []string
 		for _, l := range d.Others {
@@ -802,7 +822,8 @@ func selectionFor(typ string, identity map[string]model.Value) string {
 }
 
 // shellQuote quotes s for a POSIX shell, in which nothing between single
-// quotes is special: a single quote itself is written '\”.
+// quotes is special: a single quote in s ends the quoting, is written
+// escaped with a backslash, and starts it again.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

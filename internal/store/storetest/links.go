@@ -98,10 +98,11 @@ func linkEvent(action audit.Action, source, typ, name string, netboxID int64, de
 	}
 }
 
-func jsonTime(t time.Time) string {
-	b, err := json.Marshal(t)
+func jsonTime(t *testing.T, at time.Time) string {
+	t.Helper()
+	b, err := json.Marshal(at)
 	if err != nil {
-		panic(err)
+		t.Fatal(err)
 	}
 	return string(b)
 }
@@ -200,12 +201,12 @@ func testLinks(t *testing.T, s store.Store) {
 		linkEvent(audit.LinkAdded, "lib", "dcim.devicetype", "Dell / A", 3, fmt.Sprintf(`{"follows":%s,"link":%d,"version":"v1"}`, fileA, idA)),
 		linkEvent(audit.RequestAdded, "lib", "dcim.devicetype", "Dell / B", 0, fmt.Sprintf(`{"follows":%s,"link":%d,"version":"v1"}`, fileB, idB)),
 		linkEvent(audit.LinkAdded, "lib", "dcim.manufacturer", "Dell", 2, fmt.Sprintf(`{"follows":%s,"link":%d,"version":"v1"}`, derived, idDell)),
-		linkEvent(audit.LinkAdded, "lib", "dcim.devicetype", "Dell / B", 5, fmt.Sprintf(`{"follows":%s,"link":%d,"requested_at":%s,"version":"v1"}`, fileB, idB, jsonTime(requestedB))),
+		linkEvent(audit.LinkAdded, "lib", "dcim.devicetype", "Dell / B", 5, fmt.Sprintf(`{"follows":%s,"link":%d,"requested_at":%s,"version":"v1"}`, fileB, idB, jsonTime(t, requestedB))),
 		linkEvent(audit.LinkPrimaryChanged, "ours", "dcim.devicetype", "Dell / A", 3, fmt.Sprintf(`{"after":%s,"before":%s,"link":%d,"version":"o1"}`, fileA2, fileA, idA)),
 		linkEvent(audit.LinkPrimaryChanged, "ours", "dcim.devicetype", "Dell / A", 3, fmt.Sprintf(`{"after":%s,"before":%s,"link":%d}`, netbox, fileA2, idA)),
-		linkEvent(audit.LinkRemoved, "lib", "dcim.manufacturer", "Dell", 2, fmt.Sprintf(`{"follows":%s,"link":%d,"linked_at":%s}`, derived, idDell, jsonTime(got[2].LinkedAt))),
+		linkEvent(audit.LinkRemoved, "lib", "dcim.manufacturer", "Dell", 2, fmt.Sprintf(`{"follows":%s,"link":%d,"linked_at":%s}`, derived, idDell, jsonTime(t, got[2].LinkedAt))),
 		linkEvent(audit.RequestAdded, "lib", "dcim.devicetype", "Dell / A", 0, fmt.Sprintf(`{"follows":%s,"link":%d,"version":"v1"}`, fileA, idRequest)),
-		linkEvent(audit.RequestWithdrawn, "lib", "dcim.devicetype", "Dell / A", 0, fmt.Sprintf(`{"follows":%s,"link":%d,"requested_at":%s}`, fileA, idRequest, jsonTime(requestedAt))),
+		linkEvent(audit.RequestWithdrawn, "lib", "dcim.devicetype", "Dell / A", 0, fmt.Sprintf(`{"follows":%s,"link":%d,"requested_at":%s}`, fileA, idRequest, jsonTime(t, requestedAt))),
 	)
 }
 

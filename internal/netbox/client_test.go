@@ -466,6 +466,7 @@ func TestURLOf(t *testing.T) {
 		{"https://[2001:DB8::1]:443/", "https://[2001:db8::1]"},
 		{"https://[2001:db8::1]:8443", "https://[2001:db8::1]:8443"},
 		{"https://192.0.2.10/NetBox", "https://192.0.2.10/NetBox"},
+		{"http://[FE80::1%25Eth0]:8080/", "http://[fe80::1%25Eth0]:8080"},
 	} {
 		got, err := URLOf(tt.raw)
 		if err != nil || got != tt.want {

@@ -202,7 +202,8 @@ func (o Object) check() error {
 //     is absent, and refused if it is a conflict, or if several sources
 //     define it, since which definition it is to follow is the person's to
 //     choose;
-//   - a request whose object is a candidate now is linked in place;
+//   - a request whose object is a candidate now is linked in place, still
+//     following what it follows;
 //   - any other object managed already is left as it is: a link or request
 //     follows what it follows until a person switches it.
 //
@@ -239,19 +240,24 @@ func Import(objects []Object, links []store.Link) ([]Decision, error) {
 // claims does.
 func importManaged(o Object, l store.Link) Decision {
 	if l.Requested() {
-		switch {
-		case !slices.Contains(o.Definitions, l.Follows):
-			// Found by its identity: it follows a definition this import
-			// didn't compare, which a plan creates the object from.
-			return Decision{Action: ActionAlreadyRequested, Why: WhyFollowsOther, Link: l}
-		case o.Outcome == compare.Candidate:
+		// A request found by its identity follows a definition this import
+		// didn't compare: another source's, or a file since moved. It keeps
+		// following it, linked once NetBox has the object, so that follow
+		// can then switch it.
+		var why Why
+		if !slices.Contains(o.Definitions, l.Follows) {
+			why = WhyFollowsOther
+		}
+		switch o.Outcome {
+		case compare.Candidate:
 			linked := l
 			linked.NetBoxID, linked.Object = o.NetBoxID, o.Object
-			return Decision{Action: ActionLinked, Link: linked, Change: &store.LinkChange{Link: linked, Name: o.Name}}
-		case o.Outcome == compare.Conflict:
-			return Decision{Action: ActionAlreadyRequested, Why: WhyConflict, Link: l}
+			return Decision{Action: ActionLinked, Why: why, Link: linked, Change: &store.LinkChange{Link: linked, Name: o.Name}}
+		case compare.Conflict:
+			why = WhyConflict
+		case compare.Absent:
 		}
-		return Decision{Action: ActionAlreadyRequested, Link: l}
+		return Decision{Action: ActionAlreadyRequested, Why: why, Link: l}
 	}
 	d := Decision{Action: ActionAlreadyLinked, Link: l}
 	switch {
