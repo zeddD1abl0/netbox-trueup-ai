@@ -95,11 +95,16 @@ func (s *Store) ChangeLinks(ctx context.Context, by audit.By, run store.LinkRun,
 			}
 		}
 		made = changes
-		events := make([]audit.Event, len(changes))
-		for i, c := range changes {
-			if events[i], err = store.LinkEvent(by, run, c); err != nil {
+		var events []audit.Event
+		for _, c := range changes {
+			if !c.Audited() {
+				continue
+			}
+			e, err := store.LinkEvent(by, run, c)
+			if err != nil {
 				return err
 			}
+			events = append(events, e)
 		}
 		return insertEvents(ctx, q, events)
 	})

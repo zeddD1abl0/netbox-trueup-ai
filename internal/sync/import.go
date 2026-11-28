@@ -91,8 +91,9 @@ const (
 	// WhyNotMatched is a linked object whose definition, in the source to
 	// follow, matches another NetBox object, or none.
 	WhyNotMatched Why = "not_matched"
-	// WhyInNetBox is a request switched by follow whose object NetBox has
-	// now: importing it from the source it follows links it.
+	// WhyInNetBox is a request follow switched, or found following the
+	// definition already, whose object NetBox has now: importing it from the
+	// source it follows links it.
 	WhyInNetBox Why = "in_netbox"
 	// WhyRequestNotNetBox is a request asked to follow NetBox, which would
 	// leave a plan nothing to create it from.
@@ -286,10 +287,20 @@ func importManaged(o Object, l store.Link, byIdentity bool) Decision {
 			linked := l
 			linked.NetBoxID, linked.Object = o.NetBoxID, o.Object
 			return Decision{Action: ActionLinked, Link: linked, Change: &store.LinkChange{Link: linked, Name: o.Name}}
-		case o.Outcome == compare.Conflict:
-			return Decision{Action: ActionAlreadyRequested, Why: WhyConflict, Link: l}
 		}
-		return Decision{Action: ActionAlreadyRequested, Link: l}
+		d := Decision{Action: ActionAlreadyRequested, Link: l}
+		if o.Outcome == compare.Conflict {
+			d.Why = WhyConflict
+		}
+		// Its file defines another object than it recorded, such as a model
+		// renamed upstream: the request records what it would create now, so
+		// that it is chosen, and found, as that.
+		if l.Object != o.Object {
+			refreshed := l
+			refreshed.Object = o.Object
+			d.Link, d.Change = refreshed, &store.LinkChange{Link: refreshed, Name: o.Name}
+		}
+		return d
 	}
 	d := Decision{Action: ActionAlreadyLinked, Link: l}
 	switch {
@@ -356,7 +367,11 @@ func Follow(objects []Object, links []store.Link) ([]Decision, error) {
 		matches := len(o.Definitions) == 1 && (l.Requested() && o.Outcome != compare.Conflict || o.Outcome == compare.Candidate && o.NetBoxID == l.NetBoxID)
 		switch {
 		case matches && l.Follows == o.Definitions[0]:
-			out[i] = Decision{Action: ActionAlready, Link: l}
+			d := Decision{Action: ActionAlready, Link: l}
+			if l.Requested() && o.Outcome == compare.Candidate {
+				d.Why = WhyInNetBox
+			}
+			out[i] = d
 		case o.Outcome == compare.Conflict || len(o.Definitions) != 1:
 			out[i] = Decision{Action: ActionRefused, Why: WhyConflict, Link: l}
 		case !matches:

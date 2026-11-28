@@ -59,7 +59,7 @@ as "compare" compares them, and each object is:
 Nothing is written to NetBox: plans do that, once a person approves them.
 An object already linked or requested is left as it is, following what it
 follows: "netbox-trueup-ai follow" switches it. A request whose object NetBox
-has now is linked.
+has now is linked, when the definition it follows is among those compared.
 
 A link serves NetBox's main and every branch, since an object keeps its ID
 in all of them, so import compares with main, also while
@@ -772,10 +772,7 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 			format.List(d.Sources), d.Sources[0], selectionFor(typ, identity))}
 	case sync.WhyFollowsOther:
 		already := "linked already, following"
-		switch {
-		case d.Action == sync.ActionLinked:
-			already = "linked, as NetBox has it now, still following"
-		case d.Link.Requested():
+		if d.Link.Requested() {
 			already = "requested already, following"
 		}
 		return []string{fmt.Sprintf("%s %s; to switch it: netbox-trueup-ai follow SOURCE %s",

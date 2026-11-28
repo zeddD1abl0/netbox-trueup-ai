@@ -87,6 +87,7 @@ func Run(t *testing.T, open Open) {
 		{"concurrent audit events", testConcurrentEvents},
 		{"links", testLinks},
 		{"links are kept for each NetBox", testLinksByNetBox},
+		{"a request's object refreshed records no event", testRequestRefreshed},
 		{"links need the load read", testLinksNeedTheLoad},
 		{"links outlive their definitions", testLinksOutliveDefinitions},
 		{"errors changing links record nothing", testLinkChangeErrors},

@@ -79,6 +79,31 @@ func TestPrepareLinkChangesRefusesWhatTheSchemaRefuses(t *testing.T) {
 	}
 }
 
+// TestARequestsObjectRefreshed checks that a request's object may change
+// alone, recording no event, and a link's may not.
+func TestARequestsObjectRefreshed(t *testing.T) {
+	t.Parallel()
+	refreshed := withLink(requestB, func(l *store.Link) { l.Object = `{"model":"B2"}` })
+	got, err := store.PrepareLinkChanges(linkRun, linksNow, []store.LinkChange{{Link: refreshed, Name: "B2"}}, linkAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Link != refreshed || got[0].Audited() {
+		t.Errorf("a request's object refreshed: %+v, audited %v", got[0], got[0].Audited())
+	}
+	for _, c := range []store.LinkChange{
+		{Link: addedLink, Name: "C"},
+		{Link: linkedA, Remove: true, Name: "A"},
+		{Link: withLink(linkedA, func(l *store.Link) { l.Follows = store.Follows{} }), Name: "A"},
+		{Link: withLink(requestB, func(l *store.Link) { l.NetBoxID = 5 }), Name: "B"},
+	} {
+		prepared, err := store.PrepareLinkChanges(linkRun, linksNow, []store.LinkChange{c}, linkAt)
+		if err != nil || !prepared[0].Audited() {
+			t.Errorf("%s: %v, audited %v", c.Name, err, err == nil && prepared[0].Audited())
+		}
+	}
+}
+
 func TestPrepareLinkChanges(t *testing.T) {
 	t.Parallel()
 	toNetBox := withLink(linkedA, func(l *store.Link) { l.Follows = store.Follows{} })

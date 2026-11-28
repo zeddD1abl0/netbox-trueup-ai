@@ -100,8 +100,8 @@ type Store interface {
 	// by NetBox URL and then ID.
 	Links(ctx context.Context) ([]Link, error)
 	// ChangeLinks changes a NetBox's links, all of the changes or none, and
-	// records each change's audit event (LinkEvent) as by's action, in the
-	// same transaction. It first checks, in the transaction, that each of
+	// records each change's audit event (LinkEvent), where it has one
+	// (LinkChange.Audited), as by's action, in the same transaction. It first checks, in the transaction, that each of
 	// the run's loads is still its source's latest (SourceLoad.Check),
 	// returning an error wrapping ErrSnapshotChanged otherwise. Then it
 	// calls change with the NetBox's links as they are, sorted by ID, and

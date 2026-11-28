@@ -210,6 +210,26 @@ func testLinks(t *testing.T, s store.Store) {
 	)
 }
 
+// testRequestRefreshed checks that a request's object refreshed alone is
+// recorded, and records no event.
+func testRequestRefreshed(t *testing.T, s store.Store) {
+	lib := loadDefinitions(t, s, "lib", "v1", t0, definition("Dell/a.yaml", "A", "v1"))
+	a := store.Link{ObjectType: "dcim.devicetype", Follows: follows("lib", "Dell/a.yaml", "A"), Object: object("A")}
+	change(t, s, linkRun(lib), func([]store.Link) []store.LinkChange { return []store.LinkChange{{Link: a, Name: "Dell / A"}} })
+	events := len(listEvents(t, s, audit.Filter{}).Events)
+	change(t, s, linkRun(lib), func(current []store.Link) []store.LinkChange {
+		r := current[0]
+		r.Object = object("A2")
+		return []store.LinkChange{{Link: r, Name: "Dell / A2"}}
+	})
+	if got := links(t, s); len(got) != 1 || got[0].Object != object("A2") || !got[0].Requested() || got[0].Follows != a.Follows {
+		t.Errorf("links = %+v", got)
+	}
+	if n := len(listEvents(t, s, audit.Filter{}).Events); n != events {
+		t.Errorf("a refresh recorded %d events", n-events)
+	}
+}
+
 func testLinksByNetBox(t *testing.T, s store.Store) {
 	lib := loadDefinitions(t, s, "lib", "v1", t0, definition("Dell/a.yaml", "A", "v1"))
 	a := store.Link{ObjectType: "dcim.devicetype", NetBoxID: 3, Follows: follows("lib", "Dell/a.yaml", "A"), Object: object("A")}

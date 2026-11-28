@@ -209,7 +209,9 @@ type LinkChange struct {
 	// Link is the link as the change leaves it. A link added has no ID. A
 	// link changed has its own, with its object type and NetBox as they are,
 	// and either gains a NetBox ID, as a request linked, or follows something
-	// else; its object may change with it. A link removed needs only its ID.
+	// else; its object may change with it. A request may also change its
+	// object alone, once the file it follows defines another (Audited). A
+	// link removed needs only its ID.
 	Link Link
 	// Remove removes the link: TrueUp no longer manages the object, or no
 	// longer means to create it.
@@ -281,8 +283,8 @@ func PrepareLinkChanges(run LinkRun, current []Link, changes []LinkChange, now t
 			return nil, fmt.Errorf("%s: link #%d is to NetBox's object #%d, which a change can't make another", c.Name, l.ID, was.NetBoxID)
 		case fulfilled && switched:
 			return nil, fmt.Errorf("%s: a request linked keeps the definition it follows", c.Name)
-		case !fulfilled && !switched:
-			return nil, fmt.Errorf("%s: the change to link #%d neither links a request nor changes what it follows", c.Name, l.ID)
+		case !fulfilled && !switched && (!was.Requested() || l.Object == was.Object):
+			return nil, fmt.Errorf("%s: the change to link #%d neither links a request, nor changes what it follows, nor the object a request would create", c.Name, l.ID)
 		}
 		if switched && !l.Follows.NetBox() {
 			if err := checkFollowed(run, l.Follows, c.Name); err != nil {
@@ -299,6 +301,14 @@ func PrepareLinkChanges(run LinkRun, current []Link, changes []LinkChange, now t
 		out[i] = LinkChange{Link: l, Name: c.Name, Was: &was}
 	}
 	return out, nil
+}
+
+// Audited reports whether a change, as PrepareLinkChanges returns it, records
+// an audit event (LinkEvent). Every change does but a request's object
+// refreshed alone, which follows its source, whose new version is audited
+// already: it changes neither what TrueUp manages nor what it follows.
+func (c LinkChange) Audited() bool {
+	return c.Remove || c.Was == nil || c.Was.Requested() != c.Link.Requested() || c.Was.Follows != c.Link.Follows
 }
 
 // checkFollowed refuses a definition followed from a source the run didn't
