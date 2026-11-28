@@ -64,12 +64,10 @@ func TestImport(t *testing.T) {
 		}},
 		// Found by the identity they recorded: never a second.
 		{"requested from a source not compared", object(compare.Absent, 0, ourA), []store.Link{request}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyFollowsOther, Link: request}},
-		{"requested from a source not compared, and in NetBox now", object(compare.Candidate, 3, ourA), []store.Link{request}, sync.Decision{
-			Action: sync.ActionLinked, Why: sync.WhyFollowsOther, Link: fulfilled, Change: &store.LinkChange{Link: fulfilled, Name: "Dell / A"},
-		}},
-		{"requested from a file moved since, and in NetBox now", object(compare.Candidate, 3, libA2), []store.Link{request}, sync.Decision{
-			Action: sync.ActionLinked, Why: sync.WhyFollowsOther, Link: fulfilled, Change: &store.LinkChange{Link: fulfilled, Name: "Dell / A"},
-		}},
+		// A request found by its identity alone is left as it is, even once
+		// NetBox has the object: its file may define another now.
+		{"requested from a source not compared, and in NetBox now", object(compare.Candidate, 3, ourA), []store.Link{request}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyFollowsOther, Link: request}},
+		{"requested from a file moved since, and in NetBox now", object(compare.Candidate, 3, libA2), []store.Link{request}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyFollowsOther, Link: request}},
 		{"requested from a file moved since", object(compare.Absent, 0, libA2), []store.Link{request}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyFollowsOther, Link: request}},
 		{"linked from a source not compared, its object gone", object(compare.Absent, 0, ourA), []store.Link{linked3}, sync.Decision{Action: sync.ActionAlreadyLinked, Why: sync.WhyLinkedElsewhere, Link: linked3}},
 		{"linked following NetBox, its object gone", object(compare.Absent, 0, libA), []store.Link{link(1, 3, store.Follows{})}, sync.Decision{Action: sync.ActionAlreadyLinked, Why: sync.WhyLinkedElsewhere, Link: link(1, 3, store.Follows{})}},
@@ -138,7 +136,10 @@ func TestFollow(t *testing.T) {
 		{"a request to another source", object(compare.Absent, 0, ourA), []store.Link{request}, switched(request, ourA)},
 		{"a link renamed in NetBox since", object(compare.Candidate, 3, ourA), []store.Link{renamed}, switched(renamed, ourA)},
 		{"following it already", object(compare.Candidate, 3, libA), []store.Link{linked3}, sync.Decision{Action: sync.ActionAlready, Link: linked3}},
-		{"following it already, a conflict now", object(compare.Conflict, 3, libA), []store.Link{linked3}, sync.Decision{Action: sync.ActionAlready, Link: linked3}},
+		{"following it already, a conflict now", object(compare.Conflict, 3, libA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyConflict, Link: linked3}},
+		{"following it already, matching another object now", object(compare.Candidate, 7, libA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyNotMatched, Link: linked3}},
+		{"following it already, matching nothing now", object(compare.Absent, 0, libA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyNotMatched, Link: linked3}},
+		{"a request following it already, in NetBox now", object(compare.Candidate, 3, libA), []store.Link{request}, sync.Decision{Action: sync.ActionAlready, Link: request}},
 		{"not linked", object(compare.Candidate, 3, ourA), nil, sync.Decision{Action: sync.ActionNotLinked}},
 		{"a conflict", object(compare.Conflict, 3, ourA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyConflict, Link: linked3}},
 		{"defined twice", object(compare.Candidate, 3, ourA, ourA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyConflict, Link: linked3}},
@@ -146,7 +147,11 @@ func TestFollow(t *testing.T) {
 		{"absent, for a link", object(compare.Absent, 0, ourA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyNotMatched, Link: linked3}},
 		{"a request in NetBox now", object(compare.Candidate, 3, ourA), []store.Link{renamedRequest}, sync.Decision{Action: sync.ActionNotLinked}},
 		{"a request in NetBox now, by its definition", object(compare.Candidate, 3, ourA), []store.Link{link(2, 0, ourA)}, sync.Decision{Action: sync.ActionAlready, Link: link(2, 0, ourA)}},
-		{"a request found by its object, in NetBox now", object(compare.Candidate, 3, ourA), []store.Link{request}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyInNetBox, Link: request}},
+		{"a request found by its object, in NetBox now", object(compare.Candidate, 3, ourA), []store.Link{request}, func() sync.Decision {
+			d := switched(request, ourA)
+			d.Why = sync.WhyInNetBox
+			return d
+		}()},
 		{"two links by the object", object(compare.Absent, 0, ourA), []store.Link{link(1, 3, libA), link(2, 0, libA2)}, sync.Decision{
 			Action: sync.ActionRefused, Why: sync.WhyTwoLinks, Others: []store.Link{link(1, 3, libA), link(2, 0, libA2)},
 		}},
@@ -210,5 +215,47 @@ func TestImportsInOrder(t *testing.T) {
 	}
 	if got[0].Link.ObjectType != "dcim.manufacturer" || got[0].Link.Follows != dell || got[2].Change.Name != "Dell / B" {
 		t.Errorf("decisions %+v", got)
+	}
+}
+
+// TestImportLeavesARequestToTheObjectThatClaimsIt checks that a request one
+// object claims by its definition isn't another's by the identity it
+// recorded, which is stale once its file defines another model, whichever
+// comes first.
+func TestImportLeavesARequestToTheObjectThatClaimsIt(t *testing.T) {
+	t.Parallel()
+	request := link(2, 0, libA) // recorded as A; libA defines A2 now
+	a2 := sync.Object{Type: "dcim.devicetype", Object: `{"model":"A2"}`, Name: "Dell / A2", Outcome: compare.Candidate, NetBoxID: 5, Definitions: []store.Follows{libA}}
+	a := object(compare.Candidate, 9, ourA)
+	fulfilled := request
+	fulfilled.NetBoxID, fulfilled.Object = 5, `{"model":"A2"}`
+	for _, order := range [][]sync.Object{{a2, a}, {a, a2}} {
+		got, err := sync.Import(order, []store.Link{request})
+		if err != nil {
+			t.Fatal(err)
+		}
+		byName := map[string]sync.Decision{}
+		for i, d := range got {
+			byName[order[i].Name] = d
+		}
+		want := map[string]sync.Decision{
+			"Dell / A2": {Action: sync.ActionLinked, Link: fulfilled, Change: &store.LinkChange{Link: fulfilled, Name: "Dell / A2"}},
+			"Dell / A":  {Action: sync.ActionLinked, Link: added(9, ourA).Link, Change: added(9, ourA)},
+		}
+		if diff := cmp.Diff(want, byName); diff != "" {
+			t.Errorf("Import (-want +got):\n%s", diff)
+		}
+		if changes := sync.Changes(got); len(changes) != 2 {
+			t.Errorf("%d changes", len(changes))
+		}
+	}
+	// follow likewise: A2 alone claims the request.
+	got, err := sync.Follow([]sync.Object{a}, []store.Link{request})
+	if err != nil || got[0].Action != sync.ActionSwitched {
+		t.Errorf("follow A alone = %+v, %v", got, err)
+	}
+	got, err = sync.Follow([]sync.Object{a, a2}, []store.Link{request})
+	if err != nil || got[0].Action != sync.ActionNotLinked || got[1].Action != sync.ActionAlready {
+		t.Errorf("follow A and A2 = %+v, %v", got, err)
 	}
 }

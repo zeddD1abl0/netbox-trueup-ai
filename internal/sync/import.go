@@ -91,8 +91,8 @@ const (
 	// WhyNotMatched is a linked object whose definition, in the source to
 	// follow, matches another NetBox object, or none.
 	WhyNotMatched Why = "not_matched"
-	// WhyInNetBox is a request whose object NetBox has now: importing it
-	// links it, before it can follow another definition.
+	// WhyInNetBox is a request switched by follow whose object NetBox has
+	// now: importing it from the source it follows links it.
 	WhyInNetBox Why = "in_netbox"
 	// WhyRequestNotNetBox is a request asked to follow NetBox, which would
 	// leave a plan nothing to create it from.
@@ -202,8 +202,7 @@ func (o Object) check() error {
 //     is absent, and refused if it is a conflict, or if several sources
 //     define it, since which definition it is to follow is the person's to
 //     choose;
-//   - a request whose object is a candidate now is linked in place, still
-//     following what it follows;
+//   - a request whose object is a candidate now is linked in place;
 //   - any other object managed already is left as it is: a link or request
 //     follows what it follows until a person switches it.
 //
@@ -211,24 +210,22 @@ func (o Object) check() error {
 // request follows one of its definitions, or, if neither, when a link or
 // request recorded its identity: one that follows another source's
 // definition, not compared, or a file since moved, which must not get a
-// second. It returns an error, deciding nothing, for an object that isn't as
-// compare gives one.
+// second, and which is left as it is. It returns an error, deciding
+// nothing, for an object that isn't as compare gives one.
 func Import(objects []Object, links []store.Link) ([]Decision, error) {
 	ix := indexLinks(links)
+	claims, err := ix.claimAll(objects)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]Decision, len(objects))
 	for i, o := range objects {
-		if err := o.check(); err != nil {
-			return nil, err
-		}
-		claims := ix.claiming(o)
-		if len(claims) == 0 {
-			claims = ix.byIdentity[identity{o.Type, o.Object}]
-		}
+		c := claims[i]
 		switch {
-		case len(claims) > 1:
-			out[i] = Decision{Action: ActionRefused, Why: WhyTwoLinks, Others: claims}
-		case len(claims) == 1:
-			out[i] = importManaged(o, claims[0])
+		case len(c.links) > 1:
+			out[i] = Decision{Action: ActionRefused, Why: WhyTwoLinks, Others: c.links}
+		case len(c.links) == 1:
+			out[i] = importManaged(o, c.links[0], c.byIdentity)
 		default:
 			out[i] = importNew(o)
 		}
@@ -236,28 +233,63 @@ func Import(objects []Object, links []store.Link) ([]Decision, error) {
 	return out, nil
 }
 
-// importManaged decides what importing an object that a link or request
-// claims does.
-func importManaged(o Object, l store.Link) Decision {
-	if l.Requested() {
-		// A request found by its identity follows a definition this import
-		// didn't compare: another source's, or a file since moved. It keeps
-		// following it, linked once NetBox has the object, so that follow
-		// can then switch it.
-		var why Why
-		if !slices.Contains(o.Definitions, l.Follows) {
-			why = WhyFollowsOther
+// claim is what claims an object: links, and whether they were found by
+// the identity they recorded alone.
+type claim struct {
+	links      []store.Link
+	byIdentity bool
+}
+
+// claimAll returns what claims each object: the links claiming finds, or,
+// where it finds none, those that recorded the object's identity, but for
+// links claiming finds for another object, which are that object's: a
+// recorded identity can be stale, as when a file now defines another model.
+func (ix linkIndex) claimAll(objects []Object) ([]claim, error) {
+	claims := make([]claim, len(objects))
+	owner := map[int64]int{}
+	for i, o := range objects {
+		if err := o.check(); err != nil {
+			return nil, err
 		}
-		switch o.Outcome {
-		case compare.Candidate:
+		claims[i].links = ix.claiming(o)
+		for _, l := range claims[i].links {
+			if _, ok := owner[l.ID]; !ok {
+				owner[l.ID] = i
+			}
+		}
+	}
+	for i, o := range objects {
+		if len(claims[i].links) > 0 {
+			continue
+		}
+		for _, l := range ix.byIdentity[identity{o.Type, o.Object}] {
+			if j, ok := owner[l.ID]; !ok || j == i {
+				claims[i].links = append(claims[i].links, l)
+			}
+		}
+		claims[i].byIdentity = len(claims[i].links) > 0
+	}
+	return claims, nil
+}
+
+// importManaged decides what importing an object that a link or request
+// claims does. One found by its identity alone, which follows a definition
+// this import didn't compare, such as another source's or a file since
+// moved, is left as it is: what that definition defines now isn't known
+// here, so its identity may be stale. follow switches it.
+func importManaged(o Object, l store.Link, byIdentity bool) Decision {
+	if l.Requested() {
+		switch {
+		case byIdentity:
+			return Decision{Action: ActionAlreadyRequested, Why: WhyFollowsOther, Link: l}
+		case o.Outcome == compare.Candidate:
 			linked := l
 			linked.NetBoxID, linked.Object = o.NetBoxID, o.Object
-			return Decision{Action: ActionLinked, Why: why, Link: linked, Change: &store.LinkChange{Link: linked, Name: o.Name}}
-		case compare.Conflict:
-			why = WhyConflict
-		case compare.Absent:
+			return Decision{Action: ActionLinked, Link: linked, Change: &store.LinkChange{Link: linked, Name: o.Name}}
+		case o.Outcome == compare.Conflict:
+			return Decision{Action: ActionAlreadyRequested, Why: WhyConflict, Link: l}
 		}
-		return Decision{Action: ActionAlreadyRequested, Why: why, Link: l}
+		return Decision{Action: ActionAlreadyRequested, Link: l}
 	}
 	d := Decision{Action: ActionAlreadyLinked, Link: l}
 	switch {
@@ -297,45 +329,47 @@ func importNew(o Object) Decision {
 // objects they define, compared from that source alone, and a NetBox's links
 // as they are. Each object must be managed already, and its definition
 // match what its link names: a candidate for the linked NetBox object, or
-// absent for a request. The link then follows the source's definition. An
-// object nothing claims is left out (ActionNotLinked), and a conflict, a
-// definition that matches another NetBox object or none, and a request whose
-// object NetBox has now are refused.
+// absent for a request. The link then follows the source's definition. A
+// request whose object NetBox has now is switched too, and stays a request,
+// which importing from the source then links (WhyInNetBox). An object nothing
+// claims is left out (ActionNotLinked); a conflict, and a link whose
+// definition matches another NetBox object or none, are refused, even one
+// that follows it already.
 func Follow(objects []Object, links []store.Link) ([]Decision, error) {
 	ix := indexLinks(links)
+	claims, err := ix.claimAll(objects)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]Decision, len(objects))
 	for i, o := range objects {
-		if err := o.check(); err != nil {
-			return nil, err
-		}
-		claims := ix.claiming(o)
-		if len(claims) == 0 {
-			// A request, or a link whose object NetBox has since changed,
-			// by what it was when linked.
-			claims = ix.byIdentity[identity{o.Type, o.Object}]
-		}
+		c := claims[i].links
 		switch {
-		case len(claims) == 0:
+		case len(c) == 0:
 			out[i] = Decision{Action: ActionNotLinked}
 			continue
-		case len(claims) > 1:
-			out[i] = Decision{Action: ActionRefused, Why: WhyTwoLinks, Others: claims}
+		case len(c) > 1:
+			out[i] = Decision{Action: ActionRefused, Why: WhyTwoLinks, Others: c}
 			continue
 		}
-		l := claims[0]
+		l := c[0]
+		matches := len(o.Definitions) == 1 && (l.Requested() && o.Outcome != compare.Conflict || o.Outcome == compare.Candidate && o.NetBoxID == l.NetBoxID)
 		switch {
-		case len(o.Definitions) == 1 && l.Follows == o.Definitions[0]:
+		case matches && l.Follows == o.Definitions[0]:
 			out[i] = Decision{Action: ActionAlready, Link: l}
 		case o.Outcome == compare.Conflict || len(o.Definitions) != 1:
 			out[i] = Decision{Action: ActionRefused, Why: WhyConflict, Link: l}
-		case l.Requested() && o.Outcome == compare.Candidate:
-			out[i] = Decision{Action: ActionRefused, Why: WhyInNetBox, Link: l}
-		case !l.Requested() && (o.Outcome != compare.Candidate || o.NetBoxID != l.NetBoxID):
+		case !matches:
 			out[i] = Decision{Action: ActionRefused, Why: WhyNotMatched, Link: l}
 		default:
 			switched := l
 			switched.Follows, switched.Object = o.Definitions[0], o.Object
-			out[i] = Decision{Action: ActionSwitched, Link: switched, Change: &store.LinkChange{Link: switched, Name: o.Name}}
+			d := Decision{Action: ActionSwitched, Link: switched, Change: &store.LinkChange{Link: switched, Name: o.Name}}
+			if l.Requested() && o.Outcome == compare.Candidate {
+				// Still a request: importing from the source links it.
+				d.Why = WhyInNetBox
+			}
+			out[i] = d
 		}
 	}
 	return out, nil

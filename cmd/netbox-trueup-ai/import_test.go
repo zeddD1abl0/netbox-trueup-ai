@@ -674,25 +674,30 @@ func TestImportFindsRequestsByTheirObject(t *testing.T) {
 	if r := out.Objects[0].Reasons; len(r) != 1 || !strings.HasPrefix(r[0], "requested already, following lib (device-types/Netgear/GS105.yaml); to switch it: ") {
 		t.Errorf("reasons = %q", r)
 	}
-	// NetBox has it now: ours' definition links lib's request in place,
-	// still following lib's, rather than adding a link beside it; follow
-	// then switches it.
+	// NetBox has it now: ours' definition leaves lib's request as it is,
+	// rather than linking it, which its file may no longer define, or adding
+	// a link beside it. follow switches it to ours', and importing from ours
+	// then links it, in place.
 	nb.setDeviceTypes(all)
 	request := storedLinks(t, dataDir)[0]
 	out = runLinks(t, configure, env, exitOK, "import", "ours", "--model", "GS105")
-	if diff := cmp.Diff([]string{"Netgear GS105: linked (follows_other)"}, actions(out)); diff != "" {
+	if diff := cmp.Diff([]string{"Netgear GS105: already_requested (follows_other)"}, actions(out)); diff != "" {
 		t.Errorf("in NetBox (-want +got):\n%s", diff)
 	}
-	if r := out.Objects[0].Reasons; len(r) != 1 || !strings.HasPrefix(r[0], "linked, as NetBox has it now, still following lib (device-types/Netgear/GS105.yaml); to switch it: ") {
+	out = runLinks(t, configure, env, exitOK, "follow", "ours", "--model", "GS105")
+	if diff := cmp.Diff([]string{"Netgear GS105: switched (in_netbox)"}, actions(out)); diff != "" {
+		t.Errorf("follow ours (-want +got):\n%s", diff)
+	}
+	if r := out.Objects[0].Reasons; len(r) != 1 || r[0] != `it is still requested, and NetBox has it now, as #10; to link it: netbox-trueup-ai import ours --manufacturer 'Netgear' --model 'GS105'` {
 		t.Errorf("reasons = %q", r)
 	}
-	links := storedLinks(t, dataDir)
-	if len(links) != 1 || links[0].ID != request.ID || links[0].NetBoxID != 10 || links[0].Follows.Source != "lib" {
-		t.Errorf("links = %+v, the request was #%d", links, request.ID)
+	out = runLinks(t, configure, env, exitOK, "import", "ours", "--manufacturer", "Netgear", "--model", "GS105")
+	if diff := cmp.Diff([]string{"Netgear GS105: linked"}, actions(out)); diff != "" {
+		t.Errorf("import ours (-want +got):\n%s", diff)
 	}
-	out = runLinks(t, configure, env, exitOK, "follow", "ours", "--model", "GS105")
-	if diff := cmp.Diff([]string{"Netgear GS105: switched"}, actions(out)); diff != "" {
-		t.Errorf("follow ours (-want +got):\n%s", diff)
+	links := storedLinks(t, dataDir)
+	if len(links) != 1 || links[0].ID != request.ID || links[0].NetBoxID != 10 || links[0].Follows.Source != "ours" {
+		t.Errorf("links = %+v, the request was #%d", links, request.ID)
 	}
 }
 

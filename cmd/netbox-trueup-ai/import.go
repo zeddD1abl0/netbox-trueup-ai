@@ -139,9 +139,9 @@ NetBox object the link names, or absent for a request. A file of the same
 source works too, as when a file moves upstream. Objects the source defines
 that nothing links or requests are left out, and counted, and listed when
 named; links of objects the source doesn't define are left as they are. A
-conflict, a definition that matches another NetBox object or none, and a
-request whose object NetBox has now ('netbox-trueup-ai import' links it
-first) are refused.
+conflict, and a link whose definition matches another NetBox object or none,
+are refused. A request whose object NetBox has now is switched, and stays a
+request, which 'netbox-trueup-ai import SOURCE' then links.
 
 With --netbox, each link chosen follows NetBox from now on, which means
 "leave it as it is": plans change none of its fields, and the object stays
@@ -581,7 +581,7 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	}
 	if result.notLinked > 0 && result.notLinked == len(decisions) {
 		msg := "nothing chosen is linked or requested: 'netbox-trueup-ai import' imports it first"
-		a.logger.Warn(msg)
+		a.logger.Warn("nothing chosen is linked or requested", "warning", msg)
 		result.OK = false
 		result.problems = append(result.problems, msg)
 		result.Warnings = append(result.Warnings, warningJSON{Message: msg})
@@ -803,7 +803,7 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 		if o != nil {
 			id = o.NetBoxID
 		}
-		return []string{fmt.Sprintf("it is requested, and NetBox has it now, as #%d; to link it first: netbox-trueup-ai import %s", id, selectionFor(typ, identity))}
+		return []string{fmt.Sprintf("it is still requested, and NetBox has it now, as #%d; to link it: netbox-trueup-ai import %s %s", id, d.Link.Follows.Source, selectionFor(typ, identity))}
 	case sync.WhyRequestNotNetBox:
 		return []string{"a request can't follow NetBox, which has nothing to create it from; to withdraw it: netbox-trueup-ai unlink " + selectionFor(typ, identity)}
 	}
