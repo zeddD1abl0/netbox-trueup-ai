@@ -410,7 +410,11 @@ type linkedObjectJSON struct {
 	Unresolved   json.RawMessage  `json:"unresolved"`
 	DuplicatedIn json.RawMessage  `json:"duplicated_in"`
 	Clashes      json.RawMessage  `json:"clashes"`
-	Action       sync.Action      `json:"action"`
+	// Columns are the object's columns, as compare gives them, without its
+	// rows: each definition's, then NetBox's object's, which clashes count
+	// by; or empty where the command compared nothing.
+	Columns json.RawMessage `json:"columns"`
+	Action  sync.Action     `json:"action"`
 	// Why is why it was refused, or what else is worth knowing, or null.
 	Why *sync.Why `json:"why"`
 	// Link is the link's or request's ID, and Follows what it follows,
@@ -482,8 +486,7 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	}
 	run := store.LinkRun{NetBoxURL: info.URL}
 	var unread []string
-	results := found.results
-	follows := make([]store.Follows, len(results))
+	follows := make([]store.Follows, len(found.results))
 	k := 0
 	for _, sc := range found.compared {
 		row := *sc.row
@@ -495,7 +498,7 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 		row.Compared = len(sc.whole)
 		var counts compareCountsJSON
 		for i := range sc.whole {
-			r := results[k]
+			r := found.results[k]
 			counts.add(r.Outcome, r.InStep())
 			key := sc.rows[sc.chosen[i]].DefinitionKey
 			follows[k] = store.Follows{Source: row.Name, Path: key.Path}
@@ -514,8 +517,8 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 		result.Sources = append(result.Sources, row)
 		run.Loads = append(run.Loads, store.SourceLoad{Source: row.Name, Loaded: sc.status.Loaded, LoadedAt: sc.status.LoadedAt})
 	}
-	if k != len(results) {
-		return linksResult{}, fmt.Errorf("compare with NetBox: %d comparisons of the %d definitions read; please report it", len(results), k)
+	if k != len(found.results) {
+		return linksResult{}, fmt.Errorf("compare with NetBox: %d comparisons of the %d definitions read; please report it", len(found.results), k)
 	}
 	if len(unread) > 0 {
 		result.OK = false
@@ -539,7 +542,10 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 		if written[i], err = objectBase(o); err != nil {
 			return linksResult{}, err
 		}
+		// Its rows, most of what it holds, aren't needed after.
+		chosen[i].Rows = nil
 	}
+	found.results, found.objects = nil, nil
 	var decisions []sync.Decision
 	made, err := db.ChangeLinks(ctx, by, run, func(links []store.Link) ([]store.LinkChange, error) {
 		var err error
@@ -684,7 +690,8 @@ func auditName(typ string, identity map[string]model.Value) string {
 // what the command did with it.
 func objectBase(o compare.Object) (linkedObjectJSON, error) {
 	head := o
-	head.Rows, head.Columns, head.Definitions = nil, nil, nil
+	// Its rows are left out; its columns stay, which its clashes count by.
+	head.Rows = nil
 	raw, err := json.Marshal(head)
 	if err != nil {
 		return linkedObjectJSON{}, fmt.Errorf("write the comparison of %s: %w", objectName(o.Type, o.Identity), err)
@@ -697,7 +704,8 @@ func objectBase(o compare.Object) (linkedObjectJSON, error) {
 	out := linkedObjectJSON{
 		Type: o.Type, Identity: o.Identity, Outcome: &outcome, NetBoxID: optionalID(o.NetBoxID),
 		Collisions: fields["collisions"], Unresolved: fields["unresolved"], DuplicatedIn: fields["duplicated_in"], Clashes: fields["clashes"],
-		name: objectName(o.Type, o.Identity),
+		Columns: fields["columns"],
+		name:    objectName(o.Type, o.Identity),
 	}
 	return out, nil
 }
@@ -708,7 +716,7 @@ func linkResult(l sync.Linked, identity map[string]model.Value, d sync.Decision)
 	empty := json.RawMessage("[]")
 	out := linkedObjectJSON{
 		Type: l.Link.ObjectType, Identity: identity, NetBoxID: optionalID(l.Link.NetBoxID),
-		Collisions: empty, Unresolved: empty, DuplicatedIn: empty, Clashes: empty,
+		Collisions: empty, Unresolved: empty, DuplicatedIn: empty, Clashes: empty, Columns: empty,
 		name: objectName(l.Link.ObjectType, identity),
 	}
 	out.Reasons = reasonsText(l.Link.ObjectType, identity, d, nil)
@@ -806,7 +814,7 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 		for _, l := range d.Others {
 			links = append(links, linkText(l))
 		}
-		return []string{fmt.Sprintf("two links claim it, %s: unlink one", format.List(links))}
+		return []string{fmt.Sprintf("%d links claim it, %s: unlink all but one", len(links), format.List(links))}
 	case sync.WhyNotMatched:
 		now := "matches nothing in NetBox"
 		if o != nil && o.NetBoxID != 0 {

@@ -53,10 +53,14 @@ type linkedOut struct {
 	NetBoxID     *int64            `json:"netbox_id"`
 	Collisions   []json.RawMessage `json:"collisions"`
 	DuplicatedIn []string          `json:"duplicated_in"`
-	Action       string            `json:"action"`
-	Why          *string           `json:"why"`
-	Link         *int64            `json:"link"`
-	Follows      *struct {
+	Columns      []struct {
+		Kind   string `json:"kind"`
+		Source string `json:"source"`
+	} `json:"columns"`
+	Action  string  `json:"action"`
+	Why     *string `json:"why"`
+	Link    *int64  `json:"link"`
+	Follows *struct {
 		Kind     string         `json:"kind"`
 		Source   string         `json:"source"`
 		Path     string         `json:"path"`
@@ -270,6 +274,10 @@ func TestImportJSON(t *testing.T) {
 	if netgear.Link != nil || netgear.Follows != nil || len(netgear.Collisions) != 1 || len(netgear.Reasons) != 1 ||
 		netgear.Reasons[0] != `lib (1 file): its slug matches NetBox's manufacturer #1, "Netgear"` {
 		t.Errorf("NETGEAR = %+v", netgear)
+	}
+	if len(netgear.Columns) != 1 || netgear.Columns[0].Kind != "definition" || netgear.Columns[0].Source != "lib" ||
+		len(gs105.Columns) != 2 || gs105.Columns[1].Kind != "netbox" {
+		t.Errorf("columns: NETGEAR %+v, GS105 %+v", netgear.Columns, gs105.Columns)
 	}
 	if gs105.Link == nil || gs105.NetBoxID == nil || *gs105.NetBoxID != 10 || gs105.Follows == nil || gs105.Follows.Kind != "definition" ||
 		gs105.Follows.Source != "lib" || gs105.Follows.Path != "device-types/Netgear/GS105.yaml" || gs105.Follows.Identity != nil || gs105.Outcome == nil || *gs105.Outcome != "candidate" {
