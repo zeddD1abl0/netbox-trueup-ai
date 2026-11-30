@@ -98,9 +98,11 @@ func linkEvent(action audit.Action, source, typ, name string, netboxID int64, de
 	}
 }
 
-func jsonTime(t *testing.T, at time.Time) string {
+// details writes an event's details as the store does: a JSON object,
+// marshalled.
+func details(t *testing.T, fields map[string]any) string {
 	t.Helper()
-	b, err := json.Marshal(at)
+	b, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,16 +199,18 @@ func testLinks(t *testing.T, s store.Store) {
 	fileA, fileA2 := `{"kind":"definition","source":"lib","path":"Dell/a.yaml","identity":null}`, `{"kind":"definition","source":"ours","path":"Dell/a2.yaml","identity":null}`
 	fileB, derived := `{"kind":"definition","source":"lib","path":"Dell/b.yaml","identity":null}`, `{"kind":"definition","source":"lib","path":"","identity":{"name":"Dell"}}`
 	netbox := `{"kind":"netbox"}`
+	// Written as the store writes them, by marshalling, rather than spliced.
+	raw := func(s string) json.RawMessage { return json.RawMessage(s) }
 	checkEvents(t, page.Events, before, time.Now(),
-		linkEvent(audit.LinkAdded, "lib", "dcim.devicetype", "Dell / A", 3, fmt.Sprintf(`{"follows":%s,"link":%d,"version":"v1"}`, fileA, idA)),
-		linkEvent(audit.RequestAdded, "lib", "dcim.devicetype", "Dell / B", 0, fmt.Sprintf(`{"follows":%s,"link":%d,"version":"v1"}`, fileB, idB)),
-		linkEvent(audit.LinkAdded, "lib", "dcim.manufacturer", "Dell", 2, fmt.Sprintf(`{"follows":%s,"link":%d,"version":"v1"}`, derived, idDell)),
-		linkEvent(audit.LinkAdded, "lib", "dcim.devicetype", "Dell / B", 5, fmt.Sprintf(`{"follows":%s,"link":%d,"requested_at":%s,"version":"v1"}`, fileB, idB, jsonTime(t, requestedB))),
-		linkEvent(audit.LinkPrimaryChanged, "ours", "dcim.devicetype", "Dell / A", 3, fmt.Sprintf(`{"after":%s,"before":%s,"link":%d,"version":"o1"}`, fileA2, fileA, idA)),
-		linkEvent(audit.LinkPrimaryChanged, "ours", "dcim.devicetype", "Dell / A", 3, fmt.Sprintf(`{"after":%s,"before":%s,"link":%d}`, netbox, fileA2, idA)),
-		linkEvent(audit.LinkRemoved, "lib", "dcim.manufacturer", "Dell", 2, fmt.Sprintf(`{"follows":%s,"link":%d,"linked_at":%s}`, derived, idDell, jsonTime(t, got[2].LinkedAt))),
-		linkEvent(audit.RequestAdded, "lib", "dcim.devicetype", "Dell / A", 0, fmt.Sprintf(`{"follows":%s,"link":%d,"version":"v1"}`, fileA, idRequest)),
-		linkEvent(audit.RequestWithdrawn, "lib", "dcim.devicetype", "Dell / A", 0, fmt.Sprintf(`{"follows":%s,"link":%d,"requested_at":%s}`, fileA, idRequest, jsonTime(t, requestedAt))),
+		linkEvent(audit.LinkAdded, "lib", "dcim.devicetype", "Dell / A", 3, details(t, map[string]any{"follows": raw(fileA), "link": idA, "version": "v1"})),
+		linkEvent(audit.RequestAdded, "lib", "dcim.devicetype", "Dell / B", 0, details(t, map[string]any{"follows": raw(fileB), "link": idB, "version": "v1"})),
+		linkEvent(audit.LinkAdded, "lib", "dcim.manufacturer", "Dell", 2, details(t, map[string]any{"follows": raw(derived), "link": idDell, "version": "v1"})),
+		linkEvent(audit.LinkAdded, "lib", "dcim.devicetype", "Dell / B", 5, details(t, map[string]any{"follows": raw(fileB), "link": idB, "requested_at": requestedB, "version": "v1"})),
+		linkEvent(audit.LinkPrimaryChanged, "ours", "dcim.devicetype", "Dell / A", 3, details(t, map[string]any{"after": raw(fileA2), "before": raw(fileA), "link": idA, "version": "o1"})),
+		linkEvent(audit.LinkPrimaryChanged, "ours", "dcim.devicetype", "Dell / A", 3, details(t, map[string]any{"after": raw(netbox), "before": raw(fileA2), "link": idA})),
+		linkEvent(audit.LinkRemoved, "lib", "dcim.manufacturer", "Dell", 2, details(t, map[string]any{"follows": raw(derived), "link": idDell, "linked_at": got[2].LinkedAt})),
+		linkEvent(audit.RequestAdded, "lib", "dcim.devicetype", "Dell / A", 0, details(t, map[string]any{"follows": raw(fileA), "link": idRequest, "version": "v1"})),
+		linkEvent(audit.RequestWithdrawn, "lib", "dcim.devicetype", "Dell / A", 0, details(t, map[string]any{"follows": raw(fileA), "link": idRequest, "requested_at": requestedAt})),
 	)
 }
 
