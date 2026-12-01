@@ -221,8 +221,9 @@ Steps 16, 17 and 21 can start at once. Every step works with branching off, the 
   - Settings `netbox.branching`, off by default, and `netbox.protect_main`, on by default. The client reads NetBox's installed plugins when it connects: branching on without netbox-branching 1.2.x is an error, and netbox-branching with branching off a warning.
   - `netbox-trueup-ai netbox branches` lists what a run can target: NetBox's ready branches, and main where it is allowed. `netbox check --branch` and `compare --branch` read through a branch named on the command line, with the `X-NetBox-Branch` header on every request but the reads of branches, once the client has checked that the header reaches NetBox. Comparisons are kept for main and each branch apart ([ADR 0036](adr/0036-read-netbox-through-a-branch-named-on-the-command-line.md)).
 
-- **19. `feat(sync): import definitions and link them to NetBox`.**
-  - Links (the NetBox object and the primary definition it follows) and import requests, on both engines. `import` takes `compare`'s selection, against a run's target: a candidate is linked, an absent definition requested, and a conflict refused with its reasons. The primary switches to another source's definition, or to NetBox, and `unlink` stops management. Each is audited.
+- **19. `feat(sync): import definitions and link them to NetBox`.** Done in #42.
+  - Links, one per NetBox object, serving main and every branch, since an object keeps its ID in all of them, to the file of the primary definition it follows, or NetBox; requests as links without a NetBox object, which become links in place; migration 00007 on both engines ([ADR 0037](adr/0037-link-each-netbox-object-once-for-every-target.md)).
+  - `import` takes `compare`'s selection, with `--existing` or `--all`, and compares with main: a candidate is linked, an absent object requested, and a conflict, or an object several sources define, refused with its reasons. `follow` switches the primary to another source's definition, or to NetBox, `unlink` stops management, and `links` lists what is linked. Each change is audited.
 
 - **20. `feat(compare): compare linked objects`.**
   - A linked object is compared with its NetBox object by ID, with the linked, orphaned and missing outcomes, and linked objects join the default scope.

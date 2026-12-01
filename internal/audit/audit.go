@@ -74,6 +74,23 @@ const (
 	// SourceRemoved is a source no longer configured, whose records TrueUp
 	// removed.
 	SourceRemoved Action = "source.removed"
+
+	// LinkAdded is a NetBox object TrueUp now manages: a candidate
+	// imported, or a request whose object NetBox has now
+	// (docs/adr/0037-link-each-netbox-object-once-for-every-target.md).
+	LinkAdded Action = "link.added"
+	// RequestAdded is a definition imported that NetBox hasn't got, which a
+	// plan is to create.
+	RequestAdded Action = "request.added"
+	// LinkPrimaryChanged is a linked object, or a request, that follows
+	// another definition, or NetBox, from now on.
+	LinkPrimaryChanged Action = "link.primary_changed"
+	// LinkRemoved is a NetBox object TrueUp no longer manages, left in
+	// NetBox as it is.
+	LinkRemoved Action = "link.removed"
+	// RequestWithdrawn is a request taken back before its object was
+	// created.
+	RequestWithdrawn Action = "request.withdrawn"
 )
 
 // Result is how an action ended. Its values are part of the CLI's JSON
@@ -188,7 +205,10 @@ func (r Result) Known() bool { return r == Succeeded || r == Failed || r == Star
 
 // Actions returns the actions this release records, sorted.
 func Actions() []Action {
-	return []Action{SourceAdded, SourceNewVersion, SourceReconfigured, SourceRemoved}
+	return []Action{
+		LinkAdded, LinkPrimaryChanged, LinkRemoved, RequestAdded, RequestWithdrawn,
+		SourceAdded, SourceNewVersion, SourceReconfigured, SourceRemoved,
+	}
 }
 
 // WellFormed reports whether a is an object and a verb, each of lowercase

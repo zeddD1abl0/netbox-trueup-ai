@@ -451,3 +451,29 @@ func TestDefaultsMatchTheSettings(t *testing.T) {
 			nb.Timeout, nb.MaxRequests, nb.MaxResponseSize, defaultTimeout, defaultMaxRequests, defaultMaxResponseSize)
 	}
 }
+
+// TestURLOf checks that two spellings of one NetBox's URL give the same,
+// since links are recorded by it, and that another NetBox's gives another.
+func TestURLOf(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ raw, want string }{
+		{"https://netbox.example.com", "https://netbox.example.com"},
+		{"https://netbox.example.com/", "https://netbox.example.com"},
+		{"HTTPS://NetBox.Example.COM:443//", "https://netbox.example.com"},
+		{"http://netbox.example.com:80/netbox/", "http://netbox.example.com/netbox"},
+		{"https://netbox.example.com:8443", "https://netbox.example.com:8443"},
+		{"http://netbox.example.com:443", "http://netbox.example.com:443"},
+		{"https://[2001:DB8::1]:443/", "https://[2001:db8::1]"},
+		{"https://[2001:db8::1]:8443", "https://[2001:db8::1]:8443"},
+		{"https://192.0.2.10/NetBox", "https://192.0.2.10/NetBox"},
+		{"http://[FE80::1%25Eth0]:8080/", "http://[fe80::1%25Eth0]:8080"},
+	} {
+		got, err := URLOf(tt.raw)
+		if err != nil || got != tt.want {
+			t.Errorf("URLOf(%q) = %q, %v; want %q", tt.raw, got, err, tt.want)
+		}
+	}
+	if _, err := URLOf("ftp://netbox.example.com"); err == nil {
+		t.Error("URLOf took an FTP URL")
+	}
+}

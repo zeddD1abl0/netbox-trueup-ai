@@ -239,7 +239,7 @@ func TestMigrations(t *testing.T) {
 
 	pool := srv.Pool(t, database)
 	want := []string{
-		"audit_events", "comparisons", "definition_loads", "definition_problems", "definitions", "goose_db_version",
+		"audit_events", "comparisons", "definition_loads", "definition_problems", "definitions", "goose_db_version", "links",
 		"snapshot_files", "snapshot_skipped", "snapshots", "sources",
 	}
 	if got := tables(t, pool, Schema); !slices.Equal(got, want) {
@@ -339,6 +339,42 @@ func TestTargetsMigrationKeepsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	check := storetest.FillForTargetsMigration(t, before, sqlOn(before))
+	closeStore(t, before)
+	s, migrated, err := Open(t.Context(), Options{URL: url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	if diff := cmp.Diff(after, migrated.Applied); diff != "" {
+		t.Errorf("applied (-want +got):\n%s", diff)
+	}
+	check(t, s)
+}
+
+func TestLinksSchema(t *testing.T) {
+	t.Parallel()
+	url := config.NewSecret(srv.URL(pgtest.Superuser, pgtest.SuperuserPassword, srv.NewDatabase(t)))
+	s, _, err := Open(t.Context(), Options{URL: url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	storetest.CheckLinksSchema(t, s, func(statement string) error {
+		_, err := s.pool.Exec(t.Context(), statement)
+		return err
+	})
+}
+
+func TestLinksMigrationKeepsData(t *testing.T) {
+	t.Parallel()
+	database := srv.NewDatabase(t)
+	url := config.NewSecret(srv.URL(pgtest.Superuser, pgtest.SuperuserPassword, database))
+	files, after := storetest.MigrationsUpTo(t, migrationFiles, 6)
+	before, _, err := open(t.Context(), Options{URL: url}, files, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := storetest.FillForLinksMigration(t, before)
 	closeStore(t, before)
 	s, migrated, err := Open(t.Context(), Options{URL: url})
 	if err != nil {

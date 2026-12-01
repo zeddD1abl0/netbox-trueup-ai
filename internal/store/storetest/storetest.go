@@ -85,6 +85,14 @@ func Run(t *testing.T, open Open) {
 		{"completing audit events", testCompletions},
 		{"filtering audit events", testEventFilters},
 		{"concurrent audit events", testConcurrentEvents},
+		{"links", testLinks},
+		{"links are kept for each NetBox", testLinksByNetBox},
+		{"a request's object refreshed records no event", testRequestRefreshed},
+		{"links need the load read", testLinksNeedTheLoad},
+		{"links outlive their definitions", testLinksOutliveDefinitions},
+		{"errors changing links record nothing", testLinkChangeErrors},
+		{"invalid changes to links record nothing", testInvalidLinkChanges},
+		{"concurrent changes to links take turns", testConcurrentLinkChanges},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

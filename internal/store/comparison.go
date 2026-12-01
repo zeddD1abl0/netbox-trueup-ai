@@ -183,11 +183,18 @@ func (r ComparisonRun) IDs() []int64 {
 // source was fetched, or loaded again, such as by another release of
 // TrueUp, meanwhile. Engines call it once they hold the source's lock.
 func (r ComparisonRun) CheckLoad(status LoadStatus) error {
+	return checkLoad(status, r.Loaded, r.LoadedAt)
+}
+
+// checkLoad returns an error wrapping ErrSnapshotChanged unless a source's
+// recorded snapshot is of the version loaded, and its latest load that
+// succeeded is the one given.
+func checkLoad(status LoadStatus, loaded LoadKey, loadedAt time.Time) error {
 	switch {
-	case status.SnapshotVersion != r.Loaded.Version:
-		return fmt.Errorf("%w: the snapshot is of version %q, not %q", ErrSnapshotChanged, status.SnapshotVersion, r.Loaded.Version)
-	case !status.LoadedBy(r.Loaded, r.LoadedAt):
-		return fmt.Errorf("%w: the definitions compared were loaded again meanwhile", ErrSnapshotChanged)
+	case status.SnapshotVersion != loaded.Version:
+		return fmt.Errorf("%w: the snapshot is of version %q, not %q", ErrSnapshotChanged, status.SnapshotVersion, loaded.Version)
+	case !status.LoadedBy(loaded, loadedAt):
+		return fmt.Errorf("%w: the definitions read were loaded again meanwhile", ErrSnapshotChanged)
 	}
 	return nil
 }

@@ -91,6 +91,20 @@ type DefinitionProblem struct {
 	Reason       string
 }
 
+type Link struct {
+	ID          int64
+	NetboxUrl   string
+	ObjectType  string
+	NetboxID    pgtype.Int8
+	Follows     string
+	Source      pgtype.Text
+	Path        pgtype.Text
+	Identity    pgtype.Text
+	Object      string
+	RequestedAt pgtype.Timestamptz
+	LinkedAt    pgtype.Timestamptz
+}
+
 type Snapshot struct {
 	Source    string
 	Url       string

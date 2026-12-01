@@ -1,0 +1,39 @@
+-- name: LockLinks :exec
+-- Locks the links until the transaction ends, so that commands changing them
+-- take turns, each deciding from the links as they are, while reads go on.
+LOCK TABLE links IN SHARE ROW EXCLUSIVE MODE;
+
+-- name: ListLinks :many
+-- Returns every link and request, of every NetBox.
+SELECT
+    id, netbox_url, object_type, netbox_id, follows, source, path, identity,
+    object, requested_at, linked_at
+FROM links
+ORDER BY netbox_url, id;
+
+-- name: ListNetBoxLinks :many
+-- Returns a NetBox's links and requests.
+SELECT
+    id, netbox_url, object_type, netbox_id, follows, source, path, identity,
+    object, requested_at, linked_at
+FROM links
+WHERE netbox_url = $1
+ORDER BY id;
+
+-- name: InsertLink :one
+INSERT INTO links (
+    netbox_url, object_type, netbox_id, follows, source, path, identity,
+    object, requested_at, linked_at
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+RETURNING id;
+
+-- name: UpdateLink :execrows
+-- Changes a link: a request linked, or what it follows. Its NetBox, type and
+-- request time stay.
+UPDATE links SET
+    netbox_id = $2, follows = $3, source = $4, path = $5, identity = $6,
+    object = $7, linked_at = $8
+WHERE id = $1;
+
+-- name: DeleteLink :execrows
+DELETE FROM links WHERE id = $1;

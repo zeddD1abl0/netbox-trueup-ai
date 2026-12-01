@@ -42,8 +42,9 @@ devicetype-library itself already spans several object types: about 13,200 devic
 | Desired object | The primary definition after injected values and overrides are applied: what TrueUp wants NetBox to hold. |
 | Observed object | The object as NetBox returns it, normalized through the same spec. |
 | Side-by-side comparison | Every version of one object in columns, field by field: each source's definition, NetBox's object, the live edit and the desired object. |
-| Import | A person's request to bring an object under management, following a chosen definition: link it to the matching NetBox object, or create one. |
-| Link | The record that a NetBox object (object type and ID) is managed from its primary definition (source and path). |
+| Import | A person's request to bring an object under management, following a chosen definition: link it to the matching NetBox object, or request that a plan create one. |
+| Link | The record that a NetBox object (object type and ID, in one NetBox) is managed, and what it follows: its primary definition's file (source and path), or NetBox. One link serves main and every branch, since an object keeps its ID in all of them. |
+| Request | A link whose object NetBox hasn't got yet, which a plan is to create; it becomes a link in place once the object exists. |
 | Plan | A stored, ordered list of writes that would bring linked NetBox objects in line with their desired objects. |
 | Approval policy | An optional rule, for some scope of objects, that a plan needs approval from particular people before it reaches NetBox. Off by default. |
 | Change reference | The ticket for the external change a plan belongs to, by URL or by ticket number. |
@@ -342,7 +343,7 @@ erDiagram
     SNAPSHOT ||--o| LOAD : "read by"
     LOAD ||--o{ DEFINITION : "holds"
     DEFINITION ||--o| COMPARISON : "compared in"
-    SOURCE ||--o{ LINK : "defines"
+    DEFINITION |o--o{ LINK : "followed, by its file, by"
     LINK ||--o{ OVERRIDE : "adjusted by"
     SOURCE |o--o{ OVERRIDE : "supplies fields to"
     RUN ||--o{ PLAN : "holds"
@@ -355,8 +356,7 @@ erDiagram
 | Sources and snapshots | Each source's latest fetch: time and outcome, and its latest snapshot's version and file list, with the entries it skipped | M1 (exists) |
 | Definitions | Each source's definitions as its format read them from the latest version loaded, with their internal IDs, their unique values, and what they are searched and shown by, the problems with its files, and its loads: what the latest read and why it failed, and what the latest that succeeded read | M1 (exists) |
 | Comparisons | The latest comparison of each definition with NetBox, alone, by its ID, in main or in each branch compared, by the branch's schema ID, with its name and ID: when, against which source version and NetBox, and the result, as `compare --output json` prints an object of that definition alone. An object across sources is built by merging its definitions' comparisons ([ADR 0032](adr/0032-compare-definitions-across-sources-as-objects.md)). A run of what NetBox has, or of everything, replaces all of a source's in its own target; a selection only those it compared; a load removes those of the definitions it removes, in every target ([ADR 0036](adr/0036-read-netbox-through-a-branch-named-on-the-command-line.md)) | M1, branches M2 (exists) |
-| Links | Provenance: the primary definition (source and file) each managed NetBox object follows, who linked it and when, and the source version and time of its last sync | M2 |
-| Import requests | Definitions a person asked to import that NetBox doesn't have yet | M2 |
+| Links and requests | Provenance: for each managed NetBox object, by its NetBox's URL, type and ID, what it follows, its primary definition's file (source and path, or a derived definition's identity) or NetBox, and when it was linked; and the requests, links without a NetBox object, for definitions a person asked to import that NetBox doesn't have yet, which become links in place. No foreign key ties a link to a source or definition, so links outlive both, as orphaned ([ADR 0037](adr/0037-link-each-netbox-object-once-for-every-target.md)). Who linked each is in the audit log; the source version and time of its last sync come with applying | M2 (links exist; syncs come with step 23) |
 | Runs, plans and operations | Sync history: each run, its target (main or a branch) and how it ended; each plan, its change reference, who approved and applied it, and each write with before and after values | M2 |
 | Audit events | Every action that changes what TrueUp manages, what NetBox holds or what sources it reads: who, what, when, through what, about what, and the result, recorded in the change's own transaction. Append-only: triggers refuse to change or delete one ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)) | M2 (sources' changes exist), with UI actions from M3 |
 | Users and sessions | Local accounts, single sign-on identities, users and groups provisioned through SCIM, and sessions shared across replicas | M3, M4 |
@@ -400,13 +400,17 @@ The loader (`internal/config`) reads each layer into its own koanf instance and 
 
 ## Linking, planning and applying (M2)
 
-**Importing and linking.** A link records that a NetBox object (object type and ID) is managed from its primary definition (source and path). Links are created only when a person imports an object ([ADR 0006](adr/0006-manage-only-linked-objects.md)). Importing from a source makes that source's definition primary. A person can later switch the primary to another source's definition, or to NetBox, which leaves the object as it is apart from its overrides ([ADR 0013](adr/0013-compose-objects-across-sources.md)).
+**Importing and linking.** A link records that a NetBox object (object type and ID, in one NetBox, by its URL) is managed, and what it follows: its primary definition, or NetBox. Links are created only when a person imports an object ([ADR 0006](adr/0006-manage-only-linked-objects.md)). Importing from a source makes that source's definition primary. A person can later switch the primary to another source's definition, or to NetBox, which leaves the object as it is apart from its overrides ([ADR 0013](adr/0013-compose-objects-across-sources.md)), with `follow` ([ADR 0037](adr/0037-link-each-netbox-object-once-for-every-target.md)).
 
-- If the object is a candidate, TrueUp links it to the matching NetBox object, and the next plan updates that object.
-- If it is absent, the next plan creates the object, and TrueUp links it once the create succeeds. If a matching object has appeared by the time a plan is built, TrueUp links to it instead of creating a duplicate. An object created in a run's branch is linked for that branch until the branch is merged, and keeps its ID in main, since netbox-branching shares main's ID sequences and merges each create with its ID.
-- A conflict needs a person to pick the NetBox object, or resolve the clash in NetBox first.
+- A link names its primary definition's file: its source, type and path, or for a definition the format derives, such as devicetype-library's manufacturers, its identity. It follows the file whatever the file defines, so a model renamed upstream is a rename the next plan makes. A link whose file has gone, or whose source has been removed, is orphaned, and stays until a person unlinks it.
+- One link serves main and every branch: an object keeps its ID in all of them, since netbox-branching shares main's ID sequences and merges each create with its ID. So `import` compares with main, also while `netbox.protect_main` is on, since it changes what TrueUp manages rather than what NetBox holds. The only links a branch holds alone are those to objects a run creates there (step 23), until the branch is merged.
+- `import` compares again, live, and decides each object from the links as they are when it records them, checking that every source compared still has the load it read:
+  - a candidate is linked to the matching NetBox object, and the next plan updates that object;
+  - an absent object is requested: a request is a link without its NetBox object, which the next plan creates, and which becomes a link in place once the create succeeds. If a matching object has appeared by the time a plan is built, or `import` runs again, TrueUp links to it instead of creating a duplicate;
+  - a conflict, or an object several sources define, is refused: a person resolves the clash in NetBox first, or names the source to import from;
+  - an object already linked or requested is left as it is.
 
-People can import in bulk by selection, for example every definition under `device-types/Juniper/`. This is how users choose what syncs. Unlinking stops management and leaves the NetBox object as it is.
+People import in bulk by selection, as `compare` chooses: a manufacturer and its device types, or device types by model, everything NetBox has (`--existing`), or every definition. This is how users choose what syncs. `unlink` stops management and leaves the NetBox object as it is, or withdraws a request, and `links` lists what is linked.
 
 Once linked, the object is addressed by its NetBox ID: the planner puts the ID into the desired object. A model or slug renamed upstream therefore updates the same NetBox object instead of creating a new one.
 
@@ -690,7 +694,7 @@ internal/
   store/engine/           chooses the engine from database.url (exists)
   store/sqlite/           SQLite migrations, queries and store (exists)
   store/postgres/         PostgreSQL migrations, queries and store (exists)
-  sync/                   links, planner, executor (M2)
+  sync/                   what import, follow and unlink do to links (exists); planner, executor (M2)
   audit/                  audit events: actors, actions, times (exists)
   auth/                   sign-in, sessions, SCIM provisioning (M3, M4)
   policy/                 permissions and approval policies (M3, M4)
@@ -702,7 +706,7 @@ internal/
   version/                build version (exists)
 ```
 
-Dependencies point inward. `model` and `compare` do no I/O. `source`, `netbox` and `store` don't import each other. `sync`, `web` and `cmd` wire them together.
+Dependencies point inward. `model`, `compare` and `sync`'s decisions do no I/O. `source`, `netbox` and `store` don't import each other. `sync`, `web` and `cmd` wire them together.
 
 ## Decisions
 
@@ -740,6 +744,7 @@ ADRs that record this design:
 | [0034](adr/0034-audit-what-changes-what-trueup-manages.md) | Audit what changes what TrueUp manages, as the operating system user at the command line, in the change's own transaction |
 | [0035](adr/0035-test-against-netbox-with-and-without-branching.md) | Test against NetBox with and without netbox-branching, from one Compose file, with the plugin pinned by hash into an image built locally |
 | [0036](adr/0036-read-netbox-through-a-branch-named-on-the-command-line.md) | Read NetBox through a branch named on the command line, and keep a comparison for each target |
+| [0037](adr/0037-link-each-netbox-object-once-for-every-target.md) | Link each NetBox object once, for every target, to the file its primary definition is in |
 
 ADRs still to write, with the work that needs each one:
 
