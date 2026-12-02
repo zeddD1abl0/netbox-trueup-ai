@@ -958,3 +958,24 @@ func TestCompareConflictReasonsOfAPrimary(t *testing.T) {
 		t.Errorf("GS105's conflict: %q\n%s", line, r.stdout)
 	}
 }
+
+func TestCompareDuplicatesBesideAPrimary(t *testing.T) {
+	t.Parallel()
+	nb := libraryNetBox(t)
+	// #12 holds lib's GS105's slug beside #10, so the primary collides;
+	// ours defines the GS105 twice, which the link doesn't follow.
+	nb.deviceTypes = append(nb.deviceTypes, nbDeviceType(12, nb.manufacturers[0], "GS105X", "netgear-gs105", nil))
+	gs105 := gs105As(t, "GS105", "netgear-gs105")
+	env, dataDir, configure := twoSourcesEnv(t, nb, nil, map[string]string{"GS105.yaml": gs105, "GS105-again.yaml": gs105})
+	recordLinks(t, dataDir, nb, deviceTypeLink(10, "device-types/Netgear/GS105.yaml", "GS105"))
+	r := runCLIApp(t, nil, configure, env, "compare", "--model", "GS105")
+	var line string
+	for _, l := range strings.Split(r.stdout, "\n") {
+		if strings.HasPrefix(l, `  device type Netgear "GS105": `) {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "NetBox's device type #12") || strings.Contains(line, "twice") {
+		t.Errorf("GS105's conflict: %q\n%s", line, r.stdout)
+	}
+}

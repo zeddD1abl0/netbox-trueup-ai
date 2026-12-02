@@ -236,6 +236,22 @@ func TestObjectsLinked(t *testing.T) {
 		t.Errorf("object whose primary collides = %s", o.Outcome)
 	}
 
+	// Another source defining it twice doesn't make it a conflict, nor any
+	// with no primary; the primary's own source defining it twice does.
+	r640 := deviceType("Dell", "R640", "dell-r640", nil)
+	o = objectsOf(t, []compare.Definition{linked(r640, 3, true), linked(other(r640), 3, false), linked(other(r640), 3, false)}, observed)[0]
+	if o.Outcome != compare.Linked || len(o.DuplicatedIn) != 1 || o.DuplicateDecides() {
+		t.Errorf("object another source defines twice = %s, duplicated in %v", o.Outcome, o.DuplicatedIn)
+	}
+	o = objectsOf(t, []compare.Definition{linked(other(r640), 3, false), linked(other(r640), 3, false)}, observed)[0]
+	if o.Outcome != compare.Linked {
+		t.Errorf("object defined twice, with no primary = %s", o.Outcome)
+	}
+	o = objectsOf(t, []compare.Definition{linked(r640, 3, true), linked(r640, 3, false)}, observed)[0]
+	if o.Outcome != compare.Conflict || !o.DuplicateDecides() {
+		t.Errorf("object its primary's source defines twice = %s", o.Outcome)
+	}
+
 	// Of one definition, the primary: its own rows.
 	o = objectsOf(t, []compare.Definition{linked(tall, 3, true)}, observed)[0]
 	if !o.OwnRows() || o.Differences != 1 {

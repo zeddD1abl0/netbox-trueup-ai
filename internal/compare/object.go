@@ -31,9 +31,9 @@ type Object struct {
 	// Outcome is Missing if its definitions are, which a linked object's
 	// are when NetBox hasn't got it; or else a conflict if one of its
 	// definitions is, or in an object a link claims, its primary, if a
-	// source defines it more than once, or if it clashes with another
-	// object; and otherwise its definitions' outcome, which all of them
-	// share. A caller that knows its links may set Requested or
+	// source defines it more than once (DuplicateDecides), or if it clashes
+	// with another object; and otherwise its definitions' outcome, which all
+	// of them share. A caller that knows its links may set Requested or
 	// Orphaned instead (docs/adr/0038-compare-linked-objects-by-id.md).
 	Outcome Outcome
 	// NetBoxID is the NetBox object its identity matches, or 0; or for a
@@ -95,6 +95,19 @@ type Object struct {
 // a linked object, without differences.
 func (o Object) InStep() bool {
 	return (o.Outcome == Candidate || o.Outcome == Linked) && o.Differences == 0
+}
+
+// DuplicateDecides reports whether a source defining the object more than
+// once makes it a conflict: any such source, but in an object a link
+// claims, only the source of the definition it follows, whose values alone
+// a plan writes; none where it follows no definition of the object
+// (docs/adr/0038-compare-linked-objects-by-id.md).
+func (o Object) DuplicateDecides() bool {
+	if !o.Claimed {
+		return len(o.DuplicatedIn) > 0
+	}
+	p := o.Primary()
+	return p >= 0 && slices.Contains(o.DuplicatedIn, o.Columns[p].Source)
 }
 
 // Primary returns the column of the definition that the object's link
@@ -377,7 +390,7 @@ func Objects(specs []*model.Spec, results []Result) ([]Object, error) {
 	outcomes := map[string]Outcome{}
 	for g := range objects {
 		o := &objects[g]
-		if o.Outcome != Missing && (len(o.DuplicatedIn) > 0 || len(o.Clashes) > 0) {
+		if o.Outcome != Missing && (o.DuplicateDecides() || len(o.Clashes) > 0) {
 			o.Outcome = Conflict
 		}
 		outcomes[keys[g].key] = o.Outcome

@@ -79,7 +79,9 @@ An object that TrueUp manages, which a link from 'netbox-trueup-ai import'
 claims, is compared with the NetBox object the link names, by its ID,
 whatever NetBox calls it now, so that a model renamed in its file is a
 difference, and only the definition the link follows, its primary, manages
-its fields; other sources' definitions are shown beside it. Its outcome is:
+its fields, and makes it a conflict, where it collides with another NetBox
+object or its source defines the object twice; other sources' definitions
+are shown beside it. Its outcome is:
 
   linked     Compared with the linked object, and nothing else collides. A
              plan updates what differs between the primary and NetBox.
@@ -1976,6 +1978,10 @@ func conflictText(o compare.Object) []string {
 	var parts []string
 	defs := definitionColumns(o)
 	for _, src := range o.DuplicatedIn {
+		// In an object a link claims, only the source it follows decides.
+		if o.Claimed && (o.Primary() < 0 || defs[o.Primary()].Source != src) {
+			continue
+		}
 		var files []string
 		for _, d := range defs {
 			if d.Source == src {
