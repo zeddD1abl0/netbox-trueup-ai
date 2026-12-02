@@ -12,6 +12,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -846,13 +847,40 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 
 // selectionFor writes the flags that choose an object, such as
 // --manufacturer 'Dell' --model 'PowerEdge R640', each name quoted for a
-// shell, since a source can give it any text.
+// shell, since a source can give it any text. The line it goes into is
+// printed through cell, which quotes a whole line holding a control
+// character, as Go does, doubling each backslash: so it writes a name only
+// where that quoting would leave it as it is, holding no quote or backslash
+// and nothing Go escapes, and otherwise the flags alone, saying why, so that
+// a command a person pastes never runs what a name holds.
 func selectionFor(typ string, identity map[string]model.Value) string {
 	manufacturer, modelName := identityCells(typ, identity)
 	if typ == "dcim.manufacturer" {
+		if !commandSafe(manufacturer) {
+			return "--manufacturer NAME, with its name, which TrueUp does not write into a command, since it holds a quote, a backslash or a character a terminal cannot show"
+		}
 		return "--manufacturer " + shellQuote(manufacturer)
 	}
+	if !commandSafe(manufacturer) || !commandSafe(modelName) {
+		return "--manufacturer NAME --model MODEL, with its names, which TrueUp does not write into a command, since they hold a quote, a backslash or a character a terminal cannot show"
+	}
 	return "--manufacturer " + shellQuote(manufacturer) + " --model " + shellQuote(modelName)
+}
+
+// commandSafe reports whether a name can go into a command printed for a
+// person to paste: text that Go's quoting, which cell applies to a line,
+// leaves as it is, and that holds no quote or backslash, which a shell
+// would read otherwise once that quoting doubled a backslash before it.
+func commandSafe(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if !strconv.IsPrint(r) || r == '\'' || r == '"' || r == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 // shellQuote quotes s for a POSIX shell, in which nothing between single
