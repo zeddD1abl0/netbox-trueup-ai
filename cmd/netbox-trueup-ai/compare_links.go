@@ -79,7 +79,7 @@ type linksCompared struct {
 func readLinks(ctx context.Context, db store.Store, url string) ([]store.Link, int, error) {
 	all, err := db.Links(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, fmt.Errorf("read links: %w", err)
 	}
 	var mine []store.Link
 	for _, l := range all {
@@ -616,7 +616,26 @@ func unlinkText(specs []*model.Spec, l store.Link) string {
 		// Never so, since compare has read every link's object already.
 		return fmt.Sprintf("%s: unlink it, though its object can't be read (%v)", verb, err)
 	}
-	return verb + ": netbox-trueup-ai unlink " + selectionFor(l.ObjectType, recorded)
+	// By the source it follows too, so that links of other sources that
+	// recorded the same object aren't chosen.
+	command := "netbox-trueup-ai unlink "
+	if !l.Follows.NetBox() {
+		command += l.Follows.Source + " "
+	}
+	return verb + withDeviceTypes(l.ObjectType, l.Follows) + ": " + command + selectionFor(l.ObjectType, recorded)
+}
+
+// withDeviceTypes says, for a manufacturer, that a command choosing it by
+// --manufacturer chooses its device types too: those that follow the
+// source it names, or every one.
+func withDeviceTypes(typ string, f store.Follows) string {
+	switch {
+	case typ != "dcim.manufacturer":
+		return ""
+	case f.NetBox():
+		return ", and its device types'"
+	}
+	return ", and its device types' that follow " + f.Source
 }
 
 // orphanedText says why an object's link or request is orphaned, and what
@@ -645,12 +664,12 @@ func orphanedText(specs []*model.Spec, o compare.Object, links []store.Link) str
 		text += "; besides, " + strings.Join(reasons, "; ")
 	}
 	text += "; " + unlinkText(specs, l)
-	if defs := definitionColumns(o); len(defs) > 0 && !l.Requested() {
+	if defs := definitionColumns(o); len(defs) > 0 {
 		source := defs[0].Source
 		if slices.ContainsFunc(defs, func(c compare.Column) bool { return c.Source != source }) {
 			source = "SOURCE"
 		}
-		text += "; or to follow a definition beside it: netbox-trueup-ai follow " + source + " " + selectionFor(o.Type, o.Identity)
+		text += "; or to follow a definition beside it" + withDeviceTypes(o.Type, store.Follows{}) + ": netbox-trueup-ai follow " + source + " " + selectionFor(o.Type, o.Identity)
 	}
 	return text
 }

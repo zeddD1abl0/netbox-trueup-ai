@@ -190,7 +190,7 @@ missing   device type   Huawei        NE8000-X8       #11     -            devic
 linked    device type   Dell          PowerEdge R640  #3      1            devicetype-library  device-types/Dell/PowerEdge-R640.yaml
 
 Missing:
-  device type Huawei "NE8000-X8", link #3, following devicetype-library (device-types/Huawei/NE8000-X8.yaml): NetBox hasn't #11 any more, or the token can't see it ('netbox-trueup-ai netbox check' says what it can read); devicetype-library (device-types/Huawei/NE8000-X8.yaml): its manufacturer and model match NetBox's device type #12, Huawei "NE8000-X8"; to stop managing it: netbox-trueup-ai unlink --manufacturer 'Huawei' --model 'NE8000-X8', then import it again
+  device type Huawei "NE8000-X8", link #3, following devicetype-library (device-types/Huawei/NE8000-X8.yaml): NetBox hasn't #11 any more, or the token can't see it ('netbox-trueup-ai netbox check' says what it can read); devicetype-library (device-types/Huawei/NE8000-X8.yaml): its manufacturer and model match NetBox's device type #12, Huawei "NE8000-X8"; to stop managing it: netbox-trueup-ai unlink devicetype-library --manufacturer 'Huawei' --model 'NE8000-X8', then import it again
 
 Differences:
   device type Dell "PowerEdge R640", NetBox #3, in devicetype-library (device-types/Dell/PowerEdge-R640.yaml), which link #4 follows:

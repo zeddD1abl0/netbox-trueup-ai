@@ -156,7 +156,7 @@ Conflicts:
   manufacturer "NETGEAR": lib (1 file): its slug matches NetBox's manufacturer #1, "Netgear"
 
 Missing:
-  device type Huawei "NE8000-X8", link #3, following lib (device-types/Huawei/NE8000-X8.yaml): NetBox hasn't #11 any more, or the token can't see it ('netbox-trueup-ai netbox check' says what it can read); lib (device-types/Huawei/NE8000-X8.yaml): its manufacturer and model match NetBox's device type #12, Huawei "NE8000-X8"; its manufacturer and slug match NetBox's device type #12, Huawei "NE8000-X8"; to stop managing it: netbox-trueup-ai unlink --manufacturer 'Huawei' --model 'NE8000-X8', then import it again
+  device type Huawei "NE8000-X8", link #3, following lib (device-types/Huawei/NE8000-X8.yaml): NetBox hasn't #11 any more, or the token can't see it ('netbox-trueup-ai netbox check' says what it can read); lib (device-types/Huawei/NE8000-X8.yaml): its manufacturer and model match NetBox's device type #12, Huawei "NE8000-X8"; its manufacturer and slug match NetBox's device type #12, Huawei "NE8000-X8"; to stop managing it: netbox-trueup-ai unlink lib --manufacturer 'Huawei' --model 'NE8000-X8', then import it again
 
 Differences:
   device type Netgear "GS105", NetBox #10, in lib (device-types/Netgear/GS105.yaml), which link #4 follows:
@@ -283,10 +283,10 @@ func TestCompareOrphanedLinks(t *testing.T) {
 	for _, want := range []string{
 		"orphaned  device type   Cisco         C9300      #13     -            -       -\n",
 		"orphaned  device type   Netgear       GS105      #10     -            lib     device-types/Netgear/GS105.yaml\n",
-		`  manufacturer "Huawei", NetBox #2: link #2 follows a manufacturer that lib derived, which it no longer derives; to stop managing it: netbox-trueup-ai unlink --manufacturer 'Huawei Technologies'; or to follow a definition beside it: netbox-trueup-ai follow lib --manufacturer 'Huawei'` + "\n",
-		`  device type Netgear "GS105", NetBox #10: link #1 follows lib's file device-types/Netgear/GS105-old.yaml, which it no longer has, or which defines no device type now; to stop managing it: netbox-trueup-ai unlink --manufacturer 'Netgear' --model 'GS105'; or to follow a definition beside it: netbox-trueup-ai follow lib --manufacturer 'Netgear' --model 'GS105'` + "\n",
-		`  device type Netgear "Gone": request #5 follows lib's file device-types/Netgear/Gone.yaml, which it no longer has, or which defines no device type now; to withdraw it: netbox-trueup-ai unlink --manufacturer 'Netgear' --model 'Gone'` + "\n",
-		`  device type Netgear "Bad", NetBox #14: link #6 follows lib's file device-types/Netgear/Bad.yaml, which doesn't read: its problems are under Invalid files; to stop managing it: netbox-trueup-ai unlink --manufacturer 'Netgear' --model 'Bad'` + "\n",
+		`  manufacturer "Huawei", NetBox #2: link #2 follows a manufacturer that lib derived, which it no longer derives; to stop managing it, and its device types' that follow lib: netbox-trueup-ai unlink lib --manufacturer 'Huawei Technologies'; or to follow a definition beside it, and its device types': netbox-trueup-ai follow lib --manufacturer 'Huawei'` + "\n",
+		`  device type Netgear "GS105", NetBox #10: link #1 follows lib's file device-types/Netgear/GS105-old.yaml, which it no longer has, or which defines no device type now; to stop managing it: netbox-trueup-ai unlink lib --manufacturer 'Netgear' --model 'GS105'; or to follow a definition beside it: netbox-trueup-ai follow lib --manufacturer 'Netgear' --model 'GS105'` + "\n",
+		`  device type Netgear "Gone": request #5 follows lib's file device-types/Netgear/Gone.yaml, which it no longer has, or which defines no device type now; to withdraw it: netbox-trueup-ai unlink lib --manufacturer 'Netgear' --model 'Gone'` + "\n",
+		`  device type Netgear "Bad", NetBox #14: link #6 follows lib's file device-types/Netgear/Bad.yaml, which doesn't read: its problems are under Invalid files; to stop managing it: netbox-trueup-ai unlink lib --manufacturer 'Netgear' --model 'Bad'` + "\n",
 	} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("compare's text has no %q:\n%s", want, r.stdout)
@@ -772,6 +772,11 @@ func TestOrphanedAndMissingSayWhatConflicts(t *testing.T) {
 		},
 	}
 	links := []store.Link{{ID: 1, ObjectType: "dcim.devicetype", NetBoxID: 10, Follows: store.Follows{Source: "lib", Path: "gone.yaml"}, Object: `{"manufacturer":{"name":"Dell"},"model":"R640"}`}}
+	// An orphaned request can follow a definition beside it, as a link can.
+	request := []store.Link{{ID: 2, ObjectType: "dcim.devicetype", Follows: store.Follows{Source: "lib", Path: "gone.yaml"}, Object: `{"manufacturer":{"name":"Dell"},"model":"R640"}`}}
+	if text := orphanedText(dcim.Specs(), o, request); !strings.Contains(text, "to withdraw it: netbox-trueup-ai unlink lib --manufacturer 'Dell' --model 'R640'; or to follow a definition beside it: netbox-trueup-ai follow lib --manufacturer 'Dell' --model 'R640'") {
+		t.Errorf("orphaned request: %q", text)
+	}
 	for name, text := range map[string]string{"orphaned": orphanedText(dcim.Specs(), o, links), "missing": missingText(dcim.Specs(), o, links)} {
 		for _, want := range []string{
 			"lib defines it twice, in a.yaml and b.yaml",
