@@ -156,7 +156,7 @@ Conflicts:
   manufacturer "NETGEAR": lib (1 file): its slug matches NetBox's manufacturer #1, "Netgear"
 
 Missing:
-  device type Huawei "NE8000-X8", link #3, following lib (device-types/Huawei/NE8000-X8.yaml): NetBox hasn't #11 any more; lib (device-types/Huawei/NE8000-X8.yaml): its manufacturer and model match NetBox's device type #12, Huawei "NE8000-X8"; its manufacturer and slug match NetBox's device type #12, Huawei "NE8000-X8"; to stop managing it: netbox-trueup-ai unlink --manufacturer 'Huawei' --model 'NE8000-X8', then import it again
+  device type Huawei "NE8000-X8", link #3, following lib (device-types/Huawei/NE8000-X8.yaml): NetBox hasn't #11 any more, or the token can't see it ('netbox-trueup-ai netbox check' says what it can read); lib (device-types/Huawei/NE8000-X8.yaml): its manufacturer and model match NetBox's device type #12, Huawei "NE8000-X8"; its manufacturer and slug match NetBox's device type #12, Huawei "NE8000-X8"; to stop managing it: netbox-trueup-ai unlink --manufacturer 'Huawei' --model 'NE8000-X8', then import it again
 
 Differences:
   device type Netgear "GS105", NetBox #10, in lib (device-types/Netgear/GS105.yaml), which link #4 follows:
@@ -391,7 +391,7 @@ func TestCompareFollowingNetBoxAlone(t *testing.T) {
 		}
 	}
 	r = runCLIApp(t, nil, configure, env, "compare")
-	if want := `  device type Netgear "GS998", link #2, following NetBox: NetBox hasn't #14 any more; to stop managing it: netbox-trueup-ai unlink --manufacturer 'Netgear' --model 'GS998', then import it again` + "\n"; !strings.Contains(r.stdout, want) {
+	if want := `  device type Netgear "GS998", link #2, following NetBox: NetBox hasn't #14 any more, or the token can't see it ('netbox-trueup-ai netbox check' says what it can read); to stop managing it: netbox-trueup-ai unlink --manufacturer 'Netgear' --model 'GS998', then import it again` + "\n"; !strings.Contains(r.stdout, want) {
 		t.Errorf("compare's text has no %q:\n%s", want, r.stdout)
 	}
 	// Naming a source leaves them out.
@@ -456,7 +456,7 @@ func TestCompareRenamedIntoAnotherObject(t *testing.T) {
 		t.Errorf("GS105's comparison recorded is %s with #%d, want a candidate with #10", got.Outcome, got.NetBoxID)
 	}
 	r = runCLIApp(t, nil, configure, env, "compare", "--model", "GS105")
-	if want := `  device type Netgear "GS105": link #2, to NetBox's #10, following lib (device-types/Netgear/GS105-new.yaml) and link #1, to NetBox's #12, following lib (device-types/Netgear/GS105.yaml) claim it, so it is compared by its identity alone: unlink one, or switch one to another definition with follow` + "\n"; !strings.Contains(r.stdout, want) {
+	if want := `  device type Netgear "GS105": link #2, to NetBox's #10, following lib (device-types/Netgear/GS105-new.yaml) (orphaned: lib no longer has its file, or it defines no device type now) and link #1, to NetBox's #12, following lib (device-types/Netgear/GS105.yaml) claim it, so it is compared by its identity alone: unlink one, or switch one to another definition with follow` + "\n"; !strings.Contains(r.stdout, want) {
 		t.Errorf("compare's text has no %q:\n%s", want, r.stdout)
 	}
 }
@@ -571,8 +571,8 @@ func TestClaimFollowsNoneOfSeveral(t *testing.T) {
 	if lc.orphaned[1] != orphanSeveralDefinitions {
 		t.Fatalf("orphaned = %v", lc.orphaned)
 	}
-	claims, err := lc.claim(specs, compared, [][]definitionAt{{{0, 0}}, {{0, 1}}}, []int{0, 1}, func(definitionAt) compare.Result {
-		return compare.Result{Outcome: compare.Absent}
+	claims, err := lc.claim(specs, compared, [][]definitionAt{{{0, 0}}, {{0, 1}}}, []int{0, 1}, func(definitionAt) (compare.Result, bool) {
+		return compare.Result{Outcome: compare.Absent}, true
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -637,7 +637,12 @@ func TestLocateLinks(t *testing.T) {
 	version := "v1"
 	compared := []sourceCompared{
 		{
-			row: &compareSourceJSON{Name: "lib", Version: &version, Problems: []problemJSON{{Severity: "error", Path: new("bad.yaml")}}},
+			row: &compareSourceJSON{Name: "lib", Version: &version, Problems: []problemJSON{
+				{Severity: "error", Path: new("bad.yaml")},
+				// A directory the source couldn't read, and a warning.
+				{Severity: "error", Path: new("skipped")},
+				{Severity: "warning", Path: new("warned.yaml")},
+			}},
 			rows: []store.Definition{
 				row("a.yaml", `{"model":"A"}`), row("two.yaml", `{"model":"B"}`), row("two.yaml", `{"model":"C"}`),
 				{DefinitionKey: store.DefinitionKey{ObjectType: "dcim.manufacturer", Identity: `{"name":"Dell"}`}},
@@ -660,6 +665,10 @@ func TestLocateLinks(t *testing.T) {
 		link(9, "dcim.devicetype", "", "", ""),
 		// Of another type than the file defines.
 		link(10, "dcim.manufacturer", "lib", "a.yaml", ""),
+		// In a directory the source couldn't read, and a file only warned of.
+		link(11, "dcim.devicetype", "lib", "skipped/c.yaml", ""),
+		link(12, "dcim.devicetype", "lib", "warned.yaml", ""),
+		link(13, "dcim.devicetype", "lib", "skippedx/c.yaml", ""),
 	}
 	configured := []config.Source{{Name: "lib"}, {Name: "unread"}}
 	for _, every := range []bool{true, false} {
@@ -670,12 +679,13 @@ func TestLocateLinks(t *testing.T) {
 		if diff := cmp.Diff(map[int64]string{
 			2: orphanSeveralDefinitions, 3: orphanFileGone, 4: orphanFileInvalid, 6: orphanIdentityGone,
 			8: orphanSourceNotConfigured, 10: orphanFileGone,
+			11: orphanFileInvalid, 12: orphanFileGone, 13: orphanFileGone,
 		}, lc.orphaned); diff != "" {
 			t.Errorf("orphaned (-want +got):\n%s", diff)
 		}
 		// A source not read can't say; with sources named, links of sources
 		// no longer configured, and those following NetBox, aren't shown.
-		want := map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 8: every, 9: every, 10: true}
+		want := map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 8: every, 9: every, 10: true, 11: true, 12: true, 13: true}
 		if diff := cmp.Diff(want, lc.shown); diff != "" {
 			t.Errorf("shown with every source %v (-want +got):\n%s", every, diff)
 		}
@@ -762,7 +772,7 @@ func TestOrphanedAndMissingSayWhatConflicts(t *testing.T) {
 		},
 	}
 	links := []store.Link{{ID: 1, ObjectType: "dcim.devicetype", NetBoxID: 10, Follows: store.Follows{Source: "lib", Path: "gone.yaml"}, Object: `{"manufacturer":{"name":"Dell"},"model":"R640"}`}}
-	for name, text := range map[string]string{"orphaned": orphanedText(o, links), "missing": missingText(o, links)} {
+	for name, text := range map[string]string{"orphaned": orphanedText(dcim.Specs(), o, links), "missing": missingText(dcim.Specs(), o, links)} {
 		for _, want := range []string{
 			"lib defines it twice, in a.yaml and b.yaml",
 			`lib (a.yaml): its manufacturer and slug match NetBox's device type #40, Dell "R640"`,
@@ -814,5 +824,87 @@ func TestCompareOnlyInNetBoxForAPrimary(t *testing.T) {
 	r := runCLIApp(t, nil, configure, env, "compare", "--model", "NE8000-X8")
 	if want := `device type Huawei "NE8000-X8", NetBox #11: module_bays["Fan 1"] (#217)`; !strings.Contains(r.stdout, "Only in NetBox, which TrueUp leaves as they are:\n  "+want+"\n") {
 		t.Errorf("compare's text has no %q:\n%s", want, r.stdout)
+	}
+}
+
+func TestCompareWarnsOfOtherNetBoxesLinks(t *testing.T) {
+	t.Parallel()
+	nb := libraryNetBox(t)
+	env, dataDir, _, configure := compareEnv(t, nb)
+	runLinks(t, configure, env, exitLinksRefused, "import", "--existing")
+	// The same links, as if netbox.url named another host: compare leaves
+	// them out, and says so.
+	s, _, err := engine.Open(t.Context(), engine.Config{DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	links, err := s.Links(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ChangeLinks(t.Context(), testBy, store.LinkRun{NetBoxURL: links[0].NetBoxURL}, func(current []store.Link) ([]store.LinkChange, error) {
+		var out []store.LinkChange
+		for _, l := range current {
+			out = append(out, store.LinkChange{Link: store.Link{ID: l.ID}, Remove: true, Name: l.Object})
+		}
+		return out, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	other := store.LinkRun{NetBoxURL: "https://netbox.example.com"}
+	status, err := s.LoadStatus(t.Context(), "lib")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Loads = []store.SourceLoad{{Source: "lib", Loaded: status.Loaded, LoadedAt: status.LoadedAt}}
+	if _, err := s.ChangeLinks(t.Context(), testBy, other, func([]store.Link) ([]store.LinkChange, error) {
+		return []store.LinkChange{{Link: store.Link{
+			NetBoxURL: other.NetBoxURL, ObjectType: "dcim.devicetype", NetBoxID: 10,
+			Follows: store.Follows{Source: "lib", Path: "device-types/Netgear/GS105.yaml"}, Object: `{"manufacturer":{"name":"Netgear"},"model":"GS105"}`,
+		}, Name: "Netgear / GS105"}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	r := runCLIApp(t, nil, configure, env, "compare", "-o", "json")
+	got := decodeCompare(t, r.stdout)
+	if r.code != exitOK || !slices.ContainsFunc(got.Warnings, func(w warningJSON) bool {
+		return strings.HasPrefix(w.Message, "1 link or request is recorded for another NetBox URL than ")
+	}) {
+		t.Errorf("exit code %d, warnings %+v", r.code, got.Warnings)
+	}
+	if c := countsOf(t, r.stdout); c.Managed != 0 {
+		t.Errorf("counts = %+v", c)
+	}
+}
+
+func TestCompareRefreshKeepsTheComparedObjects(t *testing.T) {
+	t.Parallel()
+	nb := libraryNetBox(t)
+	// NetBox holds Dup twice, which its rules forbid: the library's Dup is
+	// a conflict, and so is its D1, whose manufacturer could be either. A
+	// link that follows NetBox to one of them is shown alone, with Dup's
+	// identity: D1's reference keeps the compared Dup's outcome.
+	nb.manufacturers = append(nb.manufacturers, nbManufacturer(20, "Dup", "dup-1"), nbManufacturer(21, "Dup", "dup-2"))
+	repo, pool, _ := libraryRepo(t, map[string]string{"device-types/Dup/D1.yaml": "manufacturer: Dup\nmodel: D1\nslug: dup-d1\nu_height: 1\nis_full_depth: false\n"})
+	env, dataDir := sourcesEnv(t, `[{"name":"lib","kind":"git","url":"`+repo+`","format":"devicetype-library"}]`)
+	fetched(t, pool, env)
+	env, configure := append(env, checkEnv(t, nb.srv, checkToken)...), trust(pool)
+	// It recorded an older name, so it claims nothing compared.
+	recordLinks(t, dataDir, nb, store.Link{ObjectType: "dcim.manufacturer", NetBoxID: 20, Object: `{"name":"Dup-old"}`})
+	r := runCLIApp(t, nil, configure, env, "compare", "-o", "json")
+	got := decodeCompare(t, r.stdout)
+	var outcomes []string
+	for _, o := range got.Objects {
+		if !strings.HasPrefix(o.name(), "D") {
+			continue
+		}
+		outcomes = append(outcomes, o.Outcome+" "+o.name())
+		if o.name() == "D1" && (len(o.Unresolved) != 1 || o.Unresolved[0].Outcome == nil || *o.Unresolved[0].Outcome != "conflict") {
+			t.Errorf("D1's unresolved references: %+v", o.Unresolved)
+		}
+	}
+	if diff := cmp.Diff([]string{"conflict Dup", "conflict D1", "linked Dup"}, outcomes); diff != "" {
+		t.Errorf("objects (-want +got):\n%s", diff)
 	}
 }

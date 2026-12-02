@@ -309,6 +309,7 @@ type compareJSON struct {
 	// which says whether text output names main.
 	objects   []compare.Object
 	links     [][]store.Link
+	orphaned  map[int64]string
 	unknown   []string
 	branching bool
 }
@@ -578,7 +579,7 @@ func (a *app) compareSources(ctx context.Context, cfg *config.Config, db store.S
 		return compareJSON{}, fmt.Errorf("compare with NetBox: %d comparisons of no source's definition; please report it", len(recorded))
 	}
 	if forText {
-		result.objects, result.links = objects, found.links
+		result.objects, result.links, result.orphaned = objects, found.links, found.orphaned
 	}
 	return result, nil
 }
@@ -595,6 +596,8 @@ type objectsFound struct {
 	results  []compare.Result
 	objects  []compare.Object
 	links    [][]store.Link
+	// orphaned says why each link compared that is orphaned is, by its ID.
+	orphaned map[int64]string
 }
 
 // compareObjects reads each source's last fetched version, chooses the
@@ -660,9 +663,19 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 	// definition is among the sources read.
 	var lc linksCompared
 	if links {
-		all, err := readLinks(ctx, db, c.Info().URL)
+		all, others, err := readLinks(ctx, db, c.Info().URL)
 		if err != nil {
 			return objectsFound{}, err
+		}
+		if others > 0 {
+			// As links counts them: recorded by another netbox.url, such as
+			// one named before, which TrueUp leaves alone.
+			msg := fmt.Sprintf("%d links and requests are recorded for other NetBox URLs than %s, and aren't compared: 'netbox-trueup-ai links' counts them", others, c.Info().URL)
+			if others == 1 {
+				msg = fmt.Sprintf("1 link or request is recorded for another NetBox URL than %s, and isn't compared: 'netbox-trueup-ai links' counts it", c.Info().URL)
+			}
+			a.logger.Warn("links recorded for other NetBox URLs aren't compared", "links", others)
+			result.Warnings = append(result.Warnings, warningJSON{Message: msg})
 		}
 		lc = locateLinks(all, cfg.Settings.Sources, !sel.named, compared)
 		// With no links, nothing is claimed: compare as without.
@@ -750,8 +763,12 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 		if err != nil {
 			return objectsFound{}, err
 		}
-		claims, err = lc.claim(specs, compared, groups, of, func(d definitionAt) compare.Result {
-			return matchedFirst[firstAt[d]]
+		claims, err = lc.claim(specs, compared, groups, of, func(d definitionAt) (compare.Result, bool) {
+			k, ok := firstAt[d]
+			if !ok || k >= len(matchedFirst) {
+				return compare.Result{}, false
+			}
+			return matchedFirst[k], true
 		})
 		if err != nil {
 			return objectsFound{}, err
@@ -878,9 +895,20 @@ func (found *objectsFound) addLinks(specs []*model.Spec, groups [][]definitionAt
 		return fmt.Errorf("compare with NetBox: %d comparisons of the %d definitions read; please report it", len(found.results), len(resultAt))
 	}
 	found.links = make([][]store.Link, len(found.objects))
+	found.orphaned = lc.orphaned
 	for k := range found.objects {
 		o := &found.objects[k]
-		ls := claims.byGroup[groupOf[resultAt[o.Results[0]]]]
+		// Every definition of an object is of one group.
+		g, ok := -1, true
+		for _, i := range o.Results {
+			h, in := groupOf[resultAt[i]]
+			ok = ok && in && (g < 0 || h == g)
+			g = h
+		}
+		if !ok || g < 0 {
+			return fmt.Errorf("compare with NetBox: %s's definitions aren't of one object as grouped; please report it", objectName(o.Type, o.Identity))
+		}
+		ls := claims.byGroup[g]
 		if len(ls) == 0 {
 			continue
 		}
@@ -928,7 +956,12 @@ func refreshUnresolved(specs []*model.Spec, objects []compare.Object) error {
 		if err != nil {
 			return fmt.Errorf("compare with NetBox: %s: %w", objectName(o.Type, o.Identity), err)
 		}
-		outcomes[k] = o.Outcome
+		// Objects compared come first, then links shown alone, whose
+		// NetBox object may share a compared object's identity, as when
+		// NetBox holds two objects with it: the compared one's counts.
+		if _, ok := outcomes[k]; !ok {
+			outcomes[k] = o.Outcome
+		}
 	}
 	for i := range objects {
 		for j := range objects[i].Unresolved {
@@ -1740,6 +1773,7 @@ func writeCompareText(w io.Writer, r compareJSON) error {
 	}
 
 	var conflicts, orphaned, missing []string
+	specs := dcim.Specs()
 	for k, o := range r.objects {
 		var links []store.Link
 		if k < len(r.links) {
@@ -1749,13 +1783,13 @@ func writeCompareText(w io.Writer, r compareJSON) error {
 		case compare.Conflict:
 			reasons := conflictText(o)
 			if len(links) > 1 {
-				reasons = append([]string{twoLinksText(links)}, reasons...)
+				reasons = append([]string{twoLinksText(links, r.orphaned)}, reasons...)
 			}
 			conflicts = append(conflicts, "  "+cell(objectName(o.Type, o.Identity)+": "+strings.Join(reasons, "; ")))
 		case compare.Orphaned:
-			orphaned = append(orphaned, "  "+cell(orphanedText(o, links)))
+			orphaned = append(orphaned, "  "+cell(orphanedText(specs, o, links)))
 		case compare.Missing:
-			missing = append(missing, "  "+cell(missingText(o, links)))
+			missing = append(missing, "  "+cell(missingText(specs, o, links)))
 		case compare.Candidate, compare.Absent, compare.Linked, compare.Requested:
 		}
 	}

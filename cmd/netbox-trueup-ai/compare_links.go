@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,7 +13,6 @@ import (
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/format"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/model"
-	"github.com/zeddD1abl0/netbox-trueup-ai/internal/model/dcim"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/netbox"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/sync"
@@ -35,7 +35,8 @@ const (
 	// defines no object of the link's type now.
 	orphanFileGone = "file_gone"
 	// orphanFileInvalid is a file that the source has, but that doesn't
-	// read: its problems are listed with the source's.
+	// read, or a file in a directory the source couldn't read: its problems
+	// are listed with the source's.
 	orphanFileInvalid = "file_invalid"
 	// orphanIdentityGone is a definition the format derives, such as a
 	// manufacturer that devicetype-library names, that the source no longer
@@ -73,11 +74,12 @@ type linksCompared struct {
 }
 
 // readLinks returns the links and requests of the NetBox with the URL that
-// links are recorded by, as the client gives it.
-func readLinks(ctx context.Context, db store.Store, url string) ([]store.Link, error) {
+// links are recorded by, as the client gives it, and how many others record
+// for other URLs, which compare leaves out, as links does.
+func readLinks(ctx context.Context, db store.Store, url string) ([]store.Link, int, error) {
 	all, err := db.Links(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var mine []store.Link
 	for _, l := range all {
@@ -85,7 +87,7 @@ func readLinks(ctx context.Context, db store.Store, url string) ([]store.Link, e
 			mine = append(mine, l)
 		}
 	}
-	return mine, nil
+	return mine, len(all) - len(mine), nil
 }
 
 // locateLinks finds, among the definitions of the sources compared, the
@@ -153,13 +155,25 @@ func locateLinks(links []store.Link, configured []config.Source, every bool, com
 			lc.orphaned[l.ID] = orphanSeveralDefinitions
 		case f.Path == "":
 			lc.orphaned[l.ID] = orphanIdentityGone
-		case invalid[j][f.Path]:
+		case underInvalid(invalid[j], f.Path):
 			lc.orphaned[l.ID] = orphanFileInvalid
 		default:
 			lc.orphaned[l.ID] = orphanFileGone
 		}
 	}
 	return lc
+}
+
+// underInvalid reports whether a file, or a directory above it, is one the
+// source's errors name: one that doesn't read, or that the source left out,
+// such as a manufacturer's directory devicetype-library couldn't read.
+func underInvalid(invalid map[string]bool, file string) bool {
+	for p := file; p != "." && p != "/" && p != ""; p = path.Dir(p) {
+		if invalid[p] {
+			return true
+		}
+	}
+	return false
 }
 
 // chooseByRecorded chooses, for a selection, the links and requests it names
@@ -260,7 +274,7 @@ type linkClaims struct {
 
 // groupObject is a group of definitions, as sync claims it, from its
 // definitions' unique values and their matching with NetBox.
-func groupObject(specs []*model.Spec, compared []sourceCompared, g []definitionAt, matched func(definitionAt) compare.Result) (sync.Object, error) {
+func groupObject(specs []*model.Spec, compared []sourceCompared, g []definitionAt, matched func(definitionAt) (compare.Result, bool)) (sync.Object, error) {
 	first := compared[g[0].source].unique[g[0].index]
 	identity, err := compare.Identity(specs, first.Object.Type, first.Identity)
 	if err != nil {
@@ -273,7 +287,10 @@ func groupObject(specs []*model.Spec, compared []sourceCompared, g []definitionA
 	o := sync.Object{Type: first.Object.Type, Object: string(raw), Name: auditName(first.Object.Type, identity), Outcome: compare.Absent}
 	conflict := false
 	for _, d := range g {
-		r := matched(d)
+		r, ok := matched(d)
+		if !ok {
+			return sync.Object{}, fmt.Errorf("compare with NetBox: %s wasn't matched with NetBox; please report it", compared[d.source].rows[d.index].DefinitionKey)
+		}
 		conflict = conflict || r.Outcome == compare.Conflict
 		if r.NetBoxID != 0 {
 			o.NetBoxID = r.NetBoxID
@@ -299,7 +316,7 @@ func groupObject(specs []*model.Spec, compared []sourceCompared, g []definitionA
 // one link or request claims what it is compared as. matched gives each
 // definition's unique values' matching with NetBox. It returns, by group,
 // the links that claim it, and the links shown that claim none.
-func (lc *linksCompared) claim(specs []*model.Spec, compared []sourceCompared, groups [][]definitionAt, of []int, matched func(definitionAt) compare.Result) (linkClaims, error) {
+func (lc *linksCompared) claim(specs []*model.Spec, compared []sourceCompared, groups [][]definitionAt, of []int, matched func(definitionAt) (compare.Result, bool)) (linkClaims, error) {
 	objects := make([]sync.Object, len(of))
 	for k, g := range of {
 		var err error
@@ -326,18 +343,29 @@ func (lc *linksCompared) claim(specs []*model.Spec, compared []sourceCompared, g
 			continue
 		}
 		l := claims[k][0]
+		primaries := 0
 		for c, d := range groups[g] {
 			sc := &compared[d.source]
 			if sc.flags == nil {
 				sc.flags = map[int]compareFlags{}
 			}
-			sc.flags[d.index] = compareFlags{
+			f := compareFlags{
 				claimed: true,
 				// A link whose file defines several objects follows none of
 				// them.
 				primary: objects[k].Definitions[c] == l.Follows && lc.orphaned[l.ID] == "",
 				linked:  l.NetBoxID,
 			}
+			if f.primary {
+				primaries++
+			}
+			if at, ok := lc.primary[l.ID]; f.primary != (ok && at == d) {
+				return linkClaims{}, fmt.Errorf("compare with NetBox: link #%d's primary definition wasn't found as it was located; please report it", l.ID)
+			}
+			sc.flags[d.index] = f
+		}
+		if primaries > 1 {
+			return linkClaims{}, fmt.Errorf("compare with NetBox: link #%d follows %d definitions of one object; please report it", l.ID, primaries)
 		}
 	}
 	for _, l := range lc.all {
@@ -529,52 +557,94 @@ func claimedText(l store.Link) string {
 	return fmt.Sprintf("link #%d, following %s", l.ID, followsText(l.Follows))
 }
 
-// twoLinksText says why an object two or more links claim is a conflict.
-func twoLinksText(links []store.Link) string {
+// twoLinksText says why an object two or more links claim is a conflict,
+// and of each that is orphaned, why, which may say which to unlink.
+func twoLinksText(links []store.Link, orphaned map[int64]string) string {
 	texts := make([]string, len(links))
 	for i, l := range links {
 		texts[i] = linkText(l)
+		if why := orphaned[l.ID]; why != "" {
+			texts[i] += " (orphaned: " + orphanedShort(l, why) + ")"
+		}
 	}
 	return fmt.Sprintf("%s claim it, so it is compared by its identity alone: unlink one, or switch one to another definition with follow",
 		format.List(texts))
 }
 
+// orphanedWhy says why a link or request is orphaned: what it follows, and
+// why that isn't there.
+func orphanedWhy(l store.Link, why string) string {
+	f := l.Follows
+	switch why {
+	case orphanSourceNotConfigured:
+		return fmt.Sprintf("which follows a definition of source %s, which isn't configured now", f.Source)
+	case orphanFileInvalid:
+		return fmt.Sprintf("which follows %s's file %s, which doesn't read: its problems are under Invalid files", f.Source, f.Path)
+	case orphanIdentityGone:
+		return fmt.Sprintf("which follows a %s that %s derived, which it no longer derives", typeName(l.ObjectType), f.Source)
+	case orphanSeveralDefinitions:
+		return fmt.Sprintf("which follows %s's file %s, which defines more than one %s now", f.Source, f.Path, typeName(l.ObjectType))
+	}
+	return fmt.Sprintf("which follows %s's file %s, which it no longer has, or which defines no %s now", f.Source, f.Path, typeName(l.ObjectType))
+}
+
+// orphanedShort says in a few words why a link or request that names what it
+// follows is orphaned.
+func orphanedShort(l store.Link, why string) string {
+	switch why {
+	case orphanSourceNotConfigured:
+		return "its source isn't configured now"
+	case orphanFileInvalid:
+		return "its file doesn't read"
+	case orphanIdentityGone:
+		return l.Follows.Source + " no longer derives it"
+	case orphanSeveralDefinitions:
+		return "its file defines more than one " + typeName(l.ObjectType) + " now"
+	}
+	return l.Follows.Source + " no longer has its file, or it defines no " + typeName(l.ObjectType) + " now"
+}
+
+// unlinkText says how to unlink a link or request, by the object it
+// recorded, as unlink chooses it.
+func unlinkText(specs []*model.Spec, l store.Link) string {
+	verb := "to stop managing it"
+	if l.Requested() {
+		verb = "to withdraw it"
+	}
+	recorded, err := linkIdentity(specs, l)
+	if err != nil {
+		// Never so, since compare has read every link's object already.
+		return fmt.Sprintf("%s: unlink it, though its object can't be read (%v)", verb, err)
+	}
+	return verb + ": netbox-trueup-ai unlink " + selectionFor(l.ObjectType, recorded)
+}
+
 // orphanedText says why an object's link or request is orphaned, and what
 // to do: unlink it, by the object it recorded, as unlink chooses it, or
 // follow a definition beside it.
-func orphanedText(o compare.Object, links []store.Link) string {
-	l := links[0]
-	who, verb := fmt.Sprintf("link #%d", l.ID), "to stop managing it"
-	if l.Requested() {
-		who, verb = fmt.Sprintf("request #%d", l.ID), "to withdraw it"
-	}
+func orphanedText(specs []*model.Spec, o compare.Object, links []store.Link) string {
 	text := objectName(o.Type, o.Identity)
+	if len(links) == 0 {
+		// Never so: only a link makes an object orphaned.
+		return text + ": orphaned, though no link claims it; please report it"
+	}
+	l := links[0]
+	who := fmt.Sprintf("link #%d", l.ID)
+	if l.Requested() {
+		who = fmt.Sprintf("request #%d", l.ID)
+	}
 	if o.NetBoxID != 0 {
 		text += ", NetBox #" + strconv.FormatInt(o.NetBoxID, 10)
 		if !o.HasNetBoxColumn() {
 			text += ", which NetBox hasn't got any more"
 		}
 	}
-	f := l.Follows
-	switch o.Orphaned {
-	case orphanSourceNotConfigured:
-		text += fmt.Sprintf(": %s follows a definition of source %s, which isn't configured now", who, f.Source)
-	case orphanFileInvalid:
-		text += fmt.Sprintf(": %s follows %s's file %s, which doesn't read: its problems are under Invalid files", who, f.Source, f.Path)
-	case orphanIdentityGone:
-		text += fmt.Sprintf(": %s follows a %s that %s derived, which it no longer derives", who, typeName(l.ObjectType), f.Source)
-	case orphanSeveralDefinitions:
-		text += fmt.Sprintf(": %s follows %s's file %s, which defines more than one %s now", who, f.Source, f.Path, typeName(l.ObjectType))
-	default:
-		text += fmt.Sprintf(": %s follows %s's file %s, which it no longer has, or which defines no %s now", who, f.Source, f.Path, typeName(l.ObjectType))
-	}
+	text += ": " + who + " " + strings.TrimPrefix(orphanedWhy(l, o.Orphaned), "which ")
 	// Orphaned comes first, but what would make it a conflict is said too.
 	if reasons := conflictText(o); len(reasons) > 0 {
 		text += "; besides, " + strings.Join(reasons, "; ")
 	}
-	if recorded, err := linkIdentity(dcim.Specs(), l); err == nil {
-		text += "; " + verb + ": netbox-trueup-ai unlink " + selectionFor(l.ObjectType, recorded)
-	}
+	text += "; " + unlinkText(specs, l)
 	if defs := definitionColumns(o); len(defs) > 0 && !l.Requested() {
 		source := defs[0].Source
 		if slices.ContainsFunc(defs, func(c compare.Column) bool { return c.Source != source }) {
@@ -585,24 +655,23 @@ func orphanedText(o compare.Object, links []store.Link) string {
 	return text
 }
 
-// missingText says that NetBox hasn't got a linked object any more, what its
-// definitions would collide with were it created again, or else make it a
-// conflict, such as a source defining it twice, and what to do.
-func missingText(o compare.Object, links []store.Link) string {
+// missingText says that NetBox hasn't got a linked object any more, or the
+// token can't see it, what its definitions would collide with were it
+// created again, or else make it a conflict, such as a source defining it
+// twice, and what to do.
+func missingText(specs []*model.Spec, o compare.Object, links []store.Link) string {
 	text := objectName(o.Type, o.Identity)
-	var l store.Link
-	if len(links) > 0 {
-		l = links[0]
-		text += ", " + claimedText(l)
+	if len(links) == 0 {
+		// Never so: only a link makes an object missing.
+		return text + fmt.Sprintf(": NetBox hasn't #%d, though no link claims it; please report it", o.NetBoxID)
 	}
-	text += fmt.Sprintf(": NetBox hasn't #%d any more", o.NetBoxID)
+	l := links[0]
+	text += ", " + claimedText(l)
+	text += fmt.Sprintf(": NetBox hasn't #%d any more, or the token can't see it ('netbox-trueup-ai netbox check' says what it can read)", o.NetBoxID)
 	if reasons := conflictText(o); len(reasons) > 0 {
 		text += "; " + strings.Join(reasons, "; ")
 	}
-	if recorded, err := linkIdentity(dcim.Specs(), l); err == nil && l.ID != 0 {
-		text += "; to stop managing it: netbox-trueup-ai unlink " + selectionFor(l.ObjectType, recorded) + ", then import it again"
-	}
-	return text
+	return text + "; " + unlinkText(specs, l) + ", then import it again"
 }
 
 // onlyInNetBox reports whether a child's row is of a child that NetBox has
