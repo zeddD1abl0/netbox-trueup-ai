@@ -391,7 +391,7 @@ func TestCompareFollowingNetBoxAlone(t *testing.T) {
 		}
 	}
 	r = runCLIApp(t, nil, configure, env, "compare")
-	if want := `  device type Netgear "GS998", link #2, following NetBox: NetBox hasn't #14 any more, or the token can't see it ('netbox-trueup-ai netbox check' says what it can read); to stop managing it: netbox-trueup-ai unlink --manufacturer 'Netgear' --model 'GS998', then import it again` + "\n"; !strings.Contains(r.stdout, want) {
+	if want := `  device type Netgear "GS998", link #2, following NetBox: NetBox hasn't #14 any more, or the token can't see it ('netbox-trueup-ai netbox check' says what it can read); to stop managing it: netbox-trueup-ai unlink --manufacturer 'Netgear' --model 'GS998'` + "\n"; !strings.Contains(r.stdout, want) {
 		t.Errorf("compare's text has no %q:\n%s", want, r.stdout)
 	}
 	// Naming a source leaves them out.
@@ -827,7 +827,7 @@ func TestCompareOnlyInNetBoxForAPrimary(t *testing.T) {
 	runLinks(t, configure, env, exitLinksRefused, "import", "lib", "--existing")
 	// Following lib's, a plan leaves the Fan 1 as it is: NetBox's alone.
 	r := runCLIApp(t, nil, configure, env, "compare", "--model", "NE8000-X8")
-	if want := `device type Huawei "NE8000-X8", NetBox #11: module_bays["Fan 1"] (#217)`; !strings.Contains(r.stdout, "Only in NetBox, which TrueUp leaves as they are:\n  "+want+"\n") {
+	if want := `device type Huawei "NE8000-X8", NetBox #11: module_bays["Fan 1"] (#217) (not in lib (device-types/Huawei/NE8000-X8.yaml), which its link follows)`; !strings.Contains(r.stdout, "Only in NetBox, which TrueUp leaves as they are:\n  "+want+"\n") {
 		t.Errorf("compare's text has no %q:\n%s", want, r.stdout)
 	}
 }
@@ -931,5 +931,30 @@ func TestCompareNamedSourcesLeaveOutOthersRequests(t *testing.T) {
 	r = runCLIApp(t, nil, configure, env, "compare", "ours", "-o", "json")
 	if got := claimed(t, r.stdout); slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "GS105") }) {
 		t.Errorf("compare ours: %q", got)
+	}
+}
+
+func TestCompareConflictReasonsOfAPrimary(t *testing.T) {
+	t.Parallel()
+	nb := libraryNetBox(t)
+	netgear := nb.manufacturers[0]
+	// #12 holds lib's GS105's slug, which NetBox's rules forbid beside
+	// #10's, and #13 the slug ours' GS105 gives it.
+	nb.deviceTypes = append(nb.deviceTypes,
+		nbDeviceType(12, netgear, "GS105X", "netgear-gs105", nil),
+		nbDeviceType(13, netgear, "GS108", "netgear-gs108", nil))
+	env, dataDir, configure := twoSourcesEnv(t, nb, nil, map[string]string{"GS105.yaml": gs105As(t, "GS105", "netgear-gs108")})
+	recordLinks(t, dataDir, nb, deviceTypeLink(10, "device-types/Netgear/GS105.yaml", "GS105"))
+	r := runCLIApp(t, nil, configure, env, "compare", "--model", "GS105")
+	var line string
+	for _, l := range strings.Split(r.stdout, "\n") {
+		if strings.HasPrefix(l, `  device type Netgear "GS105": `) {
+			line = l
+		}
+	}
+	// lib's, followed, collides with #12, which makes it a conflict; ours'
+	// collision with #13 is in its own column, not among the reasons.
+	if !strings.Contains(line, "NetBox's device type #12") || strings.Contains(line, "#13") {
+		t.Errorf("GS105's conflict: %q\n%s", line, r.stdout)
 	}
 }

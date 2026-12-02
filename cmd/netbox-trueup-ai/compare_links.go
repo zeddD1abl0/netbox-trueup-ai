@@ -690,7 +690,23 @@ func missingText(specs []*model.Spec, o compare.Object, links []store.Link) stri
 	if reasons := conflictText(o); len(reasons) > 0 {
 		text += "; " + strings.Join(reasons, "; ")
 	}
-	return text + "; " + unlinkText(specs, l) + ", then import it again"
+	text += "; " + unlinkText(specs, l)
+	// Only a definition can be imported again.
+	if !l.Follows.NetBox() && len(o.Definitions) > 0 {
+		text += ", then import it again"
+	}
+	return text
+}
+
+// definedBesides reports whether a child's row is of a child that some
+// definition has other than the one in column primary.
+func definedBesides(row compare.Row, primary int) bool {
+	for c, v := range row.Cells[:len(row.Cells)-1] {
+		if b, ok := v.(model.Boolean); ok && bool(b) && c != primary {
+			return true
+		}
+	}
+	return false
 }
 
 // onlyInNetBox reports whether a child's row is of a child that NetBox has

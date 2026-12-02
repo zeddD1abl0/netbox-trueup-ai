@@ -1865,6 +1865,9 @@ func writeCompareText(w io.Writer, r compareJSON) error {
 				if row.NetBoxID != 0 {
 					c += " (#" + strconv.FormatInt(row.NetBoxID, 10) + ")"
 				}
+				if p := o.Primary(); p >= 0 && definedBesides(row, p) {
+					c += " (not in " + definitionText(o.Columns[p]) + ", which its link follows)"
+				}
 				children = append(children, c)
 			}
 		}
@@ -1989,7 +1992,12 @@ func conflictText(o compare.Object) []string {
 	// NetBox's children sharing a key, which every definition finds.
 	var reasons []string
 	givenBy := map[string][]string{}
-	for _, d := range o.Definitions {
+	for c, d := range o.Definitions {
+		// In an object a link claims, only its primary's collisions make it
+		// a conflict: the others' are in their own columns.
+		if o.Claimed && c != o.Primary() {
+			continue
+		}
 		for _, p := range collisionText(o.Type, d) {
 			if givenBy[p] == nil {
 				reasons = append(reasons, p)
