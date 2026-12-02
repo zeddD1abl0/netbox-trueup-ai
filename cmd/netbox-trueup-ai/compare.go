@@ -703,8 +703,9 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 	// (docs/adr/0032-compare-definitions-across-sources-as-objects.md).
 	// --all and the default scope have chosen every definition.
 	var groups [][]definitionAt
+	var keys []string
 	if scope != scopeAll || links {
-		if groups, err = groupDefinitions(specs, compared); err != nil {
+		if groups, keys, err = groupDefinitions(specs, compared); err != nil {
 			return objectsFound{}, err
 		}
 	}
@@ -743,7 +744,7 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 		// The objects links may claim: by default, what NetBox has, and
 		// those that hold a definition a link follows, or that a link
 		// recorded; otherwise, every object chosen.
-		of, err := claimable(specs, compared, groups, firstAt, matchedFirst, lc, scope)
+		of, err := claimable(specs, groups, keys, firstAt, matchedFirst, lc, scope)
 		if err != nil {
 			return objectsFound{}, err
 		}
@@ -945,40 +946,33 @@ func refreshUnresolved(specs []*model.Spec, objects []compare.Object) error {
 // claimable returns, by their index, the groups of definitions that links
 // may claim: by default, those any of whose definitions' unique values
 // match or collide with a NetBox object, and those that hold a definition a
-// link follows, or whose identity a link recorded; otherwise every group
-// chosen, which is every group for --all.
-func claimable(specs []*model.Spec, compared []sourceCompared, groups [][]definitionAt, firstAt map[definitionAt]int, matched []compare.Result, lc linksCompared, scope compareScope) ([]int, error) {
+// link follows, or whose identity, by its key, a link recorded; otherwise
+// every group chosen, which is every group for --all.
+func claimable(specs []*model.Spec, groups [][]definitionAt, keys []string, firstAt map[definitionAt]int, matched []compare.Result, lc linksCompared, scope compareScope) ([]int, error) {
 	primaries := map[definitionAt]bool{}
 	for _, at := range lc.primary {
 		primaries[at] = true
 	}
 	recorded := map[string]bool{}
 	for _, l := range lc.all {
-		recorded[l.ObjectType+"\x00"+l.Object] = true
+		identity, err := linkIdentity(specs, l)
+		if err != nil {
+			return nil, err
+		}
+		k, err := compare.Key(specs, l.ObjectType, identity)
+		if err != nil {
+			return nil, fmt.Errorf("link #%d's object: %w", l.ID, err)
+		}
+		recorded[k] = true
 	}
 	var of []int
 	for g, ds := range groups {
 		if _, chosen := firstAt[ds[0]]; !chosen {
 			continue
 		}
-		if scope != scopeNetBox || slices.ContainsFunc(ds, func(d definitionAt) bool {
+		if scope != scopeNetBox || recorded[keys[g]] || slices.ContainsFunc(ds, func(d definitionAt) bool {
 			return primaries[d] || matched[firstAt[d]].Outcome != compare.Absent
 		}) {
-			of = append(of, g)
-			continue
-		}
-		// As sync.Object records it, and as links recorded it
-		// (groupObject).
-		u := compared[ds[0].source].unique[ds[0].index]
-		identity, err := compare.Identity(specs, u.Object.Type, u.Identity)
-		if err != nil {
-			return nil, fmt.Errorf("compare with NetBox: %s's definition %s: %w", u.Source, compared[ds[0].source].rows[ds[0].index].DefinitionKey, err)
-		}
-		raw, err := json.Marshal(identity)
-		if err != nil {
-			return nil, fmt.Errorf("write the identity of %s: %w", objectName(u.Object.Type, identity), err)
-		}
-		if recorded[u.Object.Type+"\x00"+string(raw)] {
 			of = append(of, g)
 		}
 	}
@@ -1025,8 +1019,9 @@ type definitionAt struct {
 }
 
 // groupDefinitions groups the definitions of the sources read into the
-// objects they define, as compare.Group does, from their unique values.
-func groupDefinitions(specs []*model.Spec, compared []sourceCompared) ([][]definitionAt, error) {
+// objects they define, as compare.Group does, from their unique values, and
+// returns each object's key (compare.Key).
+func groupDefinitions(specs []*model.Spec, compared []sourceCompared) ([][]definitionAt, []string, error) {
 	var all []compare.Definition
 	var at []definitionAt
 	for j, sc := range compared {
@@ -1035,9 +1030,9 @@ func groupDefinitions(specs []*model.Spec, compared []sourceCompared) ([][]defin
 			at = append(at, definitionAt{j, i})
 		}
 	}
-	grouped, err := compare.Group(specs, all)
+	grouped, keys, err := compare.GroupKeys(specs, all)
 	if err != nil {
-		return nil, fmt.Errorf("compare with NetBox: %w", err)
+		return nil, nil, fmt.Errorf("compare with NetBox: %w", err)
 	}
 	groups := make([][]definitionAt, len(grouped))
 	for g, of := range grouped {
@@ -1045,7 +1040,7 @@ func groupDefinitions(specs []*model.Spec, compared []sourceCompared) ([][]defin
 			groups[g] = append(groups[g], at[k])
 		}
 	}
-	return groups, nil
+	return groups, keys, nil
 }
 
 // chooseWhole chooses every definition of each object some of whose

@@ -159,7 +159,13 @@ type ClashWith struct {
 // cut down to their unique values (UniqueValues). It fails for a
 // definition of a type without a spec, or whose identity isn't the spec's.
 func Group(specs []*model.Spec, defs []Definition) ([][]int, error) {
-	groups, _, err := group(len(defs), func(i int) (string, map[string]model.Value, error) {
+	groups, _, err := GroupKeys(specs, defs)
+	return groups, err
+}
+
+// GroupKeys is Group, and returns each object's key too, as Key gives it.
+func GroupKeys(specs []*model.Spec, defs []Definition) ([][]int, []string, error) {
+	groups, keys, err := group(len(defs), func(i int) (string, map[string]model.Value, error) {
 		d := &defs[i]
 		k, identity, err := objectKey(specs, d.Object.Type, d.Identity)
 		if err != nil {
@@ -167,7 +173,22 @@ func Group(specs []*model.Spec, defs []Definition) ([][]int, error) {
 		}
 		return k, identity, nil
 	})
-	return groups, err
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = k.key
+	}
+	return groups, out, nil
+}
+
+// Key returns the key that tells an object of type typ from the others, by
+// its identity, as grouping keys it: two identities have the same key when
+// NetBox would store them as one object's. It fails as Identity does.
+func Key(specs []*model.Spec, typ string, identity map[string]model.Value) (string, error) {
+	k, _, err := objectKey(specs, typ, identity)
+	return k, err
 }
 
 // Identity returns an object's identity as NetBox would store it, as
