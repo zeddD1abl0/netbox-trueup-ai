@@ -2,6 +2,7 @@ package compare
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -27,12 +28,20 @@ type Object struct {
 	// NetBox would store it, normalized as the type's spec says.
 	Type     string
 	Identity map[string]model.Value
-	// Outcome is a conflict if one of its definitions is, if a source
-	// defines it more than once, or if it clashes with another object; and
-	// otherwise its definitions' outcome, which all of them share.
+	// Outcome is Missing if its definitions are, which a linked object's
+	// are when NetBox hasn't got it; or else a conflict if one of its
+	// definitions is, if a source defines it more than once, or if it clashes
+	// with another object; and otherwise its definitions' outcome, which all
+	// of them share. A caller that knows its links may set Requested or
+	// Orphaned instead (docs/adr/0038-compare-linked-objects-by-id.md).
 	Outcome Outcome
-	// NetBoxID is the NetBox object its identity matches, or 0.
+	// NetBoxID is the NetBox object its identity matches, or 0; or for a
+	// linked object, the object its link names, whether NetBox has it or not.
 	NetBoxID int64
+	// Claimed says one link or request claims it, as its definitions do
+	// (Definition.Claimed): only its primary definition, if one of them is,
+	// manages its fields.
+	Claimed bool
 	// Definitions are the comparisons of each of its definitions with
 	// NetBox, in the order of their columns, without their rows; and
 	// Results their indexes among the results Objects was given.
@@ -65,14 +74,52 @@ type Object struct {
 	// is managed where some definition manages it.
 	Rows []Row
 	// Differences counts the rows that differ and are managed: between the
-	// definitions as well as with NetBox.
+	// definitions as well as with NetBox, or in a claimed object, between its
+	// primary and NetBox.
 	Differences int
+	// Links are the links and requests that claim it, as the caller writes
+	// them in JSON (`links --output json`), and Orphaned says why the one
+	// that does follows a definition that isn't there, or is "". Objects
+	// sets neither.
+	Links    []json.RawMessage
+	Orphaned string
+
+	// primary is the column of the definition its link follows, plus one, or
+	// 0 where none of its definitions is.
+	primary int
 }
 
 // InStep reports whether NetBox holds the object as each of its definitions
-// defines it: a candidate without differences.
+// defines it, or for a claimed object, as its primary does: a candidate, or
+// a linked object, without differences.
 func (o Object) InStep() bool {
-	return o.Outcome == Candidate && o.Differences == 0
+	return (o.Outcome == Candidate || o.Outcome == Linked) && o.Differences == 0
+}
+
+// Primary returns the column of the definition that the object's link
+// follows, or -1 where none of its definitions is.
+func (o Object) Primary() int {
+	return o.primary - 1
+}
+
+// OwnRows reports whether the object's rows are its one definition's
+// comparison's, as Objects gives them, so that a caller writing both can
+// write them once: those of an object of one definition, unless a link that
+// follows another claims it, which leaves none of its rows managed.
+func (o Object) OwnRows() bool {
+	return len(o.Results) == 1 && (!o.Claimed || o.primary != 0)
+}
+
+// HasNetBoxColumn reports whether the object has a column for NetBox's
+// object, its last: not where NetBox hasn't got it, nor a linked object
+// NetBox no longer has (Missing).
+func (o Object) HasNetBoxColumn() bool {
+	return hasNetBoxColumn(o.Columns)
+}
+
+// hasNetBoxColumn reports whether columns end with NetBox's object's.
+func hasNetBoxColumn(columns []Column) bool {
+	return len(columns) > 0 && columns[len(columns)-1].Kind == NetBoxColumn
 }
 
 // Clash is a uniqueness rule under which some of an object's definitions
@@ -121,6 +168,16 @@ func Group(specs []*model.Spec, defs []Definition) ([][]int, error) {
 		return k, identity, nil
 	})
 	return groups, err
+}
+
+// Identity returns an object's identity as NetBox would store it, as
+// grouping and Object.Identity give it: each field normalized as the spec
+// says, and a reference by the identity of what it refers to, without an
+// ID. It fails for a type without a spec, or an identity that isn't its
+// spec's.
+func Identity(specs []*model.Spec, typ string, identity map[string]model.Value) (map[string]model.Value, error) {
+	_, normalized, err := objectKey(specs, typ, identity)
+	return normalized, err
 }
 
 // keyed is an object's key, and its identity as NetBox would store it.
@@ -298,7 +355,7 @@ func Objects(specs []*model.Spec, results []Result) ([]Object, error) {
 	outcomes := map[string]Outcome{}
 	for g := range objects {
 		o := &objects[g]
-		if len(o.DuplicatedIn) > 0 || len(o.Clashes) > 0 {
+		if o.Outcome != Missing && (len(o.DuplicatedIn) > 0 || len(o.Clashes) > 0) {
 			o.Outcome = Conflict
 		}
 		outcomes[keys[g].key] = o.Outcome
@@ -330,17 +387,24 @@ func Objects(specs []*model.Spec, results []Result) ([]Object, error) {
 // which merging two results refuses.
 func checkResult(specs []*model.Spec, r *Result) error {
 	ambiguous := slices.ContainsFunc(r.Unresolved, func(u Unresolved) bool { return len(u.Candidates) > 0 })
+	// A missing object's comparison has no NetBox column, though it names
+	// the object.
+	netbox := r.NetBoxID != 0 && r.Outcome != Missing
 	switch {
 	case len(r.Columns) == 0 || r.Columns[0].Kind != DefinitionColumn:
 		return fmt.Errorf("the comparison of a %s doesn't start with its definition's column", r.Type)
-	case r.NetBoxID == 0 && len(r.Columns) != 1,
-		r.NetBoxID != 0 && (len(r.Columns) != 2 || r.Columns[1].Kind != NetBoxColumn || r.Columns[1].ID != r.NetBoxID):
+	case !netbox && len(r.Columns) != 1,
+		netbox && (len(r.Columns) != 2 || r.Columns[1].Kind != NetBoxColumn || r.Columns[1].ID != r.NetBoxID):
 		return fmt.Errorf("the comparison of a %s has columns that don't match its NetBox object #%d", r.Type, r.NetBoxID)
-	case r.Outcome != Candidate && r.Outcome != Absent && r.Outcome != Conflict:
+	case (r.Linked || r.Primary) && !r.Claimed:
+		return fmt.Errorf("the comparison of a %s is linked, or of a primary definition, though no link claims it", r.Type)
+	case r.Linked && r.Outcome != Linked && r.Outcome != Conflict && r.Outcome != Missing,
+		!r.Linked && r.Outcome != Candidate && r.Outcome != Absent && r.Outcome != Conflict:
 		return fmt.Errorf("the comparison of a %s has the outcome %q", r.Type, r.Outcome)
-	case r.Outcome == Candidate && r.NetBoxID == 0, r.Outcome == Absent && r.NetBoxID != 0:
+	case r.Linked && r.NetBoxID <= 0,
+		r.Outcome == Candidate && r.NetBoxID == 0, r.Outcome == Absent && r.NetBoxID != 0:
 		return fmt.Errorf("the comparison of a %s is %s, though its NetBox object is #%d", r.Type, r.Outcome, r.NetBoxID)
-	case (r.Outcome == Conflict) != (len(r.Collisions) > 0 || ambiguous):
+	case r.Outcome != Missing && (r.Outcome == Conflict) != (len(r.Collisions) > 0 || ambiguous):
 		return fmt.Errorf("the comparison of a %s is %s, with %d collisions and %d references NetBox has several of", r.Type, r.Outcome, len(r.Collisions), len(r.Unresolved))
 	}
 	s := model.SpecOf(specs, r.Type)
@@ -423,19 +487,36 @@ func checkPath(specs []*model.Spec, s *model.Spec, p Path) error {
 // its columns.
 func buildObject(specs []*model.Spec, fields map[string]map[string]bool, o *Object, results []Result, of []int) ([]map[string]model.Value, error) {
 	first := &results[of[0]]
-	o.NetBoxID = first.NetBoxID
+	o.NetBoxID, o.Claimed = first.NetBoxID, first.Claimed
+	missing := first.Outcome == Missing
 	// With one NetBox object, or none, a definition that isn't a conflict
-	// is a candidate, or absent, as checkResult makes sure, as all of them
-	// are.
-	o.Outcome = Absent
-	if o.NetBoxID != 0 {
+	// is a candidate, or absent, or compared with a linked object, linked,
+	// or missing where NetBox hasn't got it, as checkResult makes sure, as
+	// all of them are.
+	switch {
+	case missing:
+		o.Outcome = Missing
+	case first.Linked:
+		o.Outcome = Linked
+	case o.NetBoxID != 0:
 		o.Outcome = Candidate
+	default:
+		o.Outcome = Absent
 	}
 	sources := map[string]int{}
-	for _, i := range of {
+	for c, i := range of {
 		r := &results[i]
-		if r.NetBoxID != o.NetBoxID {
+		switch {
+		case r.NetBoxID != o.NetBoxID:
 			return nil, fmt.Errorf("the definitions of %s were compared with different NetBox objects, #%d and #%d", describeObject(o), o.NetBoxID, r.NetBoxID)
+		case r.Linked != first.Linked || r.Claimed != first.Claimed:
+			return nil, fmt.Errorf("the definitions of %s weren't all compared as one link's object", describeObject(o))
+		case (r.Outcome == Missing) != missing:
+			return nil, fmt.Errorf("the definitions of %s disagree on whether NetBox has #%d", describeObject(o), o.NetBoxID)
+		case r.Primary && o.primary != 0:
+			return nil, fmt.Errorf("%s has two primary definitions", describeObject(o))
+		case r.Primary:
+			o.primary = c + 1
 		}
 		if r.Outcome == Conflict {
 			o.Outcome = Conflict
@@ -452,7 +533,7 @@ func buildObject(specs []*model.Spec, fields map[string]map[string]bool, o *Obje
 			o.DuplicatedIn = append(o.DuplicatedIn, c.Source)
 		}
 	}
-	if o.NetBoxID != 0 {
+	if o.NetBoxID != 0 && !missing {
 		o.Columns = append(o.Columns, Column{Kind: NetBoxColumn, ID: o.NetBoxID})
 	}
 	var err error
@@ -466,14 +547,15 @@ func buildObject(specs []*model.Spec, fields map[string]map[string]bool, o *Obje
 	}
 	holds := make([]map[string]model.Value, len(of))
 	for c, i := range of {
-		holds[c] = wouldHold(fields[o.Type], &results[i])
+		holds[c] = wouldHold(fields[o.Type], &results[i], !o.Claimed || o.primary == c+1)
 	}
-	if len(of) == 1 {
-		// Merging one comparison gives its own rows (TestMergeOfOne).
+	if o.OwnRows() {
+		// Merging one comparison gives its own rows (TestMergeOfOne): a
+		// primary's are its own and NetBox's alone.
 		o.Rows, o.Differences = first.Rows, first.Differences
 		return holds, nil
 	}
-	rows, err := mergeRows(specs, s, results, of)
+	rows, err := mergeRows(specs, s, results, of, o.primary-1)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describeObject(o), err)
 	}
@@ -588,8 +670,10 @@ func ruleFields(s *model.Spec) map[string]bool {
 // wouldHold returns what an import of a definition would leave NetBox
 // holding in fields, those of its type's uniqueness rules, from its
 // comparison's rows: the definition's value where it manages the field,
-// NetBox's where it doesn't, or nothing where neither sets it.
-func wouldHold(fields map[string]bool, r *Result) map[string]model.Value {
+// NetBox's where it doesn't, or nothing where neither sets it. A definition
+// that doesn't manage its object, since a link claims it and follows
+// another, would hold NetBox's alone, as a plan writes only the primary's.
+func wouldHold(fields map[string]bool, r *Result, manages bool) map[string]model.Value {
 	held := map[string]model.Value{}
 	for _, row := range r.Rows {
 		if len(row.Path) != 1 {
@@ -600,7 +684,7 @@ func wouldHold(fields map[string]bool, r *Result) map[string]model.Value {
 			continue
 		}
 		switch {
-		case row.Managed:
+		case row.Managed && manages:
 			held[row.Path[0].Field] = row.Cells[0]
 		case len(row.Cells) > 1:
 			held[row.Path[0].Field] = row.Cells[1]
@@ -621,7 +705,7 @@ func findClashes(specs []*model.Spec, objects []Object, holds [][]map[string]mod
 	// What NetBox's object of each holds now, read once.
 	nb := make([]map[string]model.Value, len(objects))
 	for g := range objects {
-		if objects[g].NetBoxID != 0 {
+		if hasNetBoxColumn(objects[g].Columns) {
 			nb[g] = netboxHolds(&objects[g])
 		}
 	}
@@ -821,10 +905,15 @@ type merged struct {
 }
 
 // mergeRows merges the rows of the results of an object's definitions, by
-// their index in results, into the object's rows (see Object.Rows).
-func mergeRows(specs []*model.Spec, s *model.Spec, results []Result, of []int) ([]Row, error) {
+// their index in results, into the object's rows (see Object.Rows). For a
+// claimed object, primary is its primary definition's column, or -1 where
+// none of them is: a row is managed where the primary manages it, and
+// differs where the primary's cell and NetBox's do, as a plan compares
+// them; with no primary, nothing is managed.
+func mergeRows(specs []*model.Spec, s *model.Spec, results []Result, of []int, primary int) ([]Row, error) {
 	n := len(of)
-	netbox := results[of[0]].NetBoxID != 0
+	claimed := results[of[0]].Claimed
+	netbox := hasNetBoxColumn(results[of[0]].Columns)
 	width := n
 	if netbox {
 		width++
@@ -866,7 +955,9 @@ func mergeRows(specs []*model.Spec, s *model.Spec, results []Result, of []int) (
 			}
 			m.has[c] = true
 			m.row.Cells[c] = row.Cells[0]
-			m.row.Managed = m.row.Managed || row.Managed
+			if !claimed || c == primary {
+				m.row.Managed = m.row.Managed || row.Managed
+			}
 			m.row.Derived = m.row.Derived || row.Derived
 			if child && model.Equal(row.Cells[0], model.Boolean(true)) && !m.defined {
 				m.defined, m.column, m.index = true, c, at
@@ -935,7 +1026,15 @@ func mergeRows(specs []*model.Spec, s *model.Spec, results []Result, of []int) (
 	slices.SortStableFunc(all, func(a, b *merged) int { return compareRanks(a.rankCache, b.rankCache) })
 	rows := make([]Row, len(all))
 	for i, m := range all {
-		m.row.Differs = differ(m.row.Cells)
+		switch {
+		case !claimed || primary < 0:
+			m.row.Differs = differ(m.row.Cells)
+		case netbox:
+			m.row.Differs = differ([]model.Value{m.row.Cells[primary], m.row.Cells[n]})
+		default:
+			// The primary alone, with nothing to differ from.
+			m.row.Differs = false
+		}
 		rows[i] = m.row
 	}
 	return rows, nil

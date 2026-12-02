@@ -211,6 +211,60 @@ func (c *Client) ListByParent(ctx context.Context, endpoint, parent string, pare
 	return nil
 }
 
+// ListByID calls fn with each object at endpoint, such as
+// /api/dcim/device-types/, whose ID is one of ids, through NetBox's id
+// filter, in as many requests as keep the URL short enough for common web
+// servers, and lists each batch as List does: in ID order within a batch, but
+// not across them. It is how TrueUp reads linked objects that no other
+// listing gave it (docs/adr/0038-compare-linked-objects-by-id.md).
+//
+// NetBox's id filter (a MultiValueNumberFilter, through BaseFilterSet in
+// netbox/netbox/filtersets.py) takes any of the values given, and leaves out
+// an ID that matches nothing, without an error: so an ID not given to fn is
+// an object NetBox hasn't got, or that the token's permissions hide. NetBox
+// ignores a filter it doesn't know, and would then list every object, so
+// ListByID checks that each object's ID is one it asked for, and fails
+// otherwise; query must therefore not set id, and its fields or omit must
+// keep id, as for any listing.
+func (c *Client) ListByID(ctx context.Context, endpoint string, ids []int64, query url.Values, fn func(json.RawMessage) error) error {
+	if err := checkListing(endpoint, query); err != nil {
+		return err
+	}
+	if query.Has("id") {
+		return fmt.Errorf("list %s: query must not set id, which ListByID sets", endpoint)
+	}
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+	if len(ids) > 0 && ids[0] <= 0 {
+		return fmt.Errorf("list %s: IDs must be positive, not %d", endpoint, ids[0])
+	}
+	for _, batch := range batches("id", ids, c.maxFilterBytes) {
+		want := make(map[int64]bool, len(batch))
+		q := maps.Clone(query)
+		if q == nil {
+			q = url.Values{}
+		}
+		for _, id := range batch {
+			want[id] = true
+			q.Add("id", strconv.FormatInt(id, 10))
+		}
+		err := c.list(ctx, endpoint, q, func(raw json.RawMessage) error {
+			// list has checked that each object has a positive ID.
+			id, err := idOf(raw)
+			if err != nil || id == nil {
+				return fmt.Errorf("GET %s: NetBox sent an object without an id", endpoint)
+			}
+			if !want[*id] {
+				return fmt.Errorf("GET %s: NetBox sent #%d, which wasn't asked for: is id a filter of %s?", endpoint, *id, endpoint)
+			}
+			return fn(raw)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // batches splits ids so that each batch, as filter=id&filter=id..., takes up
 // at most limit bytes, with at least one ID in each.
 func batches(filter string, ids []int64, limit int) [][]int64 {

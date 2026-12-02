@@ -469,7 +469,9 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	if err != nil {
 		return linksResult{}, err
 	}
-	found, err := a.compareObjects(ctx, cfg, db, c, sources, nil, sel)
+	// By identity, as import and follow decide (ADR 0037), not as links
+	// claim objects.
+	found, err := a.compareObjects(ctx, cfg, db, c, sources, nil, sel, false)
 	if err != nil {
 		return linksResult{}, err
 	}
@@ -1322,25 +1324,32 @@ func (a *app) listLinks(ctx context.Context, cfg *config.Config, sources []strin
 		out.Warnings = append(out.Warnings, warningJSON{Message: u})
 	}
 	for _, c := range chosen {
-		l := c.Link
-		j := linkJSON{ID: l.ID, Type: l.ObjectType, Identity: c.identity, State: "linked", NetBoxID: optionalID(l.NetBoxID), Follows: l.Follows}
-		if l.Requested() {
-			j.State = "requested"
+		if c.Link.Requested() {
 			out.Counts.Requested++
 		} else {
 			out.Counts.Linked++
 		}
-		if !l.RequestedAt.IsZero() {
-			at := l.RequestedAt.UTC()
-			j.RequestedAt = &at
-		}
-		if !l.LinkedAt.IsZero() {
-			at := l.LinkedAt.UTC()
-			j.LinkedAt = &at
-		}
-		out.Links = append(out.Links, j)
+		out.Links = append(out.Links, linkJSONOf(c.Link, c.identity))
 	}
 	return out, nil
+}
+
+// linkJSONOf is a link as `links --output json` gives it, with the identity
+// it recorded of its object.
+func linkJSONOf(l store.Link, identity map[string]model.Value) linkJSON {
+	j := linkJSON{ID: l.ID, Type: l.ObjectType, Identity: identity, State: "linked", NetBoxID: optionalID(l.NetBoxID), Follows: l.Follows}
+	if l.Requested() {
+		j.State = "requested"
+	}
+	if !l.RequestedAt.IsZero() {
+		at := l.RequestedAt.UTC()
+		j.RequestedAt = &at
+	}
+	if !l.LinkedAt.IsZero() {
+		at := l.LinkedAt.UTC()
+		j.LinkedAt = &at
+	}
+	return j
 }
 
 func writeLinksListText(w io.Writer, r linksListJSON) error {

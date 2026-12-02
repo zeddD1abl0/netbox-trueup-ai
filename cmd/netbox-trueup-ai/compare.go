@@ -75,16 +75,38 @@ objects with the same name or slug that NetBox hasn't got yet; and otherwise
 its definitions' outcome. It is in step when NetBox and every definition
 agree.
 
+An object that TrueUp manages, which a link from 'netbox-trueup-ai import'
+claims, is compared with the NetBox object the link names, by its ID,
+whatever NetBox calls it now, so that a model renamed in its file is a
+difference, and only the definition the link follows, its primary, manages
+its fields; other sources' definitions are shown beside it. Its outcome is:
+
+  linked     Compared with the linked object, and nothing else collides. A
+             plan updates what differs between the primary and NetBox.
+  requested  A request, for an object a plan is to create, or to link in
+             place once NetBox has it.
+  orphaned   The link follows a definition that isn't there: its file has
+             gone, or doesn't read, its source isn't configured, or the
+             format no longer derives it. Unlink it, or follow another.
+  missing    NetBox hasn't got the linked object any more.
+  conflict   As above, or a new name collides with another NetBox object,
+             or two links claim it.
+
 What is compared:
 
   By default, what NetBox has: the objects some of whose definitions are
-  candidates or conflicts, with all of their definitions. The definitions
-  of objects NetBox hasn't got are only counted.
+  candidates or conflicts, with all of their definitions; and every object
+  links and requests of this NetBox claim, with links whose definition has
+  gone, or that follow NetBox, shown alone. The definitions of other
+  objects NetBox hasn't got are only counted.
   --manufacturer and --model compare what they name, absent included: a
   manufacturer and its device types, and the device types with a model,
   with their manufacturers. Together, a manufacturer's device types with
-  that model.
-  --all compares every definition.
+  that model. They choose links and requests by the object each recorded
+  too, and compare what each one's definition defines now.
+  --all compares every definition, and every link and request.
+
+Naming sources leaves out the links and requests that follow none of them.
 
 A name is matched as NetBox would store it, without white space at either
 end, and otherwise exactly, case included.
@@ -141,8 +163,9 @@ Exit codes:
      source read defines a manufacturer --manufacturer names, or a model
      --model names. The rest is compared, and the result printed as usual.
   5  Only with --exit-code: everything was read, and some objects compared
-     aren't in step with NetBox: they are absent, in conflict, or differ,
-     from NetBox or between sources.`,
+     aren't in step with NetBox: they are absent, requested, orphaned,
+     missing or in conflict, or differ, from NetBox or between sources, or
+     for a linked object, between its primary and NetBox.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if sel.all && (len(sel.manufacturers) > 0 || len(sel.models) > 0) {
 				return usageError{errors.New("--all compares every definition, so it can't be given with --manufacturer or --model")}
@@ -158,6 +181,7 @@ Exit codes:
 			if err != nil {
 				return err
 			}
+			sel.named = len(args) > 0
 			if err := requireNetBox(cfg.Settings.NetBox); err != nil {
 				return err
 			}
@@ -214,10 +238,12 @@ const (
 	scopeAll compareScope = "all"
 )
 
-// compareSelection is what the command line chose to compare.
+// compareSelection is what the command line chose to compare. named says
+// that it named sources, which leaves out, from compare, the links and
+// requests that follow none of them.
 type compareSelection struct {
 	manufacturers, models []string
-	all                   bool
+	all, named            bool
 }
 
 // check refuses a name that NetBox would store as nothing, such as white
@@ -274,22 +300,32 @@ type compareJSON struct {
 	Warnings []warningJSON `json:"warnings"`
 
 	// objects are the Objects, kept for text output only, with only the
-	// rows that differ, since they take more memory than their JSON;
-	// Objects are kept for JSON output only. unknown says which names given
-	// to --manufacturer and --model no source read defines. branching is
-	// netbox.branching, which says whether text output names main.
+	// rows that differ, since they take more memory than their JSON, and
+	// links the links and requests that claim each; Objects are kept for
+	// JSON output only. unknown says which names given to --manufacturer
+	// and --model no source read defines. branching is netbox.branching,
+	// which says whether text output names main.
 	objects   []compare.Object
+	links     [][]store.Link
 	unknown   []string
 	branching bool
 }
 
 // compareCountsJSON counts objects, or a source's definitions, by outcome.
 type compareCountsJSON struct {
-	Compared  int `json:"compared"`
-	InStep    int `json:"in_step"`
+	Compared int `json:"compared"`
+	InStep   int `json:"in_step"`
+	// Differing counts candidates and linked objects that differ.
 	Differing int `json:"differing"`
 	Absent    int `json:"absent"`
 	Conflicts int `json:"conflicts"`
+	// Requested, Orphaned and Missing count objects that links and requests
+	// claim, by those outcomes, and Managed every object one or more claim
+	// (docs/adr/0038-compare-linked-objects-by-id.md).
+	Requested int `json:"requested"`
+	Orphaned  int `json:"orphaned"`
+	Missing   int `json:"missing"`
+	Managed   int `json:"managed"`
 }
 
 // add counts one more object or definition.
@@ -298,12 +334,18 @@ func (c *compareCountsJSON) add(outcome compare.Outcome, inStep bool) {
 	switch {
 	case inStep:
 		c.InStep++
-	case outcome == compare.Candidate:
+	case outcome == compare.Candidate, outcome == compare.Linked:
 		c.Differing++
 	case outcome == compare.Absent:
 		c.Absent++
 	case outcome == compare.Conflict:
 		c.Conflicts++
+	case outcome == compare.Requested:
+		c.Requested++
+	case outcome == compare.Orphaned:
+		c.Orphaned++
+	case outcome == compare.Missing:
+		c.Missing++
 	}
 }
 
@@ -351,13 +393,16 @@ type compareSourceJSON struct {
 	// how many of them were compared, which the scope chooses: by default,
 	// the rest are those NetBox hasn't got. The others count the outcomes
 	// of those compared.
-	Definitions int           `json:"definitions"`
-	Compared    int           `json:"compared"`
-	InStep      int           `json:"in_step"`
-	Differing   int           `json:"differing"`
-	Absent      int           `json:"absent"`
-	Conflicts   int           `json:"conflicts"`
-	Problems    []problemJSON `json:"problems"`
+	Definitions int `json:"definitions"`
+	Compared    int `json:"compared"`
+	InStep      int `json:"in_step"`
+	Differing   int `json:"differing"`
+	Absent      int `json:"absent"`
+	Conflicts   int `json:"conflicts"`
+	// Missing counts the definitions compared with a linked object that
+	// NetBox hasn't got.
+	Missing  int           `json:"missing"`
+	Problems []problemJSON `json:"problems"`
 }
 
 // summary says what went wrong, for the error after the result.
@@ -398,6 +443,9 @@ type sourceCompared struct {
 	chosen  []int
 	matched []bool
 	whole   []compare.Definition
+	// flags are what the link claiming each definition's object, by its
+	// index in rows, has it compared as, where one does.
+	flags map[int]compareFlags
 }
 
 // runCompare opens the database, connects to NetBox, through the branch named
@@ -449,7 +497,7 @@ func (a *app) runCompare(ctx context.Context, cfg *config.Config, sources []conf
 func (a *app) compareSources(ctx context.Context, cfg *config.Config, db store.Store, c *netbox.Client, sources []config.Source,
 	fetchErrors map[string]string, sel compareSelection, forText bool,
 ) (compareJSON, error) {
-	found, err := a.compareObjects(ctx, cfg, db, c, sources, fetchErrors, sel)
+	found, err := a.compareObjects(ctx, cfg, db, c, sources, fetchErrors, sel, true)
 	if err != nil {
 		return compareJSON{}, err
 	}
@@ -463,6 +511,9 @@ func (a *app) compareSources(ctx context.Context, cfg *config.Config, db store.S
 	for k := range objects {
 		o := &objects[k]
 		result.Counts.add(o.Outcome, o.InStep())
+		if len(o.Links) > 0 {
+			result.Counts.Managed++
+		}
 		for _, i := range o.Results {
 			rec, err := writeComparison(results[i])
 			if err != nil {
@@ -517,6 +568,7 @@ func (a *app) compareSources(ctx context.Context, cfg *config.Config, db store.S
 			counts.add(rec.outcome, rec.inStep)
 		}
 		sc.row.InStep, sc.row.Differing, sc.row.Absent, sc.row.Conflicts = counts.InStep, counts.Differing, counts.Absent, counts.Conflicts
+		sc.row.Missing = counts.Missing
 		result.OK = result.OK && sc.row.OK
 		result.Sources = append(result.Sources, *sc.row)
 	}
@@ -524,7 +576,7 @@ func (a *app) compareSources(ctx context.Context, cfg *config.Config, db store.S
 		return compareJSON{}, fmt.Errorf("compare with NetBox: %d comparisons of no source's definition; please report it", len(recorded))
 	}
 	if forText {
-		result.objects = objects
+		result.objects, result.links = objects, found.links
 	}
 	return result, nil
 }
@@ -533,12 +585,14 @@ func (a *app) compareSources(ctx context.Context, cfg *config.Config, db store.S
 // without its sources, counts and objects; the sources read, each with the
 // definitions compared; each definition's comparison, in the sources' order
 // and each source's chosen order; and the objects they define, in the order
-// of their first definitions.
+// of their first definitions, then those of the links shown alone, with the
+// links and requests that claim each.
 type objectsFound struct {
 	result   compareJSON
 	compared []sourceCompared
 	results  []compare.Result
 	objects  []compare.Object
+	links    [][]store.Link
 }
 
 // compareObjects reads each source's last fetched version, chooses the
@@ -548,8 +602,14 @@ type objectsFound struct {
 // values, or those of another definition of its object, match a NetBox
 // object, or collide with one. A source that can't be read is reported in its
 // row; NetBox and the database failing are errors.
+//
+// With links, as compare has it, it also reads the NetBox's links and
+// requests: each object one of them claims is compared as its
+// (docs/adr/0038-compare-linked-objects-by-id.md), by default whether NetBox
+// has it or not, and the links that claim nothing compared and are orphaned,
+// or follow NetBox, are shown alone. import and follow compare without.
 func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.Store, c *netbox.Client, sources []config.Source,
-	fetchErrors map[string]string, sel compareSelection,
+	fetchErrors map[string]string, sel compareSelection, links bool,
 ) (objectsFound, error) {
 	specs := dcim.Specs()
 	scope := sel.scope()
@@ -594,12 +654,35 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 		compared = append(compared, sc)
 	}
 
+	// The NetBox's links and requests, and where each one's primary
+	// definition is among the sources read.
+	var lc linksCompared
+	if links {
+		all, err := readLinks(ctx, db, c.Info().URL)
+		if err != nil {
+			return objectsFound{}, err
+		}
+		lc = locateLinks(all, cfg.Settings.Sources, !sel.named, compared)
+		// With no links, nothing is claimed: compare as without.
+		links = len(all) > 0
+	}
+
 	// A name nothing defines, such as a typing mistake, leaves the
 	// comparison short of what was asked for, so the run isn't OK.
 	invalid := slices.ContainsFunc(compared, func(sc sourceCompared) bool { return sc.row.InvalidFiles > 0 })
 	unknown, err := sel.choose(specs, compared)
 	if err != nil {
 		return objectsFound{}, err
+	}
+	if links && scope == scopeSelection {
+		// A selection chooses links and requests by the object each
+		// recorded too, and compares what each one's definition defines
+		// now: a name one of them recorded isn't unknown.
+		known, err := lc.chooseByRecorded(specs, sel, compared)
+		if err != nil {
+			return objectsFound{}, err
+		}
+		unknown = slices.DeleteFunc(unknown, func(u unknownName) bool { return knownName(u, known) })
 	}
 	for _, u := range unknown {
 		if u.flag == "manufacturer" {
@@ -620,7 +703,7 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 	// (docs/adr/0032-compare-definitions-across-sources-as-objects.md).
 	// --all and the default scope have chosen every definition.
 	var groups [][]definitionAt
-	if scope != scopeAll {
+	if scope != scopeAll || links {
 		if groups, err = groupDefinitions(specs, compared); err != nil {
 			return objectsFound{}, err
 		}
@@ -632,8 +715,10 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 	// NetBox's objects that stand on their own, which the definitions
 	// chosen could match or collide with, read for their unique values.
 	var first []compare.Definition
-	for _, sc := range compared {
+	firstAt := map[definitionAt]int{}
+	for j, sc := range compared {
 		for _, i := range sc.chosen {
+			firstAt[definitionAt{j, i}] = len(first)
 			first = append(first, sc.unique[i])
 		}
 	}
@@ -644,17 +729,50 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 			return objectsFound{}, err
 		}
 	}
-	// By default, only what NetBox has is compared: the objects any of
-	// whose definitions' unique values match or collide with a NetBox
-	// object, which their whole definitions do too (compare.UniqueValues).
-	if scope == scopeNetBox && len(first) > 0 {
-		if err := chooseWhatNetBoxHas(specs, compared, groups, first, observed); err != nil {
+	// Each definition chosen, matched with NetBox by its unique values: by
+	// default, to choose what NetBox has, and with links, to find which
+	// link claims which object.
+	var matchedFirst []compare.Result
+	if len(first) > 0 && (scope == scopeNetBox || links) {
+		if matchedFirst, err = matchUniqueValues(specs, first, observed, scope == scopeAll); err != nil {
 			return objectsFound{}, err
 		}
+	}
+	var claims linkClaims
+	if links {
+		// The objects links may claim: by default, what NetBox has, and
+		// those that hold a definition a link follows, or that a link
+		// recorded; otherwise, every object chosen.
+		of, err := claimable(specs, compared, groups, firstAt, matchedFirst, lc, scope)
+		if err != nil {
+			return objectsFound{}, err
+		}
+		claims, err = lc.claim(specs, compared, groups, of, func(d definitionAt) compare.Result {
+			return matchedFirst[firstAt[d]]
+		})
+		if err != nil {
+			return objectsFound{}, err
+		}
+	}
+	// By default, only what NetBox has is compared, and what links claim:
+	// the objects any of whose definitions' unique values match or collide
+	// with a NetBox object, which their whole definitions do too
+	// (compare.UniqueValues), and those that links claim.
+	if scope == scopeNetBox && len(first) > 0 {
+		chooseWhatNetBoxHas(compared, groups, firstAt, matchedFirst, claims.byGroup)
 	}
 	// The unique values have chosen what to read whole: let them go first.
 	for j := range compared {
 		compared[j].unique = nil
+	}
+	if links {
+		// The linked objects that NetBox's listings didn't give, by their
+		// IDs: those of other manufacturers than the definitions name, and
+		// those of links shown alone.
+		listed := map[string]bool{"dcim.manufacturer": len(first) > 0}
+		if observed, err = readLinked(ctx, c, specs, claims.linkedIDs(), listed, observed); err != nil {
+			return objectsFound{}, err
+		}
 	}
 
 	// The whole of each definition compared, which --all read already.
@@ -681,7 +799,16 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 	// A source that couldn't be read whole leaves its definitions out: by
 	// default, an object compared for one of them alone isn't compared.
 	if scope == scopeNetBox && readFailed {
-		dropUnmatched(compared, groups)
+		dropUnmatched(compared, groups, claims.byGroup)
+	}
+	// Each definition compared as the link that claims its object has it.
+	for j := range compared {
+		sc := &compared[j]
+		for k, i := range sc.chosen {
+			if f, ok := sc.flags[i]; ok {
+				sc.whole[k].Claimed, sc.whole[k].Primary, sc.whole[k].Linked = f.claimed, f.primary, f.linked
+			}
+		}
 	}
 	var defs []compare.Definition
 	for _, sc := range compared {
@@ -699,7 +826,7 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 		// An object whose children weren't read would show every one of
 		// them as missing.
 		for _, r := range results {
-			if s := model.SpecOf(specs, r.Type); s != nil && len(s.Children) > 0 && r.NetBoxID != 0 && !childrenRead[r.Type][r.NetBoxID] {
+			if s := model.SpecOf(specs, r.Type); s != nil && len(s.Children) > 0 && r.NetBoxID != 0 && r.Outcome != compare.Missing && !childrenRead[r.Type][r.NetBoxID] {
 				return objectsFound{}, fmt.Errorf("compare with NetBox: the children of NetBox's %s #%d weren't read", typeName(r.Type), r.NetBoxID)
 			}
 		}
@@ -718,8 +845,140 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 	if err != nil {
 		return objectsFound{}, fmt.Errorf("compare with NetBox: %w; please report it", err)
 	}
+	found := objectsFound{result: result, compared: compared, results: results, objects: objects}
+	if links {
+		if err := found.addLinks(specs, groups, claims, lc, observed); err != nil {
+			return objectsFound{}, err
+		}
+	}
+	return found, nil
+}
 
-	return objectsFound{result: result, compared: compared, results: results, objects: objects}, nil
+// addLinks gives each object the links and requests that claim it, and the
+// outcome they give it, and adds the links shown alone, each as an object of
+// its own.
+func (found *objectsFound) addLinks(specs []*model.Spec, groups [][]definitionAt, claims linkClaims, lc linksCompared, observed []compare.Observed) error {
+	// Each result's definition, and so its group.
+	groupOf := map[definitionAt]int{}
+	for g, of := range groups {
+		for _, d := range of {
+			groupOf[d] = g
+		}
+	}
+	var resultAt []definitionAt
+	for j, sc := range found.compared {
+		for _, i := range sc.chosen[:len(sc.whole)] {
+			resultAt = append(resultAt, definitionAt{j, i})
+		}
+	}
+	if len(resultAt) != len(found.results) {
+		return fmt.Errorf("compare with NetBox: %d comparisons of the %d definitions read; please report it", len(found.results), len(resultAt))
+	}
+	found.links = make([][]store.Link, len(found.objects))
+	for k := range found.objects {
+		o := &found.objects[k]
+		ls := claims.byGroup[groupOf[resultAt[o.Results[0]]]]
+		if len(ls) == 0 {
+			continue
+		}
+		raw, err := linksOf(specs, ls)
+		if err != nil {
+			return err
+		}
+		o.Links, found.links[k] = raw, ls
+		claimedOutcome(o, ls, lc.orphaned)
+	}
+	byID := map[string]map[int64]model.Object{}
+	for _, o := range observed {
+		if byID[o.Object.Type] == nil {
+			byID[o.Object.Type] = map[int64]model.Object{}
+		}
+		byID[o.Object.Type][o.ID] = o.Object
+	}
+	for _, l := range claims.lone {
+		o, err := loneObject(specs, l, byID, lc.orphaned)
+		if err != nil {
+			return err
+		}
+		found.objects = append(found.objects, o)
+		found.links = append(found.links, []store.Link{l})
+	}
+	return nil
+}
+
+// claimable returns, by their index, the groups of definitions that links
+// may claim: by default, those any of whose definitions' unique values
+// match or collide with a NetBox object, and those that hold a definition a
+// link follows, or whose identity a link recorded; otherwise every group
+// chosen, which is every group for --all.
+func claimable(specs []*model.Spec, compared []sourceCompared, groups [][]definitionAt, firstAt map[definitionAt]int, matched []compare.Result, lc linksCompared, scope compareScope) ([]int, error) {
+	primaries := map[definitionAt]bool{}
+	for _, at := range lc.primary {
+		primaries[at] = true
+	}
+	recorded := map[string]bool{}
+	for _, l := range lc.all {
+		recorded[l.ObjectType+"\x00"+l.Object] = true
+	}
+	var of []int
+	for g, ds := range groups {
+		if _, chosen := firstAt[ds[0]]; !chosen {
+			continue
+		}
+		if scope != scopeNetBox || slices.ContainsFunc(ds, func(d definitionAt) bool {
+			return primaries[d] || matched[firstAt[d]].Outcome != compare.Absent
+		}) {
+			of = append(of, g)
+			continue
+		}
+		// As sync.Object records it, and as links recorded it
+		// (groupObject).
+		u := compared[ds[0].source].unique[ds[0].index]
+		identity, err := compare.Identity(specs, u.Object.Type, u.Identity)
+		if err != nil {
+			return nil, fmt.Errorf("compare with NetBox: %s's definition %s: %w", u.Source, compared[ds[0].source].rows[ds[0].index].DefinitionKey, err)
+		}
+		raw, err := json.Marshal(identity)
+		if err != nil {
+			return nil, fmt.Errorf("write the identity of %s: %w", objectName(u.Object.Type, identity), err)
+		}
+		if recorded[u.Object.Type+"\x00"+string(raw)] {
+			of = append(of, g)
+		}
+	}
+	return of, nil
+}
+
+// matchUniqueValues matches the definitions chosen with NetBox's objects, by
+// their unique values, cutting them down first where they were read whole,
+// for --all, and checks that a result came for each.
+func matchUniqueValues(specs []*model.Spec, first []compare.Definition, observed []compare.Observed, whole bool) ([]compare.Result, error) {
+	defs := first
+	if whole {
+		defs = make([]compare.Definition, len(first))
+		for i, d := range first {
+			u, err := compare.UniqueValues(specs, d.Definition)
+			if err != nil {
+				return nil, fmt.Errorf("compare with NetBox: %w", err)
+			}
+			defs[i] = compare.Definition{Source: d.Source, Definition: u}
+		}
+	}
+	outcomes, err := compare.Compare(specs, defs, observed)
+	if err != nil {
+		return nil, fmt.Errorf("compare with NetBox: %w", err)
+	}
+	// Used by position, so checked as checkResults checks the whole
+	// definitions' results.
+	if len(outcomes) != len(first) {
+		return nil, fmt.Errorf("compare with NetBox: %d results for the %d definitions matched", len(outcomes), len(first))
+	}
+	for i, r := range outcomes {
+		if !resultOf(r, first[i]) {
+			return nil, fmt.Errorf("compare with NetBox: result %d of those matched is of another definition", i)
+		}
+	}
+	return outcomes, nil
 }
 
 // definitionAt is a definition of one of the sources compared: the source,
@@ -783,33 +1042,20 @@ func chooseWhole(compared []sourceCompared, groups [][]definitionAt) {
 }
 
 // chooseWhatNetBoxHas keeps, of the definitions chosen, whose unique values
-// are first, those of the objects some of whose definitions match a NetBox
-// object, or collide with one, recording which of them do.
-func chooseWhatNetBoxHas(specs []*model.Spec, compared []sourceCompared, groups [][]definitionAt, first []compare.Definition, observed []compare.Observed) error {
-	outcomes, err := compare.Compare(specs, first, observed)
-	if err != nil {
-		return fmt.Errorf("compare with NetBox: %w", err)
-	}
-	// Used by position below, so checked as checkResults checks the
-	// whole definitions' results.
-	if len(outcomes) != len(first) {
-		return fmt.Errorf("compare with NetBox: %d results for the %d definitions matched", len(outcomes), len(first))
-	}
-	for i, r := range outcomes {
-		if !resultOf(r, first[i]) {
-			return fmt.Errorf("compare with NetBox: result %d of those matched is of another definition", i)
-		}
-	}
+// are first, matched with NetBox as outcomes, by their place there in
+// firstAt, those of the objects some of whose definitions match a NetBox
+// object, or collide with one, recording which of them do, and those of the
+// objects links claim, by their group.
+func chooseWhatNetBoxHas(compared []sourceCompared, groups [][]definitionAt, firstAt map[definitionAt]int, outcomes []compare.Result, claimed map[int][]store.Link) {
 	matched := make([]map[int]bool, len(compared))
 	for j := range compared {
 		sc := &compared[j]
 		matched[j] = make(map[int]bool, len(sc.chosen))
 		for _, i := range sc.chosen {
-			matched[j][i] = outcomes[0].Outcome != compare.Absent
-			outcomes = outcomes[1:]
+			matched[j][i] = outcomes[firstAt[definitionAt{j, i}]].Outcome != compare.Absent
 		}
 	}
-	keep := keepMatched(len(compared), groups, matched)
+	keep := keepMatched(len(compared), groups, matched, claimed)
 	for j := range compared {
 		sc := &compared[j]
 		kept := sc.chosen[:0]
@@ -822,20 +1068,19 @@ func chooseWhatNetBoxHas(specs []*model.Spec, compared []sourceCompared, groups 
 		}
 		sc.chosen = kept
 	}
-	return nil
 }
 
 // keepMatched returns, of n sources, the definitions of the objects some
-// of whose definitions are matched, by source and by index: the objects
-// compared by default.
-func keepMatched(n int, groups [][]definitionAt, matched []map[int]bool) []map[int]bool {
+// of whose definitions are matched, by source and by index, and of those
+// links claim, by their group: the objects compared by default.
+func keepMatched(n int, groups [][]definitionAt, matched []map[int]bool, claimed map[int][]store.Link) []map[int]bool {
 	keep := make([]map[int]bool, n)
 	for j := range keep {
 		keep[j] = map[int]bool{}
 	}
-	for _, g := range groups {
-		if slices.ContainsFunc(g, func(d definitionAt) bool { return matched[d.source][d.index] }) {
-			for _, d := range g {
+	for g, of := range groups {
+		if len(claimed[g]) > 0 || slices.ContainsFunc(of, func(d definitionAt) bool { return matched[d.source][d.index] }) {
+			for _, d := range of {
 				keep[d.source][d.index] = true
 			}
 		}
@@ -845,8 +1090,9 @@ func keepMatched(n int, groups [][]definitionAt, matched []map[int]bool) []map[i
 
 // dropUnmatched leaves out, by default, the definitions of the objects none
 // of whose definitions still to compare matches or collides with a NetBox
-// object, as when the source of the one that did couldn't be read whole.
-func dropUnmatched(compared []sourceCompared, groups [][]definitionAt) {
+// object, and that no link claims, as when the source of the one that did
+// couldn't be read whole.
+func dropUnmatched(compared []sourceCompared, groups [][]definitionAt, claimed map[int][]store.Link) {
 	matched := make([]map[int]bool, len(compared))
 	for j, sc := range compared {
 		matched[j] = make(map[int]bool, len(sc.chosen))
@@ -854,7 +1100,7 @@ func dropUnmatched(compared []sourceCompared, groups [][]definitionAt) {
 			matched[j][i] = sc.matched[k]
 		}
 	}
-	keep := keepMatched(len(compared), groups, matched)
+	keep := keepMatched(len(compared), groups, matched, claimed)
 	for j := range compared {
 		sc := &compared[j]
 		var chosen []int
@@ -919,7 +1165,7 @@ func rowsAt(head, whole []byte) (int, bool) {
 
 // writeObject writes an object as `compare --output json` gives it: its
 // rows' JSON taken from its definition's comparison, as recorded, where it
-// has one definition and so the same rows.
+// has the same rows (compare.Object.OwnRows).
 func writeObject(o compare.Object, recorded []recordedComparison) (objectOut, error) {
 	head := o
 	head.Rows = nil
@@ -928,7 +1174,7 @@ func writeObject(o compare.Object, recorded []recordedComparison) (objectOut, er
 		return objectOut{}, fmt.Errorf("write the comparison of %s: %w", objectName(o.Type, o.Identity), err)
 	}
 	whole, rows := h, []byte(nil)
-	if len(o.Results) == 1 {
+	if o.OwnRows() {
 		rec := recorded[o.Results[0]]
 		rows = rec.json[rec.rows : len(rec.json)-1]
 	} else if whole, err = json.Marshal(o); err != nil {
@@ -1124,9 +1370,10 @@ func readChosen(ctx context.Context, db store.Store, specs []*model.Spec, sc *so
 
 // checkResults checks that Compare gave a result for each definition
 // compared of the sources read, in their order, with an outcome it knows,
-// and by default, absent exactly where its unique values matched nothing in
-// NetBox, as for another definition of an object NetBox has; before any
-// source's comparisons are recorded.
+// compared as the link claiming its object has it, and by default, unless
+// it was compared with a linked object, absent exactly where its unique
+// values matched nothing in NetBox, as for another definition of an object
+// NetBox has; before any source's comparisons are recorded.
 func checkResults(compared []sourceCompared, results []compare.Result, scope compareScope) error {
 	for _, sc := range compared {
 		if sc.row.Version == nil {
@@ -1145,12 +1392,18 @@ func checkResults(compared []sourceCompared, results []compare.Result, scope com
 			}
 			key := sc.rows[sc.chosen[i]].DefinitionKey
 			switch r.Outcome {
-			case compare.Candidate, compare.Conflict:
+			case compare.Candidate, compare.Conflict, compare.Linked, compare.Missing:
 			case compare.Absent:
 			default:
 				return fmt.Errorf("compare with NetBox: the comparison of %s has the outcome %q", key, r.Outcome)
 			}
-			if scope == scopeNetBox && sc.matched[i] == (r.Outcome == compare.Absent) {
+			f := sc.flags[sc.chosen[i]]
+			if r.Claimed != f.claimed || r.Primary != f.primary || r.Linked != (f.linked != 0) || f.linked != 0 && r.NetBoxID != f.linked {
+				return fmt.Errorf("compare with NetBox: %s wasn't compared as the link claiming its object has it; please report it", key)
+			}
+			// A definition compared with a linked object, by its ID, matches
+			// what its unique values matched only where they agree.
+			if scope == scopeNetBox && !r.Linked && sc.matched[i] == (r.Outcome == compare.Absent) {
 				return fmt.Errorf("compare with NetBox: %s is %s, though its unique values matched %s; please report it",
 					key, r.Outcome, map[bool]string{true: "NetBox", false: "nothing in NetBox"}[sc.matched[i]])
 			}
@@ -1388,10 +1641,10 @@ func writeCompareText(w io.Writer, r compareJSON) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "NetBox:  %s, release %s%s\n\n", cell(r.NetBox.URL), cell(r.NetBox.Version), targetText(r))
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "SOURCE\tREF\tVERSION\tCOMPARED\tIN STEP\tDIFFERING\tABSENT\tCONFLICTS\tINVALID\tWARNINGS")
+	_, _ = fmt.Fprintln(tw, "SOURCE\tREF\tVERSION\tCOMPARED\tIN STEP\tDIFFERING\tABSENT\tCONFLICTS\tMISSING\tINVALID\tWARNINGS")
 	for _, s := range r.Sources {
 		if s.Version == nil {
-			_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\n", s.Name)
+			_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\n", s.Name)
 			continue
 		}
 		warnings := 0
@@ -1400,8 +1653,8 @@ func writeCompareText(w io.Writer, r compareJSON) error {
 				warnings++
 			}
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", s.Name, cell(*s.Ref), cell(*s.Version),
-			s.Compared, s.InStep, s.Differing, s.Absent, s.Conflicts, s.InvalidFiles, warnings)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", s.Name, cell(*s.Ref), cell(*s.Version),
+			s.Compared, s.InStep, s.Differing, s.Absent, s.Conflicts, s.Missing, s.InvalidFiles, warnings)
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("write output: %w", err)
@@ -1429,12 +1682,19 @@ func writeCompareText(w io.Writer, r compareJSON) error {
 			manufacturer, modelName := identityCells(o.Type, o.Identity)
 			netboxID, differences := "-", "-"
 			if o.NetBoxID != 0 {
-				netboxID, differences = "#"+strconv.FormatInt(o.NetBoxID, 10), strconv.Itoa(o.Differences)
-			} else if o.Differences > 0 {
+				netboxID = "#" + strconv.FormatInt(o.NetBoxID, 10)
+			}
+			// An orphaned object's definitions manage nothing.
+			if o.HasNetBoxColumn() && len(o.Definitions) > 0 && o.Outcome != compare.Orphaned || o.Differences > 0 {
 				differences = strconv.Itoa(o.Differences)
 			}
 			object := []string{string(o.Outcome), typeName(o.Type), cell(manufacturer), cell(modelName), netboxID, differences}
-			for c, d := range definitionColumns(o) {
+			defs := definitionColumns(o)
+			if len(defs) == 0 {
+				// A link shown alone, which no definition compared defines.
+				_, _ = fmt.Fprintln(tw, strings.Join(append(object, "-", "-"), "\t"))
+			}
+			for c, d := range defs {
 				if c > 0 {
 					object = []string{"", "", "", "", "", ""}
 				}
@@ -1446,18 +1706,38 @@ func writeCompareText(w io.Writer, r compareJSON) error {
 		}
 	}
 
-	var conflicts []string
-	for _, o := range r.objects {
-		if o.Outcome == compare.Conflict {
-			conflicts = append(conflicts, "  "+cell(objectName(o.Type, o.Identity)+": "+strings.Join(conflictText(o), "; ")))
+	var conflicts, orphaned, missing []string
+	for k, o := range r.objects {
+		var links []store.Link
+		if k < len(r.links) {
+			links = r.links[k]
+		}
+		switch o.Outcome {
+		case compare.Conflict:
+			reasons := conflictText(o)
+			if len(links) > 1 {
+				reasons = append([]string{twoLinksText(links)}, reasons...)
+			}
+			conflicts = append(conflicts, "  "+cell(objectName(o.Type, o.Identity)+": "+strings.Join(reasons, "; ")))
+		case compare.Orphaned:
+			orphaned = append(orphaned, "  "+cell(orphanedText(o, links)))
+		case compare.Missing:
+			missing = append(missing, "  "+cell(missingText(o, links)))
+		case compare.Candidate, compare.Absent, compare.Linked, compare.Requested:
 		}
 	}
 	if len(conflicts) > 0 {
 		b.WriteString("\nConflicts:\n" + strings.Join(conflicts, "\n") + "\n")
 	}
+	if len(orphaned) > 0 {
+		b.WriteString("\nOrphaned:\n" + strings.Join(orphaned, "\n") + "\n")
+	}
+	if len(missing) > 0 {
+		b.WriteString("\nMissing:\n" + strings.Join(missing, "\n") + "\n")
+	}
 
 	first := true
-	for _, o := range r.objects {
+	for k, o := range r.objects {
 		if o.Differences == 0 {
 			continue
 		}
@@ -1471,13 +1751,17 @@ func writeCompareText(w io.Writer, r compareJSON) error {
 			where[c] = definitionText(d)
 		}
 		heading := objectName(o.Type, o.Identity)
-		if o.NetBoxID != 0 {
+		if o.HasNetBoxColumn() {
 			heading += ", NetBox #" + strconv.FormatInt(o.NetBoxID, 10)
 		}
-		fmt.Fprintf(&b, "  %s, in %s:\n", cell(heading), cell(format.List(where)))
+		heading += ", in " + format.List(where)
+		if k < len(r.links) && len(r.links[k]) == 1 {
+			heading += followedText(o, r.links[k][0])
+		}
+		fmt.Fprintf(&b, "  %s:\n", cell(heading))
 		tw = tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 		header := append([]string{"    FIELD"}, columnNames(defs)...)
-		if o.NetBoxID != 0 {
+		if o.HasNetBoxColumn() {
 			header = append(header, "NETBOX")
 		}
 		_, _ = fmt.Fprintln(tw, strings.Join(header, "\t"))
@@ -1504,7 +1788,7 @@ func writeCompareText(w io.Writer, r compareJSON) error {
 	for _, o := range r.objects {
 		var children []string
 		for _, row := range o.Rows {
-			if isChildRow(row) && row.Differs && !row.Managed {
+			if onlyInNetBox(o, row) {
 				c := row.Path.String()
 				if row.NetBoxID != 0 {
 					c += " (#" + strconv.FormatInt(row.NetBoxID, 10) + ")"
@@ -1570,13 +1854,19 @@ func targetText(r compareJSON) string {
 	}
 }
 
-// countsText says how many objects were compared, by outcome.
+// countsText says how many objects were compared, by outcome: with how
+// many of them links and requests claim, and the outcomes those alone have,
+// where any does.
 func countsText(c compareCountsJSON) string {
 	objects := "objects"
 	if c.Compared == 1 {
 		objects = "object"
 	}
-	return fmt.Sprintf("%d %s compared: %d in step, %d differing, %d absent, %d in conflict.", c.Compared, objects, c.InStep, c.Differing, c.Absent, c.Conflicts)
+	if c.Managed == 0 && c.Requested == 0 && c.Orphaned == 0 && c.Missing == 0 {
+		return fmt.Sprintf("%d %s compared: %d in step, %d differing, %d absent, %d in conflict.", c.Compared, objects, c.InStep, c.Differing, c.Absent, c.Conflicts)
+	}
+	return fmt.Sprintf("%d %s compared, %d managed: %d in step, %d differing, %d absent, %d requested, %d in conflict, %d orphaned, %d missing.",
+		c.Compared, objects, c.Managed, c.InStep, c.Differing, c.Absent, c.Requested, c.Conflicts, c.Orphaned, c.Missing)
 }
 
 // definitionColumns returns an object's definitions' columns.

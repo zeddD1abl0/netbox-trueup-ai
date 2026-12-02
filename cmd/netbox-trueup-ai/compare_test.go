@@ -28,7 +28,7 @@ import (
 
 // compareNetBox is a fake NetBox 4.7 holding manufacturers and device types,
 // which it lists as NetBox does, with cursor pagination and the
-// manufacturer_id filter, answering 403 for the endpoints in denied. It
+// manufacturer_id and id filters, answering 403 for the endpoints in denied. It
 // records the query of every listing.
 type compareNetBox struct {
 	srv           *httptest.Server
@@ -179,7 +179,11 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			if f.onManufacturers != nil {
 				f.onManufacturers()
 			}
-			objects = manufacturers
+			for _, o := range manufacturers {
+				if id, _ := o["id"].(int); !q.Has("id") || slices.Contains(q["id"], strconv.Itoa(id)) {
+					objects = append(objects, o)
+				}
+			}
 		case r.URL.Path == "/api/plugins/branching/branches/" && f.plugins != nil:
 			f.mu.Lock()
 			for _, b := range f.branches {
@@ -193,7 +197,8 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			for _, o := range deviceTypes {
 				maker, _ := o["manufacturer"].(map[string]any)
 				id, _ := maker["id"].(int)
-				if len(ids) == 0 || slices.Contains(ids, strconv.Itoa(id)) {
+				own, _ := o["id"].(int)
+				if (len(ids) == 0 || slices.Contains(ids, strconv.Itoa(id))) && (!q.Has("id") || slices.Contains(q["id"], strconv.Itoa(own))) {
 					objects = append(objects, o)
 				}
 			}
@@ -346,8 +351,8 @@ func TestCompareText(t *testing.T) {
 	}
 	want := `NetBox:  ` + nb.srv.URL + `, release 4.7.2
 
-SOURCE  REF     VERSION                                   COMPARED  IN STEP  DIFFERING  ABSENT  CONFLICTS  INVALID  WARNINGS
-lib     master  ` + commit + `  5         3        1          0       1          0        1
+SOURCE  REF     VERSION                                   COMPARED  IN STEP  DIFFERING  ABSENT  CONFLICTS  MISSING  INVALID  WARNINGS
+lib     master  ` + commit + `  5         3        1          0       1          0        0        1
 
 5 objects compared: 3 in step, 1 differing, 0 absent, 1 in conflict.
 
@@ -537,8 +542,9 @@ func recordOf(t *testing.T, object any) any {
 			delete(column, f)
 		}
 	}
-	delete(o, "duplicated_in")
-	delete(o, "clashes")
+	for _, f := range []string{"duplicated_in", "clashes", "links", "primary", "orphaned"} {
+		delete(o, f)
+	}
 	return o
 }
 

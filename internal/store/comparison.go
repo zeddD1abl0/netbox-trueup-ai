@@ -16,8 +16,10 @@ import (
 var ErrSnapshotChanged = errors.New("the source's recorded snapshot isn't the version read")
 
 // Outcomes are the outcomes a comparison can record: compare's
-// (compare.Outcome), which the database checks too.
-var Outcomes = []string{"candidate", "absent", "conflict"}
+// (compare.Outcome) for a definition, linked and missing among them, which
+// the database checks too. An object's alone, such as requested or
+// orphaned, are never recorded.
+var Outcomes = []string{"candidate", "absent", "conflict", "linked", "missing"}
 
 // Comparison is the latest comparison of one definition with NetBox.
 type Comparison struct {

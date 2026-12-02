@@ -521,6 +521,23 @@ func TestObjectsRefused(t *testing.T) {
 		{"an outcome Compare doesn't give", func(r []compare.Result) {
 			r[0].Outcome = "linked"
 		}, `the outcome "linked"`},
+		// Compared by a link's ID, a definition is linked, a conflict or
+		// missing, never a candidate; and only a claimed one is.
+		{"a linked candidate", func(r []compare.Result) {
+			for i := range r {
+				r[i].Linked, r[i].Claimed = true, true
+			}
+		}, `the outcome "candidate"`},
+		{"linked, unclaimed", func(r []compare.Result) {
+			for i := range r {
+				r[i].Linked, r[i].Outcome = true, compare.Linked
+			}
+		}, "though no link claims it"},
+		{"missing with NetBox's column", func(r []compare.Result) {
+			for i := range r {
+				r[i].Linked, r[i].Claimed, r[i].Outcome = true, true, compare.Missing
+			}
+		}, "has columns that don't match its NetBox object #10"},
 		{"a row twice", func(r []compare.Result) {
 			r[1].Rows = append(r[1].Rows, r[1].Rows[len(r[1].Rows)-1])
 		}, `has the row interfaces["eth1"].type twice`},
@@ -621,6 +638,9 @@ func TestObjectJSON(t *testing.T) {
 		"unresolved":    []any{},
 		"duplicated_in": []any{},
 		"clashes":       []any{},
+		"links":         []any{},
+		"primary":       nil,
+		"orphaned":      nil,
 		"columns": []any{
 			map[string]any{
 				"kind": "definition", "source": "library", "path": "device-types/Dell/r670.yaml", "derived_from": []any{}, "unmapped": map[string]any{},

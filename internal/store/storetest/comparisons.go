@@ -272,6 +272,48 @@ func CheckComparisonsSchema(t *testing.T, s store.Store, try func(statement stri
 			t.Errorf("the schema refused a good comparison: %v", err)
 		}
 	}
+
+	// A definition's outcomes, linked and missing among them since 00008,
+	// and nothing else: not an object's alone, nor another spelling.
+	upsert := func(outcome string) string {
+		return fmt.Sprintf(`INSERT INTO comparisons (
+			source, definition_id, branch, branch_name, branch_netbox_id, source_version, compared_at,
+			netbox_url, netbox_version, outcome, netbox_id, differences, result
+		) VALUES ('lib', %d, 'outc0me0', 'outcomes', 9, 'v1', '2026-10-26T01:02:04.456789Z', 'https://netbox.example.com/', '4.7.2', '%s', 3, 0, '{}')
+		ON CONFLICT (source, definition_id, branch) DO UPDATE SET outcome = excluded.outcome`, id, outcome)
+	}
+	for _, outcome := range store.Outcomes {
+		if err := try(upsert(outcome)); err != nil {
+			t.Errorf("the schema refused the outcome %s: %v", outcome, err)
+		}
+	}
+	for _, outcome := range []string{"requested", "orphaned", "Linked", ""} {
+		if err := try(upsert(outcome)); err == nil {
+			t.Errorf("the schema took the outcome %q", outcome)
+		}
+	}
+}
+
+// FillForLinkedOutcomesMigration records, in a store at schema version 7, a
+// source's definitions and their comparisons in main and in a branch, and
+// returns a function that checks that a store, migrated since, keeps them,
+// and records the outcomes of definitions compared with linked objects.
+func FillForLinkedOutcomesMigration(t *testing.T, s store.Store) (check func(*testing.T, store.Store)) {
+	t.Helper()
+	a, b := key("Dell/a.yaml", "A"), key("Dell/b.yaml", "B")
+	l := loadDefinitions(t, s, "lib", "v1", t0, definition("Dell/a.yaml", "A", "v1"), definition("Dell/b.yaml", "B", "v1"))
+	main := l.run(t0.Add(time.Minute), true, l.comparison(a, "candidate", 3), l.comparison(b, "conflict", 4))
+	recordComparisons(t, s, main)
+	lab := inBranch(l.run(t0.Add(2*time.Minute), true, l.comparison(a, "absent", 0)), "lab00001", "lab", 7)
+	recordComparisons(t, s, lab)
+	inLab := recorded(lab, l.comparison(a, "absent", 0))
+	return func(t *testing.T, s store.Store) {
+		t.Helper()
+		checkComparisons(t, s, "lib", slicesConcat(recorded(main, l.comparison(a, "candidate", 3), l.comparison(b, "conflict", 4)), inLab))
+		linked := l.run(t0.Add(3*time.Minute), true, l.comparison(a, "linked", 3), l.comparison(b, "missing", 4))
+		recordComparisons(t, s, linked)
+		checkComparisons(t, s, "lib", slicesConcat(recorded(linked, l.comparison(a, "linked", 3), l.comparison(b, "missing", 4)), inLab))
+	}
 }
 
 func testComparisonsNeedTheSnapshot(t *testing.T, s store.Store) {

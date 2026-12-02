@@ -186,14 +186,22 @@ func (f *fakeNetBox) list(w http.ResponseWriter, r *http.Request) {
 	f.writeJSON(w, http.StatusOK, map[string]any{"count": nil, "next": next, "previous": nil, "results": results})
 }
 
-// matches applies the _id filters, and name, in q to obj, unless the fake
-// ignores them. name is exact, case included, as NetBox's is for
-// netbox-branching's branches (BranchFilterSet in netbox_branching/filtersets.py).
+// matches applies the _id filters, id, and name, in q to obj, unless the
+// fake ignores them. id takes any of its values, and name is exact, case
+// included, as NetBox's is for netbox-branching's branches (BranchFilterSet
+// in netbox_branching/filtersets.py).
 func (f *fakeNetBox) matches(obj map[string]any, q url.Values) bool {
 	if f.ignoreFilters {
 		return true
 	}
 	for key, values := range q {
+		if key == "id" {
+			id, _ := obj["id"].(int64)
+			if !slices.Contains(values, strconv.FormatInt(id, 10)) {
+				return false
+			}
+			continue
+		}
 		if key == "name" {
 			if name, _ := obj["name"].(string); !slices.Contains(values, name) {
 				return false

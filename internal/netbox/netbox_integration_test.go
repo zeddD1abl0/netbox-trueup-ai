@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -292,6 +293,30 @@ func TestListByParentWithAMissingParent(t *testing.T) {
 	err := c.ListByParent(t.Context(), "/api/dcim/interface-templates/", "device_type", []int64{deviceTypes[0], 999999}, nil, func(json.RawMessage) error { return nil })
 	if !isStatus(err, http.StatusBadRequest) || !strings.Contains(err.Error(), "device_type_id") {
 		t.Errorf("ListByParent error = %v, want 400 about device_type_id", err)
+	}
+}
+
+// ListByID gets objects by their IDs, in batches, leaving out an ID that
+// matches nothing, as NetBox's id filter does, without an error.
+func TestListByIDInNetBox(t *testing.T) {
+	t.Parallel()
+	c := connect(t, nb.Token, nil)
+	c.pageSize = 1
+	c.maxFilterBytes = len("id=12345&id=12345&") // two IDs per request
+
+	want := []int64{deviceTypes[0], deviceTypes[2]}
+	var got []int64
+	err := c.ListByID(t.Context(), "/api/dcim/device-types/", []int64{deviceTypes[2], 999999, deviceTypes[0]}, url.Values{"fields": {"id,model"}}, func(raw json.RawMessage) error {
+		id, err := objectID(raw)
+		got = append(got, id)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("ListByID: %v", err)
+	}
+	slices.Sort(got)
+	if !slices.Equal(want, got) {
+		t.Errorf("listed %v, want %v", got, want)
 	}
 }
 
