@@ -2,6 +2,7 @@ package compare_test
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 
@@ -74,6 +75,28 @@ func TestGroup(t *testing.T) {
 
 	unknown := deviceType("Dell", "R670", "r670", nil)
 	unknown.Object.Type = "dcim.nothing"
+	// Key gives the key GroupKeys gives an object, for an identity NetBox
+	// would store as its, such as one with white space at an end.
+	groups, keys, err := compare.GroupKeys(dcim.Specs(), defs)
+	if err != nil || len(keys) != len(groups) {
+		t.Fatalf("GroupKeys: %d keys for %d groups, %v", len(keys), len(groups), err)
+	}
+	for g, of := range groups {
+		d := defs[of[0]]
+		identity := maps.Clone(d.Identity)
+		if m, ok := identity["model"].(model.String); ok {
+			identity["model"] = m + " "
+		}
+		k, err := compare.Key(dcim.Specs(), d.Object.Type, identity)
+		if err != nil || k != keys[g] {
+			t.Errorf("Key of group %d's identity = %q, %v; want %q", g, k, err, keys[g])
+		}
+		for h := range groups {
+			if h != g && keys[h] == keys[g] {
+				t.Errorf("groups %d and %d have one key", g, h)
+			}
+		}
+	}
 	if _, err := compare.Group(dcim.Specs(), []compare.Definition{unknown}); err == nil || !strings.Contains(err.Error(), "no spec") {
 		t.Errorf("a definition of a type without a spec: %v", err)
 	}
@@ -521,6 +544,23 @@ func TestObjectsRefused(t *testing.T) {
 		{"an outcome Compare doesn't give", func(r []compare.Result) {
 			r[0].Outcome = "linked"
 		}, `the outcome "linked"`},
+		// Compared by a link's ID, a definition is linked, a conflict or
+		// missing, never a candidate; and only a claimed one is.
+		{"a linked candidate", func(r []compare.Result) {
+			for i := range r {
+				r[i].Linked, r[i].Claimed = true, true
+			}
+		}, `the outcome "candidate"`},
+		{"linked, unclaimed", func(r []compare.Result) {
+			for i := range r {
+				r[i].Linked, r[i].Outcome = true, compare.Linked
+			}
+		}, "though no link claims it"},
+		{"missing with NetBox's column", func(r []compare.Result) {
+			for i := range r {
+				r[i].Linked, r[i].Claimed, r[i].Outcome = true, true, compare.Missing
+			}
+		}, "has columns that don't match its NetBox object #10"},
 		{"a row twice", func(r []compare.Result) {
 			r[1].Rows = append(r[1].Rows, r[1].Rows[len(r[1].Rows)-1])
 		}, `has the row interfaces["eth1"].type twice`},
@@ -621,6 +661,9 @@ func TestObjectJSON(t *testing.T) {
 		"unresolved":    []any{},
 		"duplicated_in": []any{},
 		"clashes":       []any{},
+		"links":         []any{},
+		"primary":       nil,
+		"orphaned":      nil,
 		"columns": []any{
 			map[string]any{
 				"kind": "definition", "source": "library", "path": "device-types/Dell/r670.yaml", "derived_from": []any{}, "unmapped": map[string]any{},

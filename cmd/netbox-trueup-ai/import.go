@@ -12,6 +12,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -469,7 +470,9 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	if err != nil {
 		return linksResult{}, err
 	}
-	found, err := a.compareObjects(ctx, cfg, db, c, sources, nil, sel)
+	// By identity, as import and follow decide (ADR 0037), not as links
+	// claim objects.
+	found, err := a.compareObjects(ctx, cfg, db, c, sources, nil, sel, false)
 	if err != nil {
 		return linksResult{}, err
 	}
@@ -844,13 +847,40 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 
 // selectionFor writes the flags that choose an object, such as
 // --manufacturer 'Dell' --model 'PowerEdge R640', each name quoted for a
-// shell, since a source can give it any text.
+// shell, since a source can give it any text. The line it goes into is
+// printed through cell, which quotes a whole line holding a control
+// character, as Go does, doubling each backslash: so it writes a name only
+// where that quoting would leave it as it is, holding no quote or backslash
+// and nothing Go escapes, and otherwise the flags alone, saying why, so that
+// a command a person pastes never runs what a name holds.
 func selectionFor(typ string, identity map[string]model.Value) string {
 	manufacturer, modelName := identityCells(typ, identity)
 	if typ == "dcim.manufacturer" {
+		if !commandSafe(manufacturer) {
+			return "--manufacturer NAME, with its name, which TrueUp does not write into a command, since it holds a quote, a backslash or a character a terminal cannot show"
+		}
 		return "--manufacturer " + shellQuote(manufacturer)
 	}
+	if !commandSafe(manufacturer) || !commandSafe(modelName) {
+		return "--manufacturer NAME --model MODEL, with its names, which TrueUp does not write into a command, since they hold a quote, a backslash or a character a terminal cannot show"
+	}
 	return "--manufacturer " + shellQuote(manufacturer) + " --model " + shellQuote(modelName)
+}
+
+// commandSafe reports whether a name can go into a command printed for a
+// person to paste: text that Go's quoting, which cell applies to a line,
+// leaves as it is, and that holds no quote or backslash, which a shell
+// would read otherwise once that quoting doubled a backslash before it.
+func commandSafe(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if !strconv.IsPrint(r) || r == '\'' || r == '"' || r == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 // shellQuote quotes s for a POSIX shell, in which nothing between single
@@ -1322,25 +1352,32 @@ func (a *app) listLinks(ctx context.Context, cfg *config.Config, sources []strin
 		out.Warnings = append(out.Warnings, warningJSON{Message: u})
 	}
 	for _, c := range chosen {
-		l := c.Link
-		j := linkJSON{ID: l.ID, Type: l.ObjectType, Identity: c.identity, State: "linked", NetBoxID: optionalID(l.NetBoxID), Follows: l.Follows}
-		if l.Requested() {
-			j.State = "requested"
+		if c.Link.Requested() {
 			out.Counts.Requested++
 		} else {
 			out.Counts.Linked++
 		}
-		if !l.RequestedAt.IsZero() {
-			at := l.RequestedAt.UTC()
-			j.RequestedAt = &at
-		}
-		if !l.LinkedAt.IsZero() {
-			at := l.LinkedAt.UTC()
-			j.LinkedAt = &at
-		}
-		out.Links = append(out.Links, j)
+		out.Links = append(out.Links, linkJSONOf(c.Link, c.identity))
 	}
 	return out, nil
+}
+
+// linkJSONOf is a link as `links --output json` gives it, with the identity
+// it recorded of its object.
+func linkJSONOf(l store.Link, identity map[string]model.Value) linkJSON {
+	j := linkJSON{ID: l.ID, Type: l.ObjectType, Identity: identity, State: "linked", NetBoxID: optionalID(l.NetBoxID), Follows: l.Follows}
+	if l.Requested() {
+		j.State = "requested"
+	}
+	if !l.RequestedAt.IsZero() {
+		at := l.RequestedAt.UTC()
+		j.RequestedAt = &at
+	}
+	if !l.LinkedAt.IsZero() {
+		at := l.LinkedAt.UTC()
+		j.LinkedAt = &at
+	}
+	return j
 }
 
 func writeLinksListText(w io.Writer, r linksListJSON) error {

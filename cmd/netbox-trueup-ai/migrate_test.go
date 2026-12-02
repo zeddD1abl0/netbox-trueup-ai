@@ -28,7 +28,7 @@ func TestMigrateText(t *testing.T) {
 	if r.code != exitOK {
 		t.Fatalf("exit code = %d\nstderr: %s", r.code, r.stderr)
 	}
-	want := "Database:  SQLite, " + path + "\nSchema:    version 7, was 0\nApplied:   00001_sources.sql\n           00002_comparisons.sql\n           00003_definitions.sql\n           00004_comparisons_by_definition.sql\n           00005_audit_events.sql\n           00006_comparisons_by_target.sql\n           00007_links.sql\n"
+	want := "Database:  SQLite, " + path + "\nSchema:    version 8, was 0\nApplied:   00001_sources.sql\n           00002_comparisons.sql\n           00003_definitions.sql\n           00004_comparisons_by_definition.sql\n           00005_audit_events.sql\n           00006_comparisons_by_target.sql\n           00007_links.sql\n           00008_linked_outcomes.sql\n"
 	if diff := cmp.Diff(want, r.stdout); diff != "" {
 		t.Errorf("migrate (-want +got):\n%s", diff)
 	}
@@ -37,7 +37,7 @@ func TestMigrateText(t *testing.T) {
 	}
 
 	r = runCLI(t, nil, env, "migrate")
-	want = "Database:  SQLite, " + path + "\nSchema:    version 7, up to date\n"
+	want = "Database:  SQLite, " + path + "\nSchema:    version 8, up to date\n"
 	if r.code != exitOK || r.stdout != want {
 		t.Errorf("migrate again: exit code %d, stdout %q, want %q", r.code, r.stdout, want)
 	}
@@ -49,7 +49,7 @@ func TestMigrateJSON(t *testing.T) {
 	env := []string{"TRUEUP_DATA_DIR=" + t.TempDir(), "TRUEUP_DATABASE_URL=" + sqliteURL(path)}
 
 	for i, want := range []migrateJSON{
-		{Engine: "sqlite", Location: path, VersionBefore: 0, Version: 7, Applied: []migrationJSON{
+		{Engine: "sqlite", Location: path, VersionBefore: 0, Version: 8, Applied: []migrationJSON{
 			{Version: 1, Name: "00001_sources.sql"},
 			{Version: 2, Name: "00002_comparisons.sql"},
 			{Version: 3, Name: "00003_definitions.sql"},
@@ -57,8 +57,9 @@ func TestMigrateJSON(t *testing.T) {
 			{Version: 5, Name: "00005_audit_events.sql"},
 			{Version: 6, Name: "00006_comparisons_by_target.sql"},
 			{Version: 7, Name: "00007_links.sql"},
+			{Version: 8, Name: "00008_linked_outcomes.sql"},
 		}},
-		{Engine: "sqlite", Location: path, VersionBefore: 7, Version: 7, Applied: []migrationJSON{}},
+		{Engine: "sqlite", Location: path, VersionBefore: 8, Version: 8, Applied: []migrationJSON{}},
 	} {
 		r := runCLI(t, nil, env, "migrate", "-o", "json")
 		if r.code != exitOK {
@@ -123,7 +124,7 @@ func TestMigrateFailures(t *testing.T) {
 		},
 		{
 			name: "a schema newer than this release", env: []string{"TRUEUP_DATA_DIR=" + newerDir},
-			wantCode: exitFailure, wantStderr: "Error: open the database: the database's schema is at version 99, newer than this release of TrueUp knows (7): use a newer release\n",
+			wantCode: exitFailure, wantStderr: "Error: open the database: the database's schema is at version 99, newer than this release of TrueUp knows (8): use a newer release\n",
 		},
 		{
 			name: "a data directory that can't hold the database", env: []string{"TRUEUP_DATA_DIR=" + notADir},

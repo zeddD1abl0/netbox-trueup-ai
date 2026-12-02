@@ -61,3 +61,29 @@ func TestPrepareRefusesBranchesTheSchemaRefuses(t *testing.T) {
 		}
 	}
 }
+
+// TestPrepareRefusesOutcomesTheSchemaRefuses checks that Prepare itself
+// takes a definition's outcomes, linked and missing among them, and refuses
+// an object's alone, as each engine's schema does, so that the error says
+// which outcome is wrong.
+func TestPrepareRefusesOutcomesTheSchemaRefuses(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 2, 1, 2, 3, 0, time.UTC)
+	run := func(outcome string) store.ComparisonRun {
+		return store.ComparisonRun{
+			Source: "lib", Loaded: store.LoadKey{Version: "v1", Reader: "r/1", Settings: "s"}, LoadedAt: at, ComparedAt: at,
+			NetBoxURL: "https://netbox.example.com/", NetBoxVersion: "4.7.2",
+			Comparisons: []store.Comparison{{DefinitionID: 1, Outcome: outcome, NetBoxID: 3, Result: []byte("{}")}},
+		}
+	}
+	for _, outcome := range []string{"candidate", "absent", "conflict", "linked", "missing"} {
+		if _, err := run(outcome).Prepare(); err != nil {
+			t.Errorf("Prepare with the outcome %s: %v", outcome, err)
+		}
+	}
+	for _, outcome := range []string{"requested", "orphaned", "Linked", ""} {
+		if _, err := run(outcome).Prepare(); err == nil || !strings.Contains(err.Error(), "has the outcome") {
+			t.Errorf("Prepare with the outcome %q: %v, want it refused", outcome, err)
+		}
+	}
+}

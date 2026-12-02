@@ -225,8 +225,8 @@ Steps 16, 17 and 21 can start at once. Every step works with branching off, the 
   - Links, one per NetBox object, serving main and every branch, since an object keeps its ID in all of them, to the file of the primary definition it follows, or NetBox; requests as links without a NetBox object, which become links in place; migration 00007 on both engines ([ADR 0037](adr/0037-link-each-netbox-object-once-for-every-target.md)).
   - `import` takes `compare`'s selection, with `--existing` or `--all`, and compares with main: a candidate is linked, an absent object requested, and a conflict, or an object several sources define, refused with its reasons. `follow` switches the primary to another source's definition, or to NetBox, `unlink` stops management, and `links` lists what is linked. Each change is audited.
 
-- **20. `feat(compare): compare linked objects`.**
-  - A linked object is compared with its NetBox object by ID, with the linked, orphaned and missing outcomes, and linked objects join the default scope.
+- **20. `feat(compare): compare linked objects`.** Done in #43.
+  - A linked object is compared with its NetBox object by ID, by the rule `import` claims objects by, with the outcomes linked and missing for definitions, and requested and orphaned too for objects; only the definition a link follows manages its fields. Linked objects join the default scope, and linked device types that NetBox's listings miss are read by ID; migration 00008 on both engines ([ADR 0038](adr/0038-compare-linked-objects-by-id.md)).
 
 - **21. `feat(netbox): write through the REST client`.**
   - A write path apart from reads: `POST` of one object or a bulk create, and `PATCH` with `If-Match`, one object at a time, since NetBox checks `If-Match` only there, each with a `changelog_message` within NetBox's 200 characters. Writes are never retried, and uncertain outcomes, 412 answers and NetBox 4.7's per-object bulk errors are reported as such; `?background=true` is never used. `netbox check` reports whether the token may add and change what TrueUp writes.

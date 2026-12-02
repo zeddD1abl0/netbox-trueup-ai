@@ -156,7 +156,14 @@ type objectJSON struct {
 	// DuplicatedIn names the sources that define the object more than once.
 	DuplicatedIn []string    `json:"duplicated_in"`
 	Clashes      []clashJSON `json:"clashes"`
-	Columns      []any       `json:"columns"`
+	// Links are the links and requests that claim the object, as `links
+	// --output json` gives each, Primary the column of the definition its
+	// link follows, or null, and Orphaned why that link follows a
+	// definition that isn't there, or null.
+	Links    []json.RawMessage `json:"links"`
+	Primary  *int              `json:"primary"`
+	Orphaned *string           `json:"orphaned"`
+	Columns  []any             `json:"columns"`
 	// Rows stay the last field, as resultJSON's do.
 	Rows []rowJSON `json:"rows"`
 }
@@ -208,8 +215,18 @@ func (o Object) MarshalJSON() ([]byte, error) {
 		Unresolved:   unresolvedsJSON(o.Unresolved),
 		DuplicatedIn: o.DuplicatedIn,
 		Clashes:      make([]clashJSON, 0, len(o.Clashes)),
+		Links:        o.Links,
 		Columns:      make([]any, 0, len(o.Columns)),
 		Rows:         rowsJSON(o.Rows),
+	}
+	if out.Links == nil {
+		out.Links = []json.RawMessage{}
+	}
+	if p := o.Primary(); p >= 0 {
+		out.Primary = &p
+	}
+	if o.Orphaned != "" {
+		out.Orphaned = &o.Orphaned
 	}
 	if out.Identity == nil {
 		out.Identity = map[string]model.Value{}

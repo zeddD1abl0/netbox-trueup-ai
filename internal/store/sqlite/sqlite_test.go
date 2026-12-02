@@ -321,6 +321,27 @@ func TestLinksMigrationKeepsData(t *testing.T) {
 	check(t, s)
 }
 
+func TestLinkedOutcomesMigrationKeepsData(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "trueup.db")
+	files, after := storetest.MigrationsUpTo(t, migrationFiles, 7)
+	before, _, err := open(t.Context(), Options{Path: dbPath}, files, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := storetest.FillForLinkedOutcomesMigration(t, before)
+	closeStore(t, before)
+	s, migrated, err := Open(t.Context(), Options{Path: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	if diff := cmp.Diff(after, migrated.Applied); diff != "" {
+		t.Errorf("applied (-want +got):\n%s", diff)
+	}
+	check(t, s)
+}
+
 // sqlOn returns what the shared migration tests need to fill s directly.
 func sqlOn(s *Store) storetest.SQL {
 	return storetest.SQL{Exec: execOn(s), Bytes: func(b []byte) string { return "X'" + hex.EncodeToString(b) + "'" }}
@@ -345,17 +366,18 @@ func TestNewerSchemaRefused(t *testing.T) {
 	}
 	closeStore(t, s)
 	db := rawDB(t, dbPath)
-	if _, err := db.ExecContext(t.Context(), "INSERT INTO goose_db_version (version_id, is_applied) VALUES (8, 1)"); err != nil {
+	newer := latest(t) + 1
+	if _, err := db.ExecContext(t.Context(), "INSERT INTO goose_db_version (version_id, is_applied) VALUES (?, 1)", newer); err != nil {
 		t.Fatal(err)
 	}
 
 	_, _, err = Open(t.Context(), Options{Path: dbPath})
 	var tooNew *store.SchemaTooNewError
-	if !errors.As(err, &tooNew) || tooNew.Version != 8 || tooNew.Known != latest(t) {
-		t.Fatalf("Open = %v, want a SchemaTooNewError for version 8 against %d", err, latest(t))
+	if !errors.As(err, &tooNew) || tooNew.Version != newer || tooNew.Known != latest(t) {
+		t.Fatalf("Open = %v, want a SchemaTooNewError for version %d against %d", err, newer, latest(t))
 	}
-	if v := query(t, db, "SELECT MAX(version_id) FROM goose_db_version"); !slices.Equal(v, []string{"8"}) {
-		t.Errorf("the schema's version after refusing = %v, want it left at 8", v)
+	if v := query(t, db, "SELECT MAX(version_id) FROM goose_db_version"); !slices.Equal(v, []string{strconv.FormatInt(newer, 10)}) {
+		t.Errorf("the schema's version after refusing = %v, want it left at %d", v, newer)
 	}
 }
 

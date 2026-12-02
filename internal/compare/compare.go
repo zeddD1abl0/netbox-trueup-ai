@@ -33,8 +33,31 @@ const (
 	Absent Outcome = "absent"
 	// Conflict means the definition collides with a NetBox object that
 	// isn't its match, under one of NetBox's uniqueness rules, so that
-	// NetBox couldn't hold both: a person decides.
+	// NetBox couldn't hold both: a person decides. For a definition compared
+	// with a linked object, the match is that object.
 	Conflict Outcome = "conflict"
+	// Linked means the definition was compared with the NetBox object that
+	// the link claiming its object names, by its ID, whatever NetBox calls it
+	// now, and collides with no other: a plan updates what differs
+	// (docs/adr/0038-compare-linked-objects-by-id.md).
+	Linked Outcome = "linked"
+	// Missing means the definition was to be compared with a linked object
+	// that NetBox hasn't got, such as one deleted since it was linked: a
+	// person decides.
+	Missing Outcome = "missing"
+)
+
+// The outcomes of an object alone, which its links give it, rather than
+// what NetBox holds: Objects gives neither, and a caller that knows the
+// links sets them.
+const (
+	// Requested means a request claims the object: a plan creates it, or
+	// links it in place once NetBox has it.
+	Requested Outcome = "requested"
+	// Orphaned means the link or request that claims the object follows a
+	// definition that its source no longer has: a person unlinks it, or
+	// follows another.
+	Orphaned Outcome = "orphaned"
 )
 
 // Definition is one source's definition of an object.
@@ -42,6 +65,16 @@ type Definition struct {
 	// Source is the name of the source that defines it.
 	Source string
 	format.Definition
+	// Claimed says that one link or request claims the definition's object,
+	// as sync's claiming rule finds it, so that only the definition the link
+	// follows, its primary, manages the object's fields; Primary says this
+	// is that definition (docs/adr/0038-compare-linked-objects-by-id.md).
+	Claimed, Primary bool
+	// Linked is the NetBox object that link names, which the definition is
+	// compared with by its ID, or 0 to match it by NetBox's uniqueness rules,
+	// as a request's and an unclaimed object's definitions are. It needs
+	// Claimed.
+	Linked int64
 }
 
 // Observed is an object NetBox holds, as model's Spec.DecodeAPI read it from
@@ -59,7 +92,8 @@ type Result struct {
 	Identity map[string]model.Value
 	Outcome  Outcome
 	// NetBoxID is the NetBox object the definition's identity matches, or 0
-	// if it matches none, or more than one.
+	// if it matches none, or more than one; or for a definition compared by
+	// a link's ID, that object, whether NetBox has it or not (Missing).
 	NetBoxID int64
 	// Collisions are the NetBox objects, other than the match, that the
 	// definition collides with, and the NetBox children of the match that
@@ -79,12 +113,17 @@ type Result struct {
 	Rows []Row
 	// Differences counts the rows that differ and are managed.
 	Differences int
+	// Linked says the definition was compared with a linked object, by its
+	// ID: its outcome is Linked, Conflict or Missing. Claimed and Primary
+	// are the definition's (Definition), which Objects reads.
+	Linked, Claimed, Primary bool
 }
 
 // InStep reports whether the definition matches a NetBox object that holds
-// what it defines: a candidate without differences.
+// what it defines: a candidate, or a linked definition, without
+// differences.
 func (r Result) InStep() bool {
-	return r.Outcome == Candidate && r.Differences == 0
+	return (r.Outcome == Candidate || r.Outcome == Linked) && r.Differences == 0
 }
 
 // Collision is a NetBox object that a definition collides with under one of
@@ -225,14 +264,21 @@ type Row struct {
 // type of definition and observed object, and every type they refer to.
 // observed must hold every object NetBox has that a definition could match
 // or collide with: every manufacturer, and the device types of each
-// manufacturer that Referenced finds the definitions refer to; and every
-// child of each object that Matched finds the definitions match, such as a
-// device type's interface templates.
+// manufacturer that Referenced finds the definitions refer to; each object
+// that a definition is linked to, unless NetBox hasn't got it (Missing);
+// and every child of each object that Matched finds the definitions match,
+// such as a device type's interface templates.
+//
+// A definition linked to a NetBox object (Definition.Linked) is compared
+// with it, by its ID, whatever NetBox calls it now: a model renamed in its
+// file is a difference, and any other object that one of the type's rules
+// matches, its identity included, is a collision.
 //
 // It fails, rather than guess, if a definition or an object is of a type
 // without a spec, or doesn't hold its fields as its spec describes them (see
-// checkObserved and checkDefinition), if NetBox listed an object twice, or
-// if a child observed belongs to no object observed.
+// checkObserved and checkDefinition), if NetBox listed an object twice, if
+// a child observed belongs to no object observed, or if a definition is
+// linked, or primary, without being claimed.
 func Compare(specs []*model.Spec, defs []Definition, observed []Observed) ([]Result, error) {
 	ix, err := newIndex(specs, observed)
 	if err != nil {
@@ -459,7 +505,10 @@ func (ix *index) compare(d *Definition) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	r := Result{Type: s.Type, Identity: d.Identity, Unresolved: m.unresolved, NetBoxID: m.match, Collisions: m.collisions}
+	r := Result{
+		Type: s.Type, Identity: d.Identity, Unresolved: m.unresolved, NetBoxID: m.match, Collisions: m.collisions,
+		Linked: d.Linked != 0, Claimed: d.Claimed, Primary: d.Primary,
+	}
 	r.Columns = []Column{{
 		Kind: DefinitionColumn, Source: d.Source, Path: d.Path,
 		DerivedFrom: d.DerivedFrom, Unmapped: d.Unmapped,
@@ -488,8 +537,15 @@ func (ix *index) compare(d *Definition) (Result, error) {
 		}
 	}
 	switch {
+	case r.Linked && r.NetBoxID == 0:
+		// NetBox hasn't the linked object: the rows above are the
+		// definition's alone, and the collisions those creating it would
+		// meet.
+		r.Outcome, r.NetBoxID = Missing, d.Linked
 	case len(r.Collisions) > 0 || m.ambiguous:
 		r.Outcome = Conflict
+	case r.Linked:
+		r.Outcome = Linked
 	case r.NetBoxID != 0:
 		r.Outcome = Candidate
 	default:
@@ -519,6 +575,12 @@ func (ix *index) checked(d *Definition) (*model.Spec, int, error) {
 	iu := s.IdentityRule()
 	if iu < 0 {
 		return nil, 0, fmt.Errorf("the spec of %s has no identity among its uniqueness rules", s.Type)
+	}
+	switch {
+	case d.Linked < 0:
+		return nil, 0, fmt.Errorf("%s's definition %s is linked to the NetBox ID %d, which isn't one", d.Source, describeDefinition(d), d.Linked)
+	case (d.Linked != 0 || d.Primary) && !d.Claimed:
+		return nil, 0, fmt.Errorf("%s's definition %s is linked, or followed, though no link claims its object", d.Source, describeDefinition(d))
 	}
 	return s, iu, nil
 }
@@ -570,7 +632,16 @@ func (ix *index) matchDefinition(s *model.Spec, iu int, d *Definition) (matched,
 		assignments = next
 	}
 	m.ambiguous = len(assignments) > 1
-	if !m.ambiguous {
+	if d.Linked != 0 {
+		// Compared with the linked object, by its ID, whatever NetBox calls
+		// it now: every other object that a rule, its identity included,
+		// matches is a collision, since a plan would give the linked object
+		// those values (docs/adr/0038-compare-linked-objects-by-id.md).
+		if _, ok := ix.objects[s.Type][d.Linked]; ok {
+			m.match = d.Linked
+		}
+	}
+	if !m.ambiguous && d.Linked == 0 {
 		m.match, m.collisions = ix.match(s, iu, fields, m.derived)
 		return m, nil
 	}
@@ -581,9 +652,15 @@ func (ix *index) matchDefinition(s *model.Spec, iu int, d *Definition) (matched,
 	}
 	done := map[seen]bool{}
 	for _, a := range assignments {
-		match, collisions := ix.match(s, iu, a, m.derived)
-		if match != 0 {
-			collisions = append(collisions, ix.collision(s, iu, match))
+		var collisions []Collision
+		if d.Linked != 0 {
+			collisions = ix.collideByID(s, a, m.derived, m.match)
+		} else {
+			var match int64
+			match, collisions = ix.match(s, iu, a, m.derived)
+			if match != 0 {
+				collisions = append(collisions, ix.collision(s, iu, match))
+			}
 		}
 		for _, c := range collisions {
 			k := seen{slices.IndexFunc(s.Unique, func(u model.Unique) bool { return slices.Equal(u.Fields, c.Rule) }), c.ID}
@@ -597,9 +674,10 @@ func (ix *index) matchDefinition(s *model.Spec, iu int, d *Definition) (matched,
 }
 
 // Matched returns, sorted, the NetBox objects of type typ, among observed,
-// that the definitions of that type match, as Compare matches them: so that
-// a caller reads the children of exactly those, such as the interface
-// templates of the device types that definitions match.
+// that the definitions of that type match, as Compare matches them, a
+// linked definition its linked object: so that a caller reads the children
+// of exactly those, such as the interface templates of the device types
+// that definitions match.
 func Matched(specs []*model.Spec, defs []Definition, observed []Observed, typ string) ([]int64, error) {
 	ix, err := newIndex(specs, observed)
 	if err != nil {
@@ -671,6 +749,31 @@ func (ix *index) match(s *model.Spec, iu int, fields map[string]model.Value, der
 		}
 	}
 	return match, collisions
+}
+
+// collideByID returns the objects that a definition compared with a linked
+// object, linked, collides with: those, other than it, that any of the
+// type's rules matches, its identity included. linked is 0 when NetBox
+// hasn't got the object, so that a derived value counts, as creating the
+// object again would write it; otherwise a rule with a derived value is
+// skipped, since a plan never writes one to an object NetBox has.
+func (ix *index) collideByID(s *model.Spec, fields map[string]model.Value, derived map[string]bool, linked int64) []Collision {
+	var collisions []Collision
+	for i, u := range s.Unique {
+		if linked != 0 && slices.ContainsFunc(u.Fields, func(f string) bool { return derived[f] }) {
+			continue
+		}
+		key, ok := ruleKey(u, fields)
+		if !ok {
+			continue
+		}
+		for _, id := range ix.rules[s.Type][i][key] {
+			if id != linked {
+				collisions = append(collisions, ix.collision(s, i, id))
+			}
+		}
+	}
+	return collisions
 }
 
 // resolve returns the definition's fields normalized as the spec says, with

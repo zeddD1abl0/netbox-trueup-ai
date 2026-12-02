@@ -81,8 +81,8 @@ netbox-trueup-ai compare
 ```text
 NetBox:  https://netbox.example.com, release 4.7.2
 
-SOURCE              REF     VERSION                                   COMPARED  IN STEP  DIFFERING  ABSENT  CONFLICTS  INVALID  WARNINGS
-devicetype-library  master  193473cbce8d8ce8171779dc9d76b9fd22ea8e7c  7         5        1          0       1          0        4
+SOURCE              REF     VERSION                                   COMPARED  IN STEP  DIFFERING  ABSENT  CONFLICTS  MISSING  INVALID  WARNINGS
+devicetype-library  master  193473cbce8d8ce8171779dc9d76b9fd22ea8e7c  7         5        1          0       1          0        0        4
 
 7 objects compared: 5 in step, 1 differing, 0 absent, 1 in conflict.
 
@@ -147,9 +147,9 @@ A difference names its template by its list and name, such as `interfaces["eth0"
 Two sources can define the same device type: devicetype-library, and a repository of your own with the device types you have changed or added. `compare` groups their definitions into objects, by type and identity as NetBox would store them: two device types with the same manufacturer and model, white space at the ends aside, are one object ([ADR 0032](adr/0032-compare-definitions-across-sources-as-objects.md)).
 
 ```text
-SOURCE              REF     VERSION                                   COMPARED  IN STEP  DIFFERING  ABSENT  CONFLICTS  INVALID  WARNINGS
-devicetype-library  master  193473cbce8d8ce8171779dc9d76b9fd22ea8e7c  7         5        1          0       1          0        4
-our-types           main    5d41402abc4b2a76b9719d911017c592ae31a2f1  2         1        1          0       0          0        0
+SOURCE              REF     VERSION                                   COMPARED  IN STEP  DIFFERING  ABSENT  CONFLICTS  MISSING  INVALID  WARNINGS
+devicetype-library  master  193473cbce8d8ce8171779dc9d76b9fd22ea8e7c  7         5        1          0       1          0        0        4
+our-types           main    5d41402abc4b2a76b9719d911017c592ae31a2f1  2         1        1          0       0          0        0        0
 
 7 objects compared: 5 in step, 1 differing, 0 absent, 1 in conflict.
 
@@ -177,14 +177,52 @@ Differences:
 - Two objects clash when importing both would leave NetBox with two objects with the same name or slug that NetBox hasn't got yet, such as two models one manufacturer defines with one slug: each is a conflict. A manufacturer's derived slug counts only where NetBox hasn't got the manufacturer, since TrueUp would only create it. Clashes are looked for among the objects compared: with `--all` against an empty NetBox, the library's NETGEAR and Netgear, and three other pairs, are conflicts.
 - By default, an object NetBox has is compared with every definition of it: a definition whose unique values match nothing in NetBox, since its slug differs from the one another source's definition gives, is compared, recorded and counted as absent.
 
+### Objects TrueUp manages
+
+Once you [import](#import-and-link) an object, `compare` compares it with the NetBox object its link names, by its ID, whatever NetBox calls it now ([ADR 0038](adr/0038-compare-linked-objects-by-id.md)):
+
+```text
+5 objects compared, 4 managed: 2 in step, 1 differing, 0 absent, 0 requested, 1 in conflict, 0 orphaned, 1 missing.
+
+OUTCOME   TYPE          MANUFACTURER  MODEL           NETBOX  DIFFERENCES  SOURCE              FROM
+conflict  manufacturer  NETGEAR       -               -       -            devicetype-library  1 file
+missing   device type   Huawei        NE8000-X8       #11     -            devicetype-library  device-types/Huawei/NE8000-X8.yaml
+linked    device type   Dell          PowerEdge R640  #3      1            devicetype-library  device-types/Dell/PowerEdge-R640.yaml
+
+Missing:
+  device type Huawei "NE8000-X8", link #3, following devicetype-library (device-types/Huawei/NE8000-X8.yaml): NetBox hasn't #11 any more, or the token can't see it ('netbox-trueup-ai netbox check' says what it can read); devicetype-library (device-types/Huawei/NE8000-X8.yaml): its manufacturer and model match NetBox's device type #12, Huawei "NE8000-X8"; to stop managing it: netbox-trueup-ai unlink devicetype-library --manufacturer 'Huawei' --model 'NE8000-X8', then import it again
+
+Differences:
+  device type Dell "PowerEdge R640", NetBox #3, in devicetype-library (device-types/Dell/PowerEdge-R640.yaml), which link #4 follows:
+    FIELD  devicetype-library  NETBOX
+    model  "PowerEdge R640"    "PowerEdge R640 (old)"
+```
+
+Which link an object is compared as is the rule `import` uses to say what is managed already: the link to the NetBox object its identity matches, the links that follow one of its definitions, and those that recorded its identity. An object two links claim is a conflict, and is compared by its identity alone.
+
+| Outcome | Means | What to do |
+| --- | --- | --- |
+| linked | Compared with the linked object, by its ID, and nothing else collides. A model renamed in its file is a difference, which the next plan makes. | nothing, or let a plan update what differs |
+| requested | A request, which a plan is to create; with a NetBox ID, NetBox has it now, and `import` or a plan links it in place. | let a plan create it |
+| orphaned | Its link follows a definition that isn't there. JSON's `orphaned` says why: `file_gone`, `file_invalid`, `identity_gone` (a derived manufacturer renamed upstream), `several_definitions`, or `source_not_configured`. | unlink it, or follow another definition, as the output says |
+| missing | NetBox hasn't got the linked object any more, in main or the branch compared. The output says what its definition matches now. | unlink it, and import it again |
+| conflict | As above; for a linked object, also its new name or slug colliding with another NetBox object, or two links claiming it. | settle it in NetBox or the source |
+
+- **Only what the link follows counts.** A linked object's definition that the link follows, its primary, manages its fields: the object differs only where NetBox and the primary do, as a plan would compare them, and is a conflict only where the primary collides with another NetBox object, or its source defines the object twice. Other sources' definitions are shown beside it, each with its own outcome, but don't make it differ. A link that follows NetBox (`follow --netbox`) manages nothing, so its object is in step.
+- **Linked objects NetBox's listings miss**, such as a device type moved in NetBox to a manufacturer no definition names, are read by their IDs.
+- **Links alone.** A link whose definition has gone, and that no definition compared claims, is listed alone, with its NetBox object, or the object it recorded where NetBox hasn't got it.
+- **A link's source that couldn't be read**, such as one never fetched, can't say whether its definition is there: the source's error is reported, and its links aren't called orphaned.
+- **In a branch**, linked objects are read by their IDs there, so one deleted in the branch alone is missing there and linked in main.
+
 ### Choosing what to compare
 
-- By default, `compare` compares what NetBox has: candidates and conflicts. A definition NetBox hasn't got is counted, but not compared, listed or recorded. It is matched with NetBox by its unique values alone, the fields NetBox keeps unique, which TrueUp keeps beside each definition, and only what is compared is read whole ([ADR 0030](adr/0030-compare-what-netbox-has-by-default.md)).
-- `compare devicetype-library` compares only the sources named.
+- By default, `compare` compares what NetBox has, candidates and conflicts, and every object a link or request of this NetBox claims, absent included. A definition of another object NetBox hasn't got is counted, but not compared, listed or recorded. It is matched with NetBox by its unique values alone, the fields NetBox keeps unique, which TrueUp keeps beside each definition, and only what is compared is read whole ([ADR 0030](adr/0030-compare-what-netbox-has-by-default.md)).
+- `compare devicetype-library` compares only the sources named, and leaves out the links and requests that follow other sources, those of sources no longer configured, and those that follow NetBox; but a link of another source that claims an object compared, such as one to the NetBox object a definition of the sources named matches, still claims it, and nothing in it is managed, since the definition the link follows isn't compared.
 - `--manufacturer NAME` compares that manufacturer and its device types, absent included. Repeat it for more. TrueUp then reads only those manufacturers' device types from NetBox.
 - `--model MODEL` compares the device types with that model, in every manufacturer, absent included, and their manufacturers, from every source that defines them, which importing them needs. Repeat it for more. With `--manufacturer`, it compares only those manufacturers' device types with that model, and the manufacturers.
+- `--manufacturer` and `--model` choose links and requests by the object each recorded too, as `unlink` does, and compare what each one's file defines now: `--model "PowerEdge R640"` finds the link to an R640 whose file the library has renamed, and compares the new model with it.
 - A name matches as NetBox would store it: without white space at either end, and otherwise exactly, case included. A name no source defines gets a warning, and the exit code 4, so that a mistyped name doesn't pass for a comparison in step.
-- `--all` compares every definition, as `compare` did before step 14 of the roadmap. It can't be given with `--manufacturer` or `--model`.
+- `--all` compares every definition, as `compare` did before step 14 of the roadmap, and every link and request. It can't be given with `--manufacturer` or `--model`.
 - `--fetch` fetches each source first, as `source fetch` does.
 
 ### Exit codes
@@ -196,7 +234,7 @@ Differences:
 | 2 | A name given isn't a configured source, `--all` is given with `--manufacturer` or `--model`, either of them or `--branch` is given white space alone, or `--branch` is given with `netbox.branching` off. |
 | 3 | The configuration is invalid, or `netbox.url` or the token isn't set. |
 | 4 | Some sources couldn't be read, or their comparisons recorded, or some files are invalid, or no source defines a manufacturer `--manufacturer` names or a model `--model` names. The rest is compared and printed as usual. |
-| 5 | Only with `--exit-code`: everything was read, and some objects compared are absent, in conflict or differ, from NetBox or between sources. |
+| 5 | Only with `--exit-code`: everything was read, and some objects compared are absent, requested, orphaned, missing or in conflict, or differ, from NetBox or between sources, or for a linked object, between its primary and NetBox. |
 
 `--exit-code` counts only what was compared, so by default it suits a scheduled job that should fail when what NetBox has falls behind the library; with `--all`, it fails while NetBox lacks anything the library defines.
 
@@ -206,7 +244,7 @@ TrueUp sees what the token's permissions let it see. A token that can't read man
 
 ### Recorded comparisons
 
-Each run records the comparison of each definition it compared with NetBox, alone, in the database, as the latest of that definition in main, or in the branch compared ([Compare in a branch](#compare-in-a-branch)), replacing the one before there: when it was made, against which version of the source and which NetBox, and the result, as `--output json` prints it. By default, and with `--all`, a run's comparisons replace all of the source's in main or that branch, so the comparisons of definitions NetBox no longer has go; with `--manufacturer` or `--model`, the other definitions keep the comparisons recorded before. Comparisons in main and in each branch are kept apart: comparing in a branch leaves main's as they were. Loading a version of the source removes the comparisons of the definitions it no longer holds, and of files that no longer read, which define nothing: the invalid file is reported instead, and its comparison returns when it reads again. A comparison is recorded only against the version of the source that the database holds, as the database loaded it: if the source was fetched or loaded again while it was compared, nothing is recorded for it, and `compare` says so and exits with 4. A definition compared because another source's definition of its object matches NetBox is recorded too, so whether a definition has a record after a default run can depend on the sources compared with it, though what the record says doesn't. An object's comparison isn't recorded: it is built again by merging its definitions' records, as `compare` merges them. The web UI will read these records; for now they are in the `comparisons` table.
+Each run records the comparison of each definition it compared with NetBox, alone, in the database, as the latest of that definition in main, or in the branch compared ([Compare in a branch](#compare-in-a-branch)), replacing the one before there, by its link's NetBox ID where a link claims its object, with the outcome `linked` or `missing`: when it was made, against which version of the source and which NetBox, and the result, as `--output json` prints it. By default, and with `--all`, a run's comparisons replace all of the source's in main or that branch, so the comparisons of definitions NetBox no longer has go; with `--manufacturer` or `--model`, the other definitions keep the comparisons recorded before. Comparisons in main and in each branch are kept apart: comparing in a branch leaves main's as they were. Loading a version of the source removes the comparisons of the definitions it no longer holds, and of files that no longer read, which define nothing: the invalid file is reported instead, and its comparison returns when it reads again. A comparison is recorded only against the version of the source that the database holds, as the database loaded it: if the source was fetched or loaded again while it was compared, nothing is recorded for it, and `compare` says so and exits with 4. A definition compared because another source's definition of its object matches NetBox is recorded too, so whether a definition has a record after a default run can depend on the sources compared with it, though what the record says doesn't. An object's comparison isn't recorded: it is built again by merging its definitions' records, as `compare` merges them, with the links that claim it, which say which definition is its primary. The web UI will read these records; for now they are in the `comparisons` table.
 
 ## Compare in a branch
 
@@ -275,6 +313,8 @@ Refused:
 - **What a link follows.** A link follows its definition's file, whatever the file defines: a model renamed in the library is a rename the next plan makes. A link whose file goes, or whose source is no longer configured, stays until you unlink it.
 - **Exit codes.** 0 when every object chosen was linked or requested, or already was; 4 when nothing was imported, because a source couldn't be read or was fetched or loaded again meanwhile, or when some files are invalid or a name matches nothing (the rest is imported); 5 when some objects were refused. `--output json` prints `objects`, each with `type`, `identity`, its comparison's `outcome`, `netbox_id`, `collisions`, `unresolved`, `duplicated_in`, `clashes` and `columns`, without rows, then `action` (`linked`, `requested`, `already_linked`, `already_requested` or `refused`), `why`, `link`, `follows` and `reasons`, with `counts` by action, `sources` as `compare` gives them, and `recorded`.
 
+Once imported, objects are compared with their NetBox objects by their IDs: see [Objects TrueUp manages](#objects-trueup-manages).
+
 ### Follow another definition, or NetBox
 
 ```sh
@@ -322,23 +362,24 @@ With `--output json`, `compare` prints one document whose fields scripts can rel
 - `ok`: whether every source was read and recorded, and every file is valid;
 - `scope`: what was compared: `netbox`, what NetBox has, by default; `selection`, what `--manufacturer` and `--model` name; or `all`;
 - `netbox`: its `url`, `version` and `branch`, the branch compared in, with its `id`, `name` and `schema_id`, or null for main; and `compared_at`, in UTC;
-- `sources`: for each, `name`, `format`, `ref`, `version`, `ok`, `error`, `files`, `invalid_files`, `definitions` and `compared`, of which, by default, `definitions` − `compared` is how many NetBox hasn't got, the counts of the definitions compared by their own outcome, `in_step`, `differing`, `absent` and `conflicts`, and `problems`, as `list` gives them;
-- `counts`: the objects compared, `compared`, and by their outcome, `in_step`, `differing`, `absent` and `conflicts`;
+- `sources`: for each, `name`, `format`, `ref`, `version`, `ok`, `error`, `files`, `invalid_files`, `definitions` and `compared`, of which, by default, `definitions` − `compared` is how many NetBox hasn't got, the counts of the definitions compared by their own outcome, `in_step`, `differing`, `absent`, `conflicts` and `missing`, and `problems`, as `list` gives them;
+- `counts`: the objects compared, `compared`, and by their outcome, `in_step`, `differing`, `absent`, `conflicts`, `requested`, `orphaned` and `missing`, and `managed`, those a link or request claims;
 - `objects`: each object compared, with every definition of it, in the order of their first definitions, sources in the configuration's order;
 - `warnings`, each with a `message`.
 
 Each object has:
 
 - `type` and `identity`, as NetBox would store it, such as `{"manufacturer": {"name": "Dell"}, "model": "PowerEdge R640"}`;
-- `outcome`, `in_step`, `netbox_id` (null unless the identity matches) and `differences`, the count of rows that differ and are managed, between definitions as well as with NetBox;
+- `outcome`, `in_step`, `netbox_id` (null unless the identity matches, or for a linked object, its link's, whether NetBox has it or not) and `differences`, the count of rows that differ and are managed, between definitions as well as with NetBox, or for an object a link claims, between its primary and NetBox;
 - `collisions`, every definition's, each once, each with its `rule`, such as `["manufacturer", "slug"]`, and the NetBox object's `netbox_id` and `identity`, and its `path`: empty for an object such as a device type, and the template's path, such as `["interfaces", {"name": "eth0"}]`, for one of two templates NetBox holds under one name. A port mapping's collision has a null `netbox_id`, since NetBox gives mappings no ID;
 - `unresolved`: references to objects NetBox lacks, each once, each with its `field`, `type`, `key`, `netbox_ids`, the objects that all have the key when NetBox holds more than one, and the `outcome` of the object it refers to, which is compared with it, or null;
 - `duplicated_in`: the sources that define the object more than once;
+- `links`: the links and requests that claim it, each as `links --output json` gives one, empty where nothing does; `primary`, the index in `columns` of the definition its link follows, or null; and `orphaned`, why its link is orphaned, or null;
 - `clashes`: each with its `rule`, the `values` the object's definitions in `columns`, by their index, and the definitions in `with`, each with the other object's `type` and `identity` and the definition's `source`, `path` and `derived_from`, would all leave NetBox holding;
 - `columns`: the versions compared, each definition first, with its `source`, `path` (null for a derived manufacturer), `derived_from` and `unmapped`, the lists of children the file holds that TrueUp is to read but doesn't yet, which for devicetype-library is always empty (inventory items, which TrueUp doesn't support, get a warning instead), and its own comparison with NetBox's `outcome`, `in_step`, `differences` and `collisions`; then NetBox's object, with its `netbox_id`, when there is one;
-- `rows`: each field any version sets, with its `path`, a list of steps, one `cell` per column, `{"value": ...}` or `{}` where that version doesn't set the field, `differs`, `managed`, where some definition manages the field, and `derived`, where some definition's value was derived, and `netbox_id`, which is null but on a template's row. A port mapping's row has none, since NetBox gives mappings no ID.
+- `rows`: each field any version sets, with its `path`, a list of steps, one `cell` per column, `{"value": ...}` or `{}` where that version doesn't set the field, `differs`, `managed`, where some definition manages the field, or in an object a link claims, where its primary does, and then `differs` where its primary and NetBox do, and `derived`, where some definition's value was derived, and `netbox_id`, which is null but on a template's row. A port mapping's row has none, since NetBox gives mappings no ID.
 
-The database records each definition's comparison as an object of that definition alone prints, but without `duplicated_in` and `clashes`, and without its column's own comparison, which the record holds at its top; its `identity` is as the definition gives it, and an unresolved reference's `outcome` is that of the same source's definition of what it refers to.
+The database records each definition's comparison as an object of that definition alone prints, but without `duplicated_in`, `clashes`, `links`, `primary` and `orphaned`, and without its column's own comparison, which the record holds at its top; its `identity` is as the definition gives it, and an unresolved reference's `outcome` is that of the same source's definition of what it refers to.
 
 A path is a list of steps: a field's or a list's name, as a string, and a template's key, as an object. So a device type's own field is `["u_height"]`, an interface is `["interfaces", {"name": "eth0"}]`, and its type `["interfaces", {"name": "eth0"}, "type"]`. A front port's mapping at position 1 is `["front_ports", {"name": "FP1"}, "rear_ports", {"position": 1}]`, and its rear port `["front_ports", {"name": "FP1"}, "rear_ports", {"position": 1}, "rear_port"]`. A template's own row, whose path ends at its key, says whether each version has it, as `true` or `false`, with NetBox's template's `netbox_id`; it is managed when the library lists the template. Rows for a template's fields follow it, for each field the library sets or NetBox holds something other than its default, and then its mappings' rows, if it is a front port. Where NetBox hasn't got the front port, its mappings' rows leave NetBox's cell `{}`.
 
@@ -365,21 +406,28 @@ netbox-trueup-ai compare -o json | jq -c 'def text: map(if type == "object" then
 
 # The templates and port mappings NetBox lacks, by device type.
 netbox-trueup-ai compare -o json | jq -c 'def text: map(if type == "object" then "[\([.[] | tostring] | join(","))]" else . end) | join(".") | gsub("\\.\\["; "[");
-  .objects[] | select(.netbox_id != null) | (.columns | map(.kind) | index("netbox")) as $netbox
+  .objects[] | (.columns | map(.kind) | index("netbox")) as $netbox | select($netbox != null)
   | {model: .identity.model, missing: [.rows[] | select((.path[-1] | type == "object") and .managed and .cells[$netbox].value == false)
   | .path | text]} | select(.missing != [])'
 
-# The templates and port mappings only NetBox has, which TrueUp leaves
-# alone, with templates' IDs.
+# The templates and port mappings only NetBox has, or for a linked object,
+# that the definition it follows hasn't got, which TrueUp leaves alone, with
+# templates' IDs.
 netbox-trueup-ai compare -o json | jq -c 'def text: map(if type == "object" then "[\([.[] | tostring] | join(","))]" else . end) | join(".") | gsub("\\.\\["; "[");
-  .objects[] | .identity.model as $model | .rows[]
-  | select((.path[-1] | type == "object") and .differs and (.managed | not))
+  .objects[] | .identity.model as $model | .primary as $primary | (.columns | map(.kind) | index("netbox")) as $netbox | select($netbox != null)
+  | .rows[] | select((.path[-1] | type == "object") and .cells[$netbox].value == true
+    and ((if $primary != null then [.cells[$primary]] else .cells[:$netbox] end) | map(.value == true) | any | not))
   | {model: $model, path: (.path | text), netbox_id}'
 
 # The conflicts, with what each collides with in NetBox, the sources that
-# define it twice, and the objects it clashes with.
+# define it twice, the objects it clashes with, and the links that claim it.
 netbox-trueup-ai compare -o json | jq -c '.objects[] | select(.outcome == "conflict")
-  | {identity, collisions, duplicated_in, clashes}'
+  | {identity, collisions, duplicated_in, clashes, links: [.links[].id]}'
+
+# The objects TrueUp manages that need a person: orphaned, with why, and
+# missing, with what each one's link follows.
+netbox-trueup-ai compare -o json | jq -c '.objects[] | select(.outcome == "orphaned" or .outcome == "missing")
+  | {outcome, orphaned, identity, netbox_id, links: [.links[] | {id, follows}]}'
 ```
 
 ## Try it against a disposable NetBox

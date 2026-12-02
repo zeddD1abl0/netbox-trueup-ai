@@ -218,8 +218,8 @@ func TestCompareAnEmptyNetBox(t *testing.T) {
 	}
 	want := `NetBox:  ` + nb.srv.URL + `, release 4.7.2
 
-SOURCE  REF     VERSION                                   COMPARED  IN STEP  DIFFERING  ABSENT  CONFLICTS  INVALID  WARNINGS
-lib     master  ` + commit + `  0         0        0          0       0          0        1
+SOURCE  REF     VERSION                                   COMPARED  IN STEP  DIFFERING  ABSENT  CONFLICTS  MISSING  INVALID  WARNINGS
+lib     master  ` + commit + `  0         0        0          0       0          0        0        1
 
 6 definitions NetBox hasn't got weren't compared: --all compares every definition, and --manufacturer or --model those named.
 
@@ -408,7 +408,9 @@ func TestNormalizer(t *testing.T) {
 // the outcomes compare gives.
 func TestStoreOutcomesAreCompares(t *testing.T) {
 	t.Parallel()
-	want := []string{string(compare.Candidate), string(compare.Absent), string(compare.Conflict)}
+	// A definition's outcomes; an object's alone, requested and orphaned,
+	// are never recorded.
+	want := []string{string(compare.Candidate), string(compare.Absent), string(compare.Conflict), string(compare.Linked), string(compare.Missing)}
 	if diff := cmp.Diff(want, store.Outcomes); diff != "" {
 		t.Errorf("store.Outcomes (-compare's +store's):\n%s", diff)
 	}

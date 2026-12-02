@@ -207,7 +207,9 @@ func (in *fuzzInput) build() ([]compare.Definition, []compare.Observed) {
 // FuzzCompare checks Compare against a plain reading of NetBox's rules, and
 // that its results don't depend on the order of NetBox's objects; and
 // Objects, with definitions from up to three sources, against a plain
-// reading of what an object is (checkObjects).
+// reading of what an object is (checkObjects); and both with each
+// definition linked to each of NetBox's objects, or to one it hasn't got
+// (checkLinked, checkLinkedObjects).
 func FuzzCompare(f *testing.F) {
 	f.Add([]byte{})
 	f.Add([]byte{2, 0, 0, 1, 1, 3, 0, 0, 0, 0, 0, 1, 0, 1, 0, 2, 2, 1, 0, 0, 2, 0, 0, 0})
@@ -312,6 +314,8 @@ func FuzzCompare(f *testing.F) {
 		}
 		checkUniqueValues(t, defs, observed, results)
 		checkObjects(t, defs, observed, results)
+		checkLinked(t, defs, observed)
+		checkLinkedObjects(t, defs, observed, results)
 	})
 }
 
@@ -381,7 +385,9 @@ func checkRows(t *testing.T, r compare.Result) {
 		if row.Managed && row.Cells[0] == nil {
 			t.Fatalf("row %s is managed, but the definition doesn't set it", row.Path)
 		}
-		if row.Managed && row.Derived && r.NetBoxID != 0 {
+		// A missing object names the linked object, which NetBox hasn't got
+		// to hold the derived value.
+		if row.Managed && row.Derived && r.NetBoxID != 0 && r.Outcome != compare.Missing {
 			t.Fatalf("row %s is derived and managed, though NetBox has the object", row.Path)
 		}
 		if row.Differs && row.Managed {

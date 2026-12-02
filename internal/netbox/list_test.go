@@ -3,6 +3,8 @@ package netbox
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -255,6 +257,124 @@ func TestListByParent(t *testing.T) {
 	}
 	if diff := cmp.Diff([][]string{{"1"}, {"3"}}, filters); diff != "" {
 		t.Errorf("batches (-want +got):\n%s", diff)
+	}
+}
+
+func TestListByID(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.add(templates, ids(30), deviceType)
+	c := connected(t, f, Options{}, func(c *Client) {
+		c.pageSize = 4
+		c.maxFilterBytes = len("id=12&id=3&") // two short IDs per request
+	})
+
+	var got []int64
+	// 99 and 31 aren't there: NetBox leaves them out, as the fake does.
+	err := c.ListByID(t.Context(), templates, []int64{12, 3, 99, 3, 31, 7}, url.Values{"fields": {"id,name"}}, func(raw json.RawMessage) error {
+		id, err := idOf(raw)
+		if err != nil || id == nil {
+			return fmt.Errorf("no id in %s", raw)
+		}
+		got = append(got, *id)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ListByID: %v", err)
+	}
+	if diff := cmp.Diff([]int64{3, 7, 12}, got); diff != "" {
+		t.Errorf("listed (-want +got):\n%s", diff)
+	}
+	var filters [][]string
+	for _, r := range f.recorded() {
+		if r.path == templates {
+			if r.query.Get("fields") != "id,name" {
+				t.Errorf("query lost fields: %v", r.query)
+			}
+			if r.query.Get("start") == "0" {
+				filters = append(filters, r.query["id"])
+			}
+		}
+	}
+	if diff := cmp.Diff([][]string{{"3", "7"}, {"12"}, {"31"}, {"99"}}, filters); diff != "" {
+		t.Errorf("batches (-want +got):\n%s", diff)
+	}
+}
+
+func TestListByIDChecksIDs(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// answer, if set, is the listing's one page.
+		answer string
+		want   string
+	}{
+		{name: "NetBox ignores the filter", want: "NetBox sent #2, which wasn't asked for: is id a filter of " + templates + "?"},
+		{
+			name:   "an object without an ID",
+			answer: `{"next": null, "results": [{"name": "object 1"}]}`,
+			want:   "NetBox sent an object without a positive id",
+		},
+		{
+			name:   "a null ID",
+			answer: `{"next": null, "results": [{"id": null, "name": "object 1"}]}`,
+			want:   "NetBox sent an object without a positive id",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFake(t)
+			f.ignoreFilters = true
+			f.add(templates, ids(3), nil)
+			if tt.answer != "" {
+				f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+					if r.URL.Path != templates {
+						return false
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("API-Version", f.apiVersion)
+					_, _ = io.WriteString(w, tt.answer)
+					return true
+				}
+			}
+			c := connected(t, f, Options{}, nil)
+			err := c.ListByID(t.Context(), templates, []int64{1}, nil, func(json.RawMessage) error { return nil })
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("ListByID = %v, want an error containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestListByIDRejectsArguments(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.add(templates, ids(3), nil)
+	c := connected(t, f, Options{}, nil)
+	tests := []struct {
+		ids   []int64
+		query url.Values
+		want  string
+	}{
+		{ids: []int64{0, 1}, want: "IDs must be positive, not 0"},
+		{ids: []int64{-4}, want: "IDs must be positive, not -4"},
+		{ids: []int64{1}, query: url.Values{"id": {"2"}}, want: "query must not set id"},
+		{ids: []int64{1}, query: url.Values{"start": {"2"}}, want: "query must not set start"},
+	}
+	for _, tt := range tests {
+		err := c.ListByID(t.Context(), templates, tt.ids, tt.query, func(json.RawMessage) error { return nil })
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("ListByID(%v, %v) = %v, want an error containing %q", tt.ids, tt.query, err, tt.want)
+		}
+	}
+	// No IDs, no request.
+	before := len(f.recorded())
+	if err := c.ListByID(t.Context(), templates, nil, nil, func(json.RawMessage) error { return errors.New("called") }); err != nil {
+		t.Errorf("ListByID of no IDs = %v", err)
+	}
+	if n := len(f.recorded()) - before; n != 0 {
+		t.Errorf("ListByID of no IDs sent %d requests", n)
 	}
 }
 

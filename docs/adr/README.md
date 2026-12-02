@@ -35,14 +35,15 @@ An architecture decision record (ADR) captures one significant decision: the pro
 | [0027](0027-nest-port-mappings-in-their-front-port.md) | Compare port mappings as children of their front port, keyed by position | Accepted |
 | [0028](0028-no-inventory-item-templates.md) | Don't support inventory item templates | Accepted |
 | [0029](0029-keep-a-lookup-table-of-definitions.md) | Keep each source's definitions in the database, and read them from there | Accepted |
-| [0030](0030-compare-what-netbox-has-by-default.md) | Compare what NetBox has by default, matching definitions by their unique values first | Accepted |
+| [0030](0030-compare-what-netbox-has-by-default.md) | Compare what NetBox has by default, matching definitions by their unique values first | Accepted; links and requests join the default scope in [0038](0038-compare-linked-objects-by-id.md) |
 | [0031](0031-merge-routine-dependabot-updates-automatically.md) | Merge Dependabot's patch and minor updates of Go modules and test databases automatically, once every required check passes | Accepted |
-| [0032](0032-compare-definitions-across-sources-as-objects.md) | Compare definitions across sources as objects, merged from each definition's own comparison | Accepted |
+| [0032](0032-compare-definitions-across-sources-as-objects.md) | Compare definitions across sources as objects, merged from each definition's own comparison | Accepted; in an object a link claims, only its primary manages rows since [0038](0038-compare-linked-objects-by-id.md) |
 | [0033](0033-runs-against-main-or-a-chosen-branch.md) | Sync against main or a chosen NetBox branch, with branches turned on by settings, and leave merging to people | Accepted; the test NetBox stands in for neither a refused merge nor a protected main since [0035](0035-test-against-netbox-with-and-without-branching.md) |
 | [0034](0034-audit-what-changes-what-trueup-manages.md) | Audit what changes what TrueUp manages, as the operating system user at the command line, in the change's own transaction | Accepted |
 | [0035](0035-test-against-netbox-with-and-without-branching.md) | Test against NetBox with and without netbox-branching, from one Compose file, with the plugin pinned by hash into an image built locally | Accepted |
 | [0036](0036-read-netbox-through-a-branch-named-on-the-command-line.md) | Read NetBox through a branch named on the command line, and keep a comparison for each target | Accepted |
 | [0037](0037-link-each-netbox-object-once-for-every-target.md) | Link each NetBox object once, for every target, to the file its primary definition is in | Accepted |
+| [0038](0038-compare-linked-objects-by-id.md) | Compare linked objects with their NetBox objects by ID, as their links claim them | Accepted |
 
 ## When to write one
 

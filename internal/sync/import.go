@@ -242,6 +242,28 @@ func Import(objects []Object, links []store.Link) ([]Decision, error) {
 	return out, nil
 }
 
+// Claims returns the links and requests that claim each object, by the one
+// rule that importing and following use (claimAll): the link to its NetBox
+// object, those that follow one of its definitions, and those that recorded
+// its identity, unless another of the objects claims that one by its NetBox
+// object or a definition. compare compares an object that one link claims
+// as that link's (docs/adr/0038-compare-linked-objects-by-id.md); two or
+// more claiming one object make it a conflict. One link can claim several
+// objects, such as the object its definition defines now and the one its
+// NetBox object still is. It returns an error for an object that isn't as
+// compare gives one.
+func Claims(objects []Object, links []store.Link) ([][]store.Link, error) {
+	claims, _, err := indexLinks(links).claimAll(objects)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]store.Link, len(objects))
+	for i, c := range claims {
+		out[i] = c.links
+	}
+	return out, nil
+}
+
 // claim is what claims an object: links, and whether they were found by
 // the identity they recorded alone.
 type claim struct {
