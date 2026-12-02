@@ -250,7 +250,10 @@ func (c *Client) ListByID(ctx context.Context, endpoint string, ids []int64, que
 		err := c.list(ctx, endpoint, q, func(raw json.RawMessage) error {
 			// list has checked that each object has a positive ID.
 			id, err := idOf(raw)
-			if err != nil || id == nil {
+			switch {
+			case err != nil:
+				return fmt.Errorf("GET %s: an object's id can't be read: %w", endpoint, err)
+			case id == nil:
 				return fmt.Errorf("GET %s: NetBox sent an object without an id", endpoint)
 			}
 			if !want[*id] {

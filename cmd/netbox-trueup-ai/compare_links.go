@@ -606,12 +606,17 @@ func missingText(o compare.Object, links []store.Link) string {
 }
 
 // onlyInNetBox reports whether a child's row is of a child that NetBox has
-// and none of the object's definitions has: one TrueUp leaves as it is.
+// and that TrueUp leaves as it is: one the primary hasn't got, in an object
+// a link claims that follows one of its definitions, or else one none of
+// its definitions has.
 func onlyInNetBox(o compare.Object, row compare.Row) bool {
 	if !o.HasNetBoxColumn() || !isChildRow(row) || len(row.Cells) != len(o.Columns) {
 		return false
 	}
 	has := func(v model.Value) bool { b, ok := v.(model.Boolean); return ok && bool(b) }
 	n := len(row.Cells) - 1
+	if p := o.Primary(); p >= 0 {
+		return has(row.Cells[n]) && !has(row.Cells[p])
+	}
 	return has(row.Cells[n]) && !slices.ContainsFunc(row.Cells[:n], has)
 }

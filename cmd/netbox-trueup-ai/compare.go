@@ -106,7 +106,9 @@ What is compared:
   too, and compare what each one's definition defines now.
   --all compares every definition, and every link and request.
 
-Naming sources leaves out the links and requests that follow none of them.
+Naming sources leaves out the links and requests that follow none of them,
+but for those that claim an object compared, which shows as theirs, with
+nothing in it managed, since the definition each follows isn't compared.
 
 A name is matched as NetBox would store it, without white space at either
 end, and otherwise exactly, case included.

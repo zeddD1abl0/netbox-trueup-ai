@@ -798,3 +798,21 @@ func TestCompareRefreshesReferencesToRequests(t *testing.T) {
 		t.Errorf("objects (-want +got):\n%s", diff)
 	}
 }
+
+func TestCompareOnlyInNetBoxForAPrimary(t *testing.T) {
+	t.Parallel()
+	nb := libraryNetBox(t)
+	// NetBox's NE8000-X8 has a Fan 1, which lib's hasn't got and ours' has.
+	ne8000 := libraryFiles(t, nil)["device-types/Huawei/NE8000-X8.yaml"]
+	ours := strings.Replace(ne8000, "module-bays:\n", "module-bays:\n  - name: Fan 1\n    position: ''\n", 1)
+	if ours == ne8000 {
+		t.Fatal("NE8000-X8's file changed")
+	}
+	env, _, configure := twoSourcesEnv(t, nb, nil, map[string]string{"NE8000-X8.yaml": ours})
+	runLinks(t, configure, env, exitLinksRefused, "import", "lib", "--existing")
+	// Following lib's, a plan leaves the Fan 1 as it is: NetBox's alone.
+	r := runCLIApp(t, nil, configure, env, "compare", "--model", "NE8000-X8")
+	if want := `device type Huawei "NE8000-X8", NetBox #11: module_bays["Fan 1"] (#217)`; !strings.Contains(r.stdout, "Only in NetBox, which TrueUp leaves as they are:\n  "+want+"\n") {
+		t.Errorf("compare's text has no %q:\n%s", want, r.stdout)
+	}
+}
