@@ -195,8 +195,8 @@ func ownCollisions(r compare.Result) []compare.Collision {
 // NetBox has, its identity's match where it has one, or to one it hasn't
 // got, following its first definition, its last, or none, and checks what
 // Objects makes of them: one link's object, compared by its ID, missing
-// where NetBox hasn't got it, and otherwise a conflict as an object of the
-// same definitions is, and linked; managed only where the primary manages
+// where NetBox hasn't got it, and otherwise a conflict where its primary
+// is, a source defines it twice, or it clashes, and linked; managed only where the primary manages
 // a row, which differs where the primary's cell and NetBox's do, or with no
 // primary, where any two do; and its differences those rows.
 func checkLinkedObjects(t *testing.T, defs []compare.Definition, observed []compare.Observed, results []compare.Result) {
@@ -239,7 +239,7 @@ func checkLinkedObjects(t *testing.T, defs []compare.Definition, observed []comp
 		switch {
 		case !present:
 			want = compare.Missing
-		case len(o.DuplicatedIn) > 0 || len(o.Clashes) > 0 || slices.ContainsFunc(of, func(i int) bool { return linkedResults[i].Outcome == compare.Conflict }):
+		case len(o.DuplicatedIn) > 0 || len(o.Clashes) > 0 || p >= 0 && linkedResults[of[p]].Outcome == compare.Conflict:
 			want = compare.Conflict
 		}
 		if o.Outcome != want || o.NetBoxID != ids[g] || !o.Claimed || o.Primary() != p || o.HasNetBoxColumn() != present {

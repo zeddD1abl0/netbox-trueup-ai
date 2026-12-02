@@ -908,3 +908,23 @@ func TestCompareRefreshKeepsTheComparedObjects(t *testing.T) {
 		t.Errorf("objects (-want +got):\n%s", diff)
 	}
 }
+
+func TestCompareNamedSourcesLeaveOutOthersRequests(t *testing.T) {
+	t.Parallel()
+	nb := libraryNetBox(t)
+	// NetBox hasn't got the GS105, which lib's request is for, and which
+	// ours defines too.
+	nb.deviceTypes = nb.deviceTypes[1:]
+	env, _, configure := twoSourcesEnv(t, nb, nil, map[string]string{"GS105.yaml": oursGS105(t)})
+	runLinks(t, configure, env, exitOK, "import", "lib", "--model", "GS105")
+	r := runCLIApp(t, nil, configure, env, "compare", "-o", "json")
+	if got := claimed(t, r.stdout); !slices.Contains(got, "requested GS105 requested#1 primary 0 (0)") {
+		t.Errorf("compare: %q", got)
+	}
+	// Compared alone, ours' GS105 is absent, and the request of lib's, a
+	// source not named, doesn't bring it in.
+	r = runCLIApp(t, nil, configure, env, "compare", "ours", "-o", "json")
+	if got := claimed(t, r.stdout); slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "GS105") }) {
+		t.Errorf("compare ours: %q", got)
+	}
+}

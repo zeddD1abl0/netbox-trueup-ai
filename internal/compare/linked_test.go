@@ -218,6 +218,24 @@ func TestObjectsLinked(t *testing.T) {
 		t.Errorf("missing object = %s #%d, NetBox's column %v, %d differences, duplicated in %v", o.Outcome, o.NetBoxID, o.HasNetBoxColumn(), o.Differences, o.DuplicatedIn)
 	}
 
+	// A definition beside the primary that collides with another object
+	// doesn't make it a conflict: a plan never writes its values. Nor does
+	// one where nothing is primary, such as a link that follows NetBox.
+	collides := other(deviceType("Dell", "R640", "dell-r650", nil))
+	o = objectsOf(t, []compare.Definition{linked(deviceType("Dell", "R640", "dell-r640", nil), 3, true), linked(collides, 3, false)}, observed)[0]
+	if o.Outcome != compare.Linked || !o.InStep() || o.Definitions[1].Outcome != compare.Conflict {
+		t.Errorf("object with a colliding definition beside its primary = %s, its column %s", o.Outcome, o.Definitions[1].Outcome)
+	}
+	o = objectsOf(t, []compare.Definition{linked(collides, 3, false)}, observed)[0]
+	if o.Outcome != compare.Linked || !o.InStep() {
+		t.Errorf("object with a colliding definition and no primary = %s", o.Outcome)
+	}
+	// The primary colliding does.
+	o = objectsOf(t, []compare.Definition{linked(collides, 3, true)}, observed)[0]
+	if o.Outcome != compare.Conflict {
+		t.Errorf("object whose primary collides = %s", o.Outcome)
+	}
+
 	// Of one definition, the primary: its own rows.
 	o = objectsOf(t, []compare.Definition{linked(tall, 3, true)}, observed)[0]
 	if !o.OwnRows() || o.Differences != 1 {

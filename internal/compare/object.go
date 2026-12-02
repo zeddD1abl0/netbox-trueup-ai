@@ -30,9 +30,10 @@ type Object struct {
 	Identity map[string]model.Value
 	// Outcome is Missing if its definitions are, which a linked object's
 	// are when NetBox hasn't got it; or else a conflict if one of its
-	// definitions is, if a source defines it more than once, or if it clashes
-	// with another object; and otherwise its definitions' outcome, which all
-	// of them share. A caller that knows its links may set Requested or
+	// definitions is, or in an object a link claims, its primary, if a
+	// source defines it more than once, or if it clashes with another
+	// object; and otherwise its definitions' outcome, which all of them
+	// share. A caller that knows its links may set Requested or
 	// Orphaned instead (docs/adr/0038-compare-linked-objects-by-id.md).
 	Outcome Outcome
 	// NetBoxID is the NetBox object its identity matches, or 0; or for a
@@ -539,7 +540,10 @@ func buildObject(specs []*model.Spec, fields map[string]map[string]bool, o *Obje
 		case r.Primary:
 			o.primary = c + 1
 		}
-		if r.Outcome == Conflict {
+		// In an object a link claims, only its primary's values would be
+		// written, so only its collisions make the object a conflict: none,
+		// where no definition is primary (docs/adr/0038-compare-linked-objects-by-id.md).
+		if r.Outcome == Conflict && (!r.Claimed || r.Primary) {
 			o.Outcome = Conflict
 		}
 		def := *r

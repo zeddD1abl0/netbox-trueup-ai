@@ -981,15 +981,20 @@ func refreshUnresolved(specs []*model.Spec, objects []compare.Object) error {
 // claimable returns, by their index, the groups of definitions that links
 // may claim: by default, those any of whose definitions' unique values
 // match or collide with a NetBox object, and those that hold a definition a
-// link follows, or whose identity, by its key, a link recorded; otherwise
-// every group chosen, which is every group for --all.
+// link follows, or whose identity, by its key, a link compare shows
+// recorded; otherwise every group chosen, which is every group for --all.
 func claimable(specs []*model.Spec, groups [][]definitionAt, keys []string, firstAt map[definitionAt]int, matched []compare.Result, lc linksCompared, scope compareScope) ([]int, error) {
 	primaries := map[definitionAt]bool{}
 	for _, at := range lc.primary {
 		primaries[at] = true
 	}
+	// Links compare doesn't show, such as those of sources not named, bring
+	// nothing into scope, though they claim what is in it.
 	recorded := map[string]bool{}
 	for _, l := range lc.all {
+		if !lc.shown[l.ID] {
+			continue
+		}
 		identity, err := linkIdentity(specs, l)
 		if err != nil {
 			return nil, err
