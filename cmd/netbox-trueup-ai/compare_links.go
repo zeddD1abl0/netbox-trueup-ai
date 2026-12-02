@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/compare"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
@@ -567,6 +568,10 @@ func orphanedText(o compare.Object, links []store.Link) string {
 	default:
 		text += fmt.Sprintf(": %s follows %s's file %s, which it no longer has, or which defines no %s now", who, f.Source, f.Path, typeName(l.ObjectType))
 	}
+	// Orphaned comes first, but what would make it a conflict is said too.
+	if reasons := conflictText(o); len(reasons) > 0 {
+		text += "; besides, " + strings.Join(reasons, "; ")
+	}
 	if recorded, err := linkIdentity(dcim.Specs(), l); err == nil {
 		text += "; " + verb + ": netbox-trueup-ai unlink " + selectionFor(l.ObjectType, recorded)
 	}
@@ -581,7 +586,8 @@ func orphanedText(o compare.Object, links []store.Link) string {
 }
 
 // missingText says that NetBox hasn't got a linked object any more, what its
-// definitions would collide with were it created again, and what to do.
+// definitions would collide with were it created again, or else make it a
+// conflict, such as a source defining it twice, and what to do.
 func missingText(o compare.Object, links []store.Link) string {
 	text := objectName(o.Type, o.Identity)
 	var l store.Link
@@ -590,14 +596,8 @@ func missingText(o compare.Object, links []store.Link) string {
 		text += ", " + claimedText(l)
 	}
 	text += fmt.Sprintf(": NetBox hasn't #%d any more", o.NetBoxID)
-	seen := map[string]bool{}
-	for _, d := range o.Definitions {
-		for _, c := range collisionText(o.Type, d) {
-			if !seen[c] {
-				seen[c] = true
-				text += "; " + c
-			}
-		}
+	if reasons := conflictText(o); len(reasons) > 0 {
+		text += "; " + strings.Join(reasons, "; ")
 	}
 	if recorded, err := linkIdentity(dcim.Specs(), l); err == nil && l.ID != 0 {
 		text += "; to stop managing it: netbox-trueup-ai unlink " + selectionFor(l.ObjectType, recorded) + ", then import it again"

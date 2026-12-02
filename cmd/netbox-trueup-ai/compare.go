@@ -903,6 +903,42 @@ func (found *objectsFound) addLinks(specs []*model.Spec, groups [][]definitionAt
 		found.objects = append(found.objects, o)
 		found.links = append(found.links, []store.Link{l})
 	}
+	return refreshUnresolved(specs, found.objects)
+}
+
+// refreshUnresolved gives each object's references to objects NetBox
+// lacks the outcomes those objects have now that their links have given
+// them theirs, such as a manufacturer requested, as Objects gave them
+// those comparing gave.
+func refreshUnresolved(specs []*model.Spec, objects []compare.Object) error {
+	key := func(typ string, identity map[string]model.Value) (string, error) {
+		normalized, err := compare.Identity(specs, typ, identity)
+		if err != nil {
+			return "", err
+		}
+		raw, err := json.Marshal(normalized)
+		return typ + "\x00" + string(raw), err
+	}
+	outcomes := make(map[string]compare.Outcome, len(objects))
+	for _, o := range objects {
+		k, err := key(o.Type, o.Identity)
+		if err != nil {
+			return fmt.Errorf("compare with NetBox: %s: %w", objectName(o.Type, o.Identity), err)
+		}
+		outcomes[k] = o.Outcome
+	}
+	for i := range objects {
+		for j := range objects[i].Unresolved {
+			u := &objects[i].Unresolved[j]
+			k, err := key(u.Ref.Type, u.Ref.Key)
+			if err != nil {
+				return fmt.Errorf("compare with NetBox: %s's %s: %w", objectName(objects[i].Type, objects[i].Identity), u.Field, err)
+			}
+			if outcome, ok := outcomes[k]; ok {
+				u.Outcome = outcome
+			}
+		}
+	}
 	return nil
 }
 

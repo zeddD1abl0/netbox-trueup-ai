@@ -156,7 +156,7 @@ Conflicts:
   manufacturer "NETGEAR": lib (1 file): its slug matches NetBox's manufacturer #1, "Netgear"
 
 Missing:
-  device type Huawei "NE8000-X8", link #3, following lib (device-types/Huawei/NE8000-X8.yaml): NetBox hasn't #11 any more; its manufacturer and model match NetBox's device type #12, Huawei "NE8000-X8"; its manufacturer and slug match NetBox's device type #12, Huawei "NE8000-X8"; to stop managing it: netbox-trueup-ai unlink --manufacturer 'Huawei' --model 'NE8000-X8', then import it again
+  device type Huawei "NE8000-X8", link #3, following lib (device-types/Huawei/NE8000-X8.yaml): NetBox hasn't #11 any more; lib (device-types/Huawei/NE8000-X8.yaml): its manufacturer and model match NetBox's device type #12, Huawei "NE8000-X8"; its manufacturer and slug match NetBox's device type #12, Huawei "NE8000-X8"; to stop managing it: netbox-trueup-ai unlink --manufacturer 'Huawei' --model 'NE8000-X8', then import it again
 
 Differences:
   device type Netgear "GS105", NetBox #10, in lib (device-types/Netgear/GS105.yaml), which link #4 follows:
@@ -741,5 +741,60 @@ func TestOnlyInNetBox(t *testing.T) {
 	}
 	if onlyInNetBox(compare.Object{Columns: o.Columns[:2]}, compare.Row{Path: child, Cells: []model.Value{no, yes}}) {
 		t.Error("an object without NetBox's column has children only in NetBox")
+	}
+}
+
+func TestOrphanedAndMissingSayWhatConflicts(t *testing.T) {
+	t.Parallel()
+	dell := model.Reference{Type: "dcim.manufacturer", Key: map[string]model.Value{"name": model.String("Dell")}}
+	identity := map[string]model.Value{"manufacturer": dell, "model": model.String("R640")}
+	column := func(path string) compare.Column {
+		return compare.Column{Kind: compare.DefinitionColumn, Source: "lib", Path: path}
+	}
+	// lib defines it twice, and one of them collides with #40.
+	o := compare.Object{
+		Type: "dcim.devicetype", Identity: identity, NetBoxID: 10, Outcome: compare.Orphaned, Orphaned: orphanFileGone,
+		DuplicatedIn: []string{"lib"},
+		Columns:      []compare.Column{column("a.yaml"), column("b.yaml"), {Kind: compare.NetBoxColumn, ID: 10}},
+		Definitions: []compare.Result{
+			{Columns: []compare.Column{column("a.yaml")}, Collisions: []compare.Collision{{Rule: []string{"manufacturer", "slug"}, ID: 40, Identity: identity}}},
+			{Columns: []compare.Column{column("b.yaml")}},
+		},
+	}
+	links := []store.Link{{ID: 1, ObjectType: "dcim.devicetype", NetBoxID: 10, Follows: store.Follows{Source: "lib", Path: "gone.yaml"}, Object: `{"manufacturer":{"name":"Dell"},"model":"R640"}`}}
+	for name, text := range map[string]string{"orphaned": orphanedText(o, links), "missing": missingText(o, links)} {
+		for _, want := range []string{
+			"lib defines it twice, in a.yaml and b.yaml",
+			`lib (a.yaml): its manufacturer and slug match NetBox's device type #40, Dell "R640"`,
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: %q has no %q", name, text, want)
+			}
+		}
+	}
+}
+
+func TestCompareRefreshesReferencesToRequests(t *testing.T) {
+	t.Parallel()
+	nb := libraryNetBox(t)
+	// NetBox has neither Huawei nor its NE8000-X8: both are requested, and
+	// the NE8000-X8's reference to Huawei says so.
+	nb.manufacturers = nb.manufacturers[:1]
+	nb.deviceTypes = nb.deviceTypes[:1]
+	env, _, _, configure := compareEnv(t, nb)
+	runLinks(t, configure, env, exitOK, "import", "--manufacturer", "Huawei")
+	r := runCLIApp(t, nil, configure, env, "compare", "-o", "json", "--manufacturer", "Huawei")
+	got := decodeCompare(t, r.stdout)
+	var outcomes []string
+	for _, o := range got.Objects {
+		outcomes = append(outcomes, o.Outcome+" "+o.name())
+		if o.name() == "NE8000-X8" {
+			if len(o.Unresolved) != 1 || o.Unresolved[0].Outcome == nil || *o.Unresolved[0].Outcome != "requested" {
+				t.Errorf("NE8000-X8's unresolved references: %+v", o.Unresolved)
+			}
+		}
+	}
+	if diff := cmp.Diff([]string{"requested Huawei", "requested NE8000-X8"}, outcomes); diff != "" {
+		t.Errorf("objects (-want +got):\n%s", diff)
 	}
 }

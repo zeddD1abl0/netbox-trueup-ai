@@ -20,6 +20,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store/engine"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store/postgres/pgtest"
 )
@@ -663,7 +664,7 @@ func TestCompareParity(t *testing.T) {
 }
 
 // checkRecorded checks that the database, PostgreSQL here, records each
-// object as compare printed it.
+// object as compare printed it, in main.
 func checkRecorded(t *testing.T, env []string, got compareResult) {
 	t.Helper()
 	var databaseURL string
@@ -677,9 +678,16 @@ func checkRecorded(t *testing.T, env []string, got compareResult) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
-	recorded, err := s.Comparisons(t.Context(), "lib")
+	all, err := s.Comparisons(t.Context(), "lib")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Main's: those of a branch are its own.
+	var recorded []store.RecordedComparison
+	for _, c := range all {
+		if c.Branch == nil {
+			recorded = append(recorded, c)
+		}
 	}
 	if len(recorded) != len(got.Objects) {
 		t.Errorf("PostgreSQL records %d comparisons, want %d", len(recorded), len(got.Objects))
@@ -698,6 +706,8 @@ func checkRecorded(t *testing.T, env []string, got compareResult) {
 			t.Errorf("recorded %+v of %s, want what compare printed: %q", c.Comparison, k, outcomes[k])
 		case c.Outcome == "candidate" && (c.NetBoxID == 0 || c.Differences != 0):
 			t.Errorf("recorded %+v of %s, want a candidate in step", c.Comparison, k)
+		case c.Outcome == "linked" && c.NetBoxID == 0:
+			t.Errorf("recorded %+v of %s, want it with its linked object", c.Comparison, k)
 		}
 	}
 }
