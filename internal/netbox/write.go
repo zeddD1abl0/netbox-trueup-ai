@@ -800,8 +800,14 @@ type branchable struct {
 	types map[string]bool // by app_label.model, such as dcim.manufacturer; nil until read
 }
 
-// modelLabel matches an app label or a model name, as Django makes them.
-var modelLabel = regexp.MustCompile(`^[a-z][a-z0-9_]{0,99}$`)
+// modelLabel reports whether s can be an app label or a model name, as
+// ContentType holds them: not empty, at most 100 characters, and without the
+// dot that joins them. Django requires a Python identifier, which a plugin's
+// label can be in upper case or another script; TrueUp looks its own types
+// up by exact name, so any other label can't be mistaken for one.
+func modelLabel(s string) bool {
+	return s != "" && utf8.RuneCountInString(s) <= 100 && !strings.Contains(s, ".")
+}
 
 // branched returns the object types netbox-branching branches, reading them
 // once for each binding to a branch. It reads them without the branch
@@ -831,7 +837,7 @@ func (c *Client) branched(ctx context.Context) (map[string]bool, error) {
 	}
 	types := make(map[string]bool, len(*models))
 	for _, m := range *models {
-		if m.AppLabel == nil || m.Model == nil || !modelLabel.MatchString(*m.AppLabel) || !modelLabel.MatchString(*m.Model) {
+		if m.AppLabel == nil || m.Model == nil || !modelLabel(*m.AppLabel) || !modelLabel(*m.Model) {
 			return nil, fmt.Errorf("GET %s: the answer holds a model without an app_label and model name", branchablePath)
 		}
 		types[*m.AppLabel+"."+*m.Model] = true

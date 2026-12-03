@@ -3,16 +3,15 @@ package netbox
 import (
 	"cmp"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -811,26 +810,55 @@ func TestWriteNotSentWithoutAConnection(t *testing.T) {
 	}
 }
 
-func TestNeverSent(t *testing.T) {
+// A write that times out or is cancelled while it connects, here in a TLS
+// handshake NetBox never answers, isn't sent.
+func TestWriteNotSentWhileConnecting(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		err  error
-		want bool
-	}{
-		{&net.OpError{Op: "dial", Err: errors.New("connection refused")}, true},
-		{&net.OpError{Op: "proxyconnect", Err: errors.New("connection refused")}, true},
-		{fmt.Errorf("x: %w", &net.DNSError{Err: "no such host", IsNotFound: true}), true},
-		{&tls.CertificateVerificationError{Err: errors.New("unknown authority")}, true},
-		{http.ErrSchemeMismatch, true},
-		{&net.OpError{Op: "read", Err: errors.New("connection reset by peer")}, false},
-		{&net.OpError{Op: "remote error", Err: errors.New("tls: internal error")}, false},
-		{io.ErrUnexpectedEOF, false},
-		{context.DeadlineExceeded, false},
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		if got := neverSent(tt.err); got != tt.want {
-			t.Errorf("neverSent(%v) = %v, want %v", tt.err, got, tt.want)
+	t.Cleanup(func() { _ = ln.Close() })
+	var mu sync.Mutex
+	var conns []net.Conn
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range conns {
+			_ = conn.Close()
 		}
+	})
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, conn) // held open, never answered
+			mu.Unlock()
+		}
+	}()
+	f := writingFake(t)
+	create := func(ctx context.Context, timeout time.Duration) error {
+		c := newTestClient(t, f, Options{URL: "https://" + ln.Addr().String(), Writes: true}, func(c *Client) { c.timeout = timeout })
+		_, err := c.Create(ctx, manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage})
+		return err
+	}
+
+	err = create(t.Context(), 100*time.Millisecond)
+	wantOutcome(t, err, NotSent)
+	if !strings.Contains(err.Error(), "within 100ms") {
+		t.Errorf("timed out: error = %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	err = create(ctx, time.Minute)
+	wantOutcome(t, err, NotSent)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: error = %v", err)
 	}
 }
 
@@ -1190,7 +1218,12 @@ func TestWriteInABranch(t *testing.T) {
 	f := writingFake(t)
 	f.plugins = map[string]any{"netbox_branching": "1.2.4"}
 	testBranches(f)
-	f.branchable = []string{"dcim.manufacturer", "dcim.devicetype"}
+	// Plugins' labels need only be Python identifiers, at most 100
+	// characters.
+	f.branchable = []string{
+		"dcim.manufacturer", "dcim.devicetype",
+		"MyPlugin.widget", "_private.thing", "plügin.ding", "dcim." + strings.Repeat("é", 100),
+	}
 	c := connected(t, f, Options{Branching: true, Writes: true}, nil)
 	b, err := c.FindBranch(t.Context(), "lab")
 	if err != nil {
@@ -1358,12 +1391,17 @@ func TestWriteInABranchChecksWhatItHolds(t *testing.T) {
 		{"a model with a dot", func(f *fakeNetBox, w http.ResponseWriter) {
 			f.writeJSON(w, http.StatusOK, []any{map[string]any{"app_label": "dcim", "model": "manufacturer.x"}})
 		}, "without an app_label and model name"},
-		{"labels of another case", func(f *fakeNetBox, w http.ResponseWriter) {
-			f.writeJSON(w, http.StatusOK, []any{map[string]any{"app_label": "DCIM", "model": "Manufacturer"}})
+		{"an empty label", func(f *fakeNetBox, w http.ResponseWriter) {
+			f.writeJSON(w, http.StatusOK, []any{map[string]any{"app_label": "", "model": "manufacturer"}})
 		}, "without an app_label and model name"},
 		{"labels too long", func(f *fakeNetBox, w http.ResponseWriter) {
 			f.writeJSON(w, http.StatusOK, []any{map[string]any{"app_label": "dcim", "model": strings.Repeat("m", 101)}})
 		}, "without an app_label and model name"},
+		// Names are exact: a plugin's label may be in another case, and isn't
+		// TrueUp's.
+		{"labels of another case", func(f *fakeNetBox, w http.ResponseWriter) {
+			f.writeJSON(w, http.StatusOK, []any{map[string]any{"app_label": "DCIM", "model": "Manufacturer"}})
+		}, `branch "lab" doesn't hold dcim.manufacturer`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1426,6 +1464,13 @@ func TestCanWrite(t *testing.T) {
 		{name: "refused", answer: func(f *fakeNetBox, w http.ResponseWriter) {
 			f.writeJSON(w, http.StatusForbidden, map[string]any{"detail": "Authentication credentials were not provided."})
 		}, wantErr: "403 Forbidden"},
+		// Only an answer that isn't NetBox's says to pass OPTIONS on.
+		{name: "a proxy's refusal", answer: func(f *fakeNetBox, w http.ResponseWriter) {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}, wantErr: "405 Method Not Allowed; the answer has no API-Version header, so a proxy or firewall in front of NetBox may have given it; anything in front of NetBox must pass OPTIONS on to it"},
+		{name: "a proxy's answer", answer: func(f *fakeNetBox, w http.ResponseWriter) {
+			w.WriteHeader(http.StatusNoContent)
+		}, wantErr: "not JSON: is netbox.url the address of NetBox itself?; anything in front of NetBox must pass OPTIONS on to it"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1449,6 +1494,9 @@ func TestCanWrite(t *testing.T) {
 			case tt.wantErr != "":
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Errorf("CanWrite = %v, %v, %v; want an error with %q", add, change, err, tt.wantErr)
+				}
+				if err != nil && !strings.Contains(tt.wantErr, "OPTIONS on") && strings.Contains(err.Error(), "OPTIONS on") {
+					t.Errorf("CanWrite error = %v, which blames what is in front of NetBox for NetBox's answer", err)
 				}
 			case err != nil || add != tt.wantAdd || change != tt.wantCh:
 				t.Errorf("CanWrite = %v, %v, %v; want %v, %v", add, change, err, tt.wantAdd, tt.wantCh)

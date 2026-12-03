@@ -3,6 +3,7 @@ package netbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -133,6 +134,17 @@ func (c *Client) CheckWrite(ctx context.Context, types []ObjectType) ([]WriteChe
 	return results, nil
 }
 
+// notFromNetBox reports whether the answer that made a request fail, whose
+// header is h if it was read, didn't come from NetBox, which gives
+// API-Version with every answer of its API: a proxy in front of it may answer
+// OPTIONS itself.
+func notFromNetBox(h http.Header, err error) bool {
+	if se, ok := errors.AsType[*StatusError](err); ok {
+		return se.APIVersion == ""
+	}
+	return h != nil && h.Get("API-Version") == ""
+}
+
 // CanWrite reports whether the token may add and change the objects at
 // endpoint, without writing: it asks with OPTIONS, which needs no permission
 // but an authenticated user's, and NetBox's answer lists, as actions, POST
@@ -149,8 +161,11 @@ func (c *Client) CanWrite(ctx context.Context, endpoint string) (add, change boo
 	var meta struct {
 		Actions json.RawMessage `json:"actions"`
 	}
-	if _, err := c.read(ctx, http.MethodOptions, endpoint, nil, &meta); err != nil {
-		return false, false, fmt.Errorf("ask NetBox with OPTIONS, which anything in front of it must pass on: %w", err)
+	if h, err := c.read(ctx, http.MethodOptions, endpoint, nil, &meta); err != nil {
+		if notFromNetBox(h, err) {
+			return false, false, fmt.Errorf("%w; anything in front of NetBox must pass OPTIONS on to it", err)
+		}
+		return false, false, err
 	}
 	if len(meta.Actions) == 0 {
 		return false, false, nil // no actions at all, as NetBox leaves them out
