@@ -321,7 +321,7 @@ func TestCheckWriteInNetBox(t *testing.T) {
 				if c.CanChange {
 					got.change = append(got.change, c.Type.Name)
 				}
-				if !c.Branched {
+				if !c.Branched() {
 					t.Errorf("%s isn't branched, in main", c.Type.Name)
 				}
 			}
@@ -359,7 +359,7 @@ func TestWriteInABranchInNetBox(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, check := range checks {
-		if !check.Branched || !check.CanAdd || !check.CanChange {
+		if !check.Branched() || !check.CanAdd || !check.CanChange {
 			t.Errorf("in the branch: %+v", check)
 		}
 	}

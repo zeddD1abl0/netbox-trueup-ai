@@ -339,9 +339,17 @@ const branchablePath = "/api/plugins/branching/branchable-models/"
 func TestNetBoxCheckBranchWithoutAType(t *testing.T) {
 	t.Parallel()
 	nb := checking(branchingNetBox(t))
-	nb.unbranched = []string{"dcim.manufacturer", "dcim.modulebaytemplate"}
+	// Port mappings, which NetBox writes with front port templates, make the
+	// branch fail to hold those too.
+	nb.unbranched = []string{"dcim.manufacturer", "dcim.porttemplatemapping", "dcim.modulebaytemplate"}
+	unbranched := map[string][]string{
+		"dcim.manufacturer":      {"dcim.manufacturer"},
+		"dcim.frontporttemplate": {"dcim.porttemplatemapping"},
+		"dcim.modulebaytemplate": {"dcim.modulebaytemplate"},
+	}
 	r := runCLI(t, nil, branchingEnv(t, nb), "netbox", "check", "--branch", "lab", "-o", "json")
-	want := `Error: branch "lab" doesn't hold dcim.manufacturer, dcim.modulebaytemplate: ` +
+	want := `Error: branch "lab" doesn't hold dcim.manufacturer, ` +
+		"dcim.porttemplatemapping (which NetBox writes with dcim.frontporttemplate), dcim.modulebaytemplate: " +
 		"netbox-branching's exempt_models leaves them in main, so TrueUp won't write them in the branch\n"
 	if r.code != exitCannotWrite || r.stderr != want {
 		t.Errorf("exit code %d, stderr %q; want %d and %q", r.code, r.stderr, exitCannotWrite, want)
@@ -359,8 +367,8 @@ func TestNetBoxCheckBranchWithoutAType(t *testing.T) {
 			if ot.CanAdd != nil || ot.CanChange != nil || ot.Branched != nil {
 				t.Errorf("%s, which TrueUp doesn't write, has %+v", ot.ObjectType, ot)
 			}
-		case ot.Branched == nil || *ot.Branched == slices.Contains(nb.unbranched, ot.ObjectType):
-			t.Errorf("%s: branched = %v", ot.ObjectType, ot.Branched)
+		case ot.Branched == nil || *ot.Branched != (unbranched[ot.ObjectType] == nil) || !slices.Equal(ot.Unbranched, unbranched[ot.ObjectType]):
+			t.Errorf("%s: branched = %v, unbranched %q", ot.ObjectType, ot.Branched, ot.Unbranched)
 		}
 	}
 
@@ -370,6 +378,7 @@ func TestNetBoxCheckBranchWithoutAType(t *testing.T) {
 		"OBJECT TYPE                     ENDPOINT                                  READ  ADD  CHANGE  IN BRANCH\n",
 		"\ndcim.manufacturer               /api/dcim/manufacturers/                  yes   yes  yes     no\n",
 		"\ndcim.devicetype                 /api/dcim/device-types/                   yes   yes  yes     yes\n",
+		"\ndcim.frontporttemplate          /api/dcim/front-port-templates/           yes   yes  yes     no\n",
 		"\nnetbox_branching.branch         /api/plugins/branching/branches/          yes   -    -       -\n",
 	} {
 		if !strings.Contains(r.stdout, row) {

@@ -154,9 +154,12 @@ type objectTypeJSON struct {
 	// type, or are null for a type TrueUp doesn't write.
 	CanAdd    *bool `json:"can_add"`
 	CanChange *bool `json:"can_change"`
-	// Branched says whether the branch checked through holds the type, or is
-	// null on main, and for a type TrueUp doesn't write.
+	// Branched says whether the branch checked through holds the type and
+	// the models NetBox writes with it, such as a front port template's
+	// mappings, or is null on main, and for a type TrueUp doesn't write.
 	Branched *bool `json:"branched"`
+	// Unbranched names those of them the branch doesn't hold, if any.
+	Unbranched []string `json:"unbranched,omitempty"`
 }
 
 // denied returns the object types the token can't read.
@@ -187,8 +190,11 @@ func (r checkJSON) writeProblems() []string {
 		if !*t.CanChange {
 			cantChange = append(cantChange, t.ObjectType)
 		}
-		if t.Branched != nil && !*t.Branched {
-			unbranched = append(unbranched, t.ObjectType)
+		for _, u := range t.Unbranched {
+			if u != t.ObjectType {
+				u += " (which NetBox writes with " + t.ObjectType + ")"
+			}
+			unbranched = append(unbranched, u)
 		}
 	}
 	var problems []string
@@ -264,9 +270,10 @@ func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, b
 		if w, ok := byType[check.Type.Name]; ok {
 			t.CanAdd, t.CanChange = &w.CanAdd, &w.CanChange
 			if info.Branch != nil {
-				t.Branched = &w.Branched
+				branched := w.Branched()
+				t.Branched, t.Unbranched = &branched, w.Unbranched
 			}
-			result.Writable = result.Writable && w.CanAdd && w.CanChange && w.Branched
+			result.Writable = result.Writable && w.CanAdd && w.CanChange && w.Branched()
 		}
 		result.ObjectTypes = append(result.ObjectTypes, t)
 		result.Readable = result.Readable && check.Readable
@@ -284,9 +291,16 @@ func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, b
 func readTypes(branching bool) []netbox.ObjectType {
 	var types []netbox.ObjectType
 	for _, s := range dcim.Specs() {
-		if s.Endpoint != "" {
-			types = append(types, netbox.ObjectType{Name: s.Type, Endpoint: s.Endpoint})
+		if s.Endpoint == "" {
+			continue
 		}
+		t := netbox.ObjectType{Name: s.Type, Endpoint: s.Endpoint}
+		for _, c := range s.Children {
+			if c.Nested {
+				t.Nested = append(t.Nested, c.Type)
+			}
+		}
+		types = append(types, t)
 	}
 	if branching {
 		// To find the branch --branch names, and to list them.
@@ -297,7 +311,8 @@ func readTypes(branching bool) []netbox.ObjectType {
 
 // writeTypes are the object types TrueUp writes, as the specs say: every type
 // with an endpoint. Port mappings are written with their front port
-// template, as rear_ports, so need no permission of their own.
+// template, as rear_ports, so need no permission of their own, but a branch
+// must hold them too (netbox.ObjectType.Nested).
 func writeTypes() []netbox.ObjectType {
 	return readTypes(false)
 }

@@ -196,7 +196,7 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			// it, and readable by any authenticated user.
 			models := []map[string]any{}
 			for _, s := range dcim.Specs() {
-				if s.Endpoint != "" && !slices.Contains(f.unbranched, s.Type) {
+				if !slices.Contains(f.unbranched, s.Type) {
 					app, model, _ := strings.Cut(s.Type, ".")
 					models = append(models, map[string]any{"app_label": app, "model": model})
 				}

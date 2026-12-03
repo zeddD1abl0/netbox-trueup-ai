@@ -292,8 +292,11 @@ var etagPattern = regexp.MustCompile(`^W/"[\x21\x23-\x2b\x2d-\x7e]{1,64}"$`)
 // NetBox.
 func ETagOf(raw json.RawMessage) (string, error) {
 	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
-		return "", errors.New("the object isn't a JSON object")
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return "", fmt.Errorf("the object isn't a JSON object: %w", err)
+	}
+	if obj == nil {
+		return "", errors.New("the object isn't a JSON object, but null")
 	}
 	field := "last_updated"
 	v, ok := obj[field]
@@ -311,7 +314,7 @@ func ETagOf(raw json.RawMessage) (string, error) {
 	}
 	var s string
 	if err := json.Unmarshal(v, &s); err != nil {
-		return "", fmt.Errorf("the object's %s isn't text", field)
+		return "", fmt.Errorf("the object's %s isn't text: %w", field, err)
 	}
 	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
@@ -449,7 +452,7 @@ func (e *WriteError) uncertain(err error) *WriteError {
 
 // canWrite checks that the client may write objects of type t: it was made
 // with Options.Writes, t has an endpoint, and if the client is bound to a
-// branch, netbox-branching branches t.
+// branch, netbox-branching branches t and its Nested models.
 func (c *Client) canWrite(ctx context.Context, t ObjectType) error {
 	switch {
 	case !c.writes:
@@ -457,7 +460,7 @@ func (c *Client) canWrite(ctx context.Context, t ObjectType) error {
 	case t.Name == "":
 		return errors.New("an object type to write needs a name")
 	}
-	if err := checkListing(t.Endpoint, nil); err != nil {
+	if err := checkEndpoint(t.Endpoint); err != nil {
 		return err
 	}
 	if c.branch == nil {
@@ -467,18 +470,39 @@ func (c *Client) canWrite(ctx context.Context, t ObjectType) error {
 	if err != nil {
 		return err
 	}
-	if !branched[t.Name] {
+	missing := unbranched(t, branched)
+	switch {
+	case len(missing) == 0:
+		return nil
+	case missing[0] == t.Name:
 		return fmt.Errorf("%w: branch %q doesn't hold %s, since netbox-branching's exempt_models leaves it in main", ErrNotBranched, c.branch.Name, t.Name)
+	default:
+		return fmt.Errorf("%w: branch %q doesn't hold %s, which NetBox writes with %s, since netbox-branching's exempt_models leaves it in main",
+			ErrNotBranched, c.branch.Name, missing[0], t.Name)
 	}
-	return nil
+}
+
+// unbranched returns those of t and its Nested models that branched, the
+// models netbox-branching branches, lacks: t first, if it lacks t.
+func unbranched(t ObjectType, branched map[string]bool) []string {
+	var missing []string
+	for _, name := range append([]string{t.Name}, t.Nested...) {
+		if !branched[name] {
+			missing = append(missing, name)
+		}
+	}
+	return missing
 }
 
 // writeBody checks fields, the JSON object to write, and returns it with msg
 // as its changelog_message. An update must change something.
 func writeBody(fields json.RawMessage, msg string, update bool) ([]byte, error) {
 	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(fields, &obj); err != nil || obj == nil {
-		return nil, errors.New("the fields to write aren't a JSON object")
+	if err := json.Unmarshal(fields, &obj); err != nil {
+		return nil, fmt.Errorf("the fields to write aren't a JSON object: %w", err)
+	}
+	if obj == nil {
+		return nil, errors.New("the fields to write aren't a JSON object, but null")
 	}
 	switch {
 	case obj["id"] != nil:
@@ -723,8 +747,11 @@ func (c *Client) writtenAll(we *WriteError, ans answer, n int) ([]Written, error
 		return nil, err
 	}
 	var objects []json.RawMessage
-	if err := json.Unmarshal(ans.body, &objects); err != nil || objects == nil {
-		return nil, fmt.Errorf("%s: NetBox answered 201 Created, but not with a JSON list of the objects", prefix)
+	if err := json.Unmarshal(ans.body, &objects); err != nil {
+		return nil, fmt.Errorf("%s: NetBox answered 201 Created, but not with a JSON list of the objects: %w", prefix, err)
+	}
+	if objects == nil {
+		return nil, fmt.Errorf("%s: NetBox answered 201 Created, but with null, not a JSON list of the objects", prefix)
 	}
 	if len(objects) != n {
 		return nil, fmt.Errorf("%s: NetBox answered 201 Created with %d objects, not the %d sent, so TrueUp can't tell which is which", prefix, len(objects), n)

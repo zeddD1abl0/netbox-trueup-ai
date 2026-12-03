@@ -15,6 +15,12 @@ import (
 type ObjectType struct {
 	Name     string
 	Endpoint string
+	// Nested are the models NetBox writes along with an object of this type,
+	// from fields that carry them, such as a front port template's mappings
+	// to rear ports (dcim.porttemplatemapping, in rear_ports). A write in a
+	// branch needs the branch to hold them too, or NetBox would write them to
+	// main.
+	Nested []string
 }
 
 // ReadCheck says whether the token may read one object type.
@@ -82,11 +88,16 @@ type WriteCheck struct {
 	// CanAdd and CanChange say whether NetBox lets the token create objects of
 	// the type, and change them (CanWrite).
 	CanAdd, CanChange bool
-	// Branched says, for a client bound to a branch, whether netbox-branching
-	// branches the type: TrueUp doesn't write a type it doesn't in the branch,
-	// since NetBox would write it to main. On main it is always true.
-	Branched bool
+	// Unbranched are, for a client bound to a branch, those of the type and
+	// its Nested models that netbox-branching doesn't branch: TrueUp doesn't
+	// write a type in a branch unless the branch holds them all, since NetBox
+	// would write them to main. On main it is always empty.
+	Unbranched []string
 }
+
+// Branched says whether the branch holds the type and its Nested models, as
+// it always does on main.
+func (w WriteCheck) Branched() bool { return len(w.Unbranched) == 0 }
 
 // CheckWrite checks, for each type, whether the token may add and change it
 // (see CanWrite), and for a client bound to a branch, whether the branch
@@ -94,7 +105,7 @@ type WriteCheck struct {
 // any type fails, its error is returned, saying how many others failed too,
 // instead of the results.
 func (c *Client) CheckWrite(ctx context.Context, types []ObjectType) ([]WriteCheck, error) {
-	branched := map[string]bool{}
+	var branched map[string]bool
 	if c.branch != nil {
 		var err error
 		if branched, err = c.branched(ctx); err != nil {
@@ -108,7 +119,10 @@ func (c *Client) CheckWrite(ctx context.Context, types []ObjectType) ([]WriteChe
 		// The client's slots cap how many of these are in flight.
 		wg.Go(func() {
 			add, change, err := c.CanWrite(ctx, t.Endpoint)
-			results[i] = WriteCheck{Type: t, CanAdd: add, CanChange: change, Branched: c.branch == nil || branched[t.Name]}
+			results[i] = WriteCheck{Type: t, CanAdd: add, CanChange: change}
+			if c.branch != nil {
+				results[i].Unbranched = unbranched(t, branched)
+			}
 			errs[i] = err
 		})
 	}
@@ -129,8 +143,8 @@ func (c *Client) CheckWrite(ctx context.Context, types []ObjectType) ([]WriteChe
 // permission with constraints counts as one, although the token may then
 // write only some objects, as CanRead counts one.
 func (c *Client) CanWrite(ctx context.Context, endpoint string) (add, change bool, err error) {
-	if err := checkListing(endpoint, nil); err != nil {
-		return false, false, err
+	if err := checkEndpoint(endpoint); err != nil {
+		return false, false, fmt.Errorf("OPTIONS %q: %w", endpoint, err)
 	}
 	var meta struct {
 		Actions json.RawMessage `json:"actions"`
@@ -143,7 +157,7 @@ func (c *Client) CanWrite(ctx context.Context, endpoint string) (add, change boo
 	}
 	var actions map[string]json.RawMessage // nil for null
 	if err := json.Unmarshal(meta.Actions, &actions); err != nil {
-		return false, false, fmt.Errorf("OPTIONS %s: the answer's actions aren't a JSON object", endpoint)
+		return false, false, fmt.Errorf("OPTIONS %s: the answer's actions aren't a JSON object: %w", endpoint, err)
 	}
 	_, add = actions[http.MethodPost]
 	_, change = actions[http.MethodPut]

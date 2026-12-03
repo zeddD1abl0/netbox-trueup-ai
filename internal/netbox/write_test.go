@@ -24,6 +24,8 @@ import (
 var (
 	manufacturerType = ObjectType{Name: "dcim.manufacturer", Endpoint: "/api/dcim/manufacturers/"}
 	deviceTypeType   = ObjectType{Name: "dcim.devicetype", Endpoint: "/api/dcim/device-types/"}
+	// frontPortsType carries its mappings to rear ports, as rear_ports.
+	frontPortsType = ObjectType{Name: "dcim.frontporttemplate", Endpoint: "/api/dcim/front-port-templates/", Nested: []string{"dcim.porttemplatemapping"}}
 )
 
 // testMessage is a changelog message as step 23 will make them.
@@ -420,11 +422,11 @@ func TestWritesCheckWhatTheyAreGiven(t *testing.T) {
 		{"a type without an endpoint", func() error {
 			_, err := c.Create(ctx, ObjectType{Name: "dcim.manufacturer"}, Create{Fields: name, Message: testMessage})
 			return err
-		}, ""},
+		}, "POST : an endpoint is an API path such as /api/dcim/manufacturers/"},
 		{"an endpoint with a query", func() error {
 			_, err := c.Create(ctx, ObjectType{Name: "dcim.manufacturer", Endpoint: "/api/dcim/manufacturers/?background=true"}, Create{Fields: name, Message: testMessage})
 			return err
-		}, ""},
+		}, "POST /api/dcim/manufacturers/?background=true: an endpoint is an API path"},
 		{"nothing to create", func() error {
 			_, err := c.CreateAll(ctx, manufacturerType, nil)
 			return err
@@ -771,6 +773,9 @@ func TestWriteNotSentWithoutAConnection(t *testing.T) {
 	f := writingFake(t)
 	c := writer(t, f, nil)
 	f.srv.Close()
+	// Without the connection connecting left idle, which the client could
+	// write to before it saw it closed: that write would be uncertain.
+	c.http.CloseIdleConnections()
 	_, err := c.Create(t.Context(), manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage})
 	wantOutcome(t, err, NotSent)
 	if err == nil || !strings.Contains(err.Error(), "connect") || !strings.Contains(err.Error(), "TrueUp didn't send the write of a new dcim.manufacturer") {
@@ -867,7 +872,7 @@ func TestCreateAllChecksTheAnswer(t *testing.T) {
 		{"an object without an id", "[" + obj(1) + `,{"last_updated": "2026-12-03T10:00:00Z"}]`, "for object [1], its answer has no positive id", 0},
 		{"an object without times", "[" + obj(1) + `,{"id": 2}]`, "for object [1], its answer gives no ETag", 0},
 		{"an object", obj(1), "not with a JSON list", 0},
-		{"null", "null", "not with a JSON list", 0},
+		{"null", "null", "but with null, not a JSON list", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1086,6 +1091,26 @@ func TestLargeRefusalsAreRead(t *testing.T) {
 	}
 }
 
+// A refusal over the size limit is a refusal that can't be read, not errors
+// cut short.
+func TestRefusalsOverTheSizeLimit(t *testing.T) {
+	t.Parallel()
+	f := writingFake(t)
+	f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost {
+			return false
+		}
+		f.writeJSON(w, http.StatusBadRequest, map[string]any{"name": []string{strings.Repeat("x", 2048)}})
+		return true
+	}
+	c := connected(t, f, Options{Writes: true, MaxResponseSize: 1024}, nil)
+	_, err := c.Create(t.Context(), manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage})
+	we := asWriteError(t, err, Refused)
+	if !errors.Is(err, errTooLarge) || we.Objects != nil || !strings.Contains(err.Error(), "NetBox answered 400 Bad Request, but its answer can't be read") {
+		t.Errorf("error = %v, objects %v", err, we.Objects)
+	}
+}
+
 // Error prints a few objects' errors of a large batch.
 func TestWriteErrorPrintsAFewObjects(t *testing.T) {
 	t.Parallel()
@@ -1190,12 +1215,28 @@ func TestWriteInABranch(t *testing.T) {
 		Create{Fields: jsonOf(t, map[string]any{"name": "eth0"}), Message: testMessage})
 	we := asWriteError(t, err, NotSent)
 	if !errors.Is(err, ErrNotBranched) || we.Branch == nil || we.Branch.SchemaID != "abcd1234" ||
+		!strings.Contains(err.Error(), `branch "lab" doesn't hold dcim.interfacetemplate, since netbox-branching's exempt_models leaves it in main`) ||
 		!strings.Contains(err.Error(), `TrueUp didn't send the write of a new dcim.interfacetemplate in branch "lab"`) {
 		t.Errorf("error = %v", err)
 	}
 	// The error has a copy of the branch, not the client's own.
 	if we.Branch == bc.branch {
 		t.Errorf("the error shares the client's branch")
+	}
+	// Nor is a type whose nested models netbox-branching leaves in main,
+	// although it branches the type itself.
+	f.mu.Lock()
+	f.branchable = append(f.branchable, "dcim.frontporttemplate")
+	f.mu.Unlock()
+	bc, err = c.InBranch(t.Context(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = bc.Create(t.Context(), frontPortsType, Create{Fields: jsonOf(t, map[string]any{"name": "1"}), Message: testMessage})
+	wantOutcome(t, err, NotSent)
+	if !errors.Is(err, ErrNotBranched) ||
+		!strings.Contains(err.Error(), `branch "lab" doesn't hold dcim.porttemplatemapping, which NetBox writes with dcim.frontporttemplate, since netbox-branching's exempt_models leaves it in main`) {
+		t.Errorf("error = %v", err)
 	}
 
 	// netbox-branching refuses a branch that is gone, before anything is
@@ -1382,8 +1423,9 @@ func TestCanWrite(t *testing.T) {
 	f := newFake(t)
 	c := connected(t, f, Options{}, nil)
 	before := len(f.recorded())
-	if _, _, err := c.CanWrite(t.Context(), "/api/dcim/manufacturers/?x=1"); err == nil {
-		t.Errorf("CanWrite of an endpoint with a query succeeded")
+	if _, _, err := c.CanWrite(t.Context(), "/api/dcim/manufacturers/?x=1"); err == nil ||
+		err.Error() != `OPTIONS "/api/dcim/manufacturers/?x=1": an endpoint is an API path such as /api/dcim/manufacturers/` {
+		t.Errorf("CanWrite of an endpoint with a query: error = %v", err)
 	}
 	if sent := len(f.recorded()) - before; sent != 0 {
 		t.Errorf("CanWrite of an endpoint with a query sent %d requests", sent)
@@ -1417,10 +1459,11 @@ func TestCheckWrite(t *testing.T) {
 	f.plugins = map[string]any{"netbox_branching": "1.2.4"}
 	testBranches(f)
 	f.objects["/api/dcim/interface-templates/"] = []map[string]any{}
+	f.objects[frontPortsType.Endpoint] = []map[string]any{}
 	f.cantAdd[deviceTypeType.Endpoint] = true
-	f.branchable = []string{"dcim.manufacturer", "dcim.devicetype"}
+	f.branchable = []string{"dcim.manufacturer", "dcim.devicetype", "dcim.frontporttemplate"}
 	interfaces := ObjectType{Name: "dcim.interfacetemplate", Endpoint: "/api/dcim/interface-templates/"}
-	types := []ObjectType{manufacturerType, deviceTypeType, interfaces}
+	types := []ObjectType{manufacturerType, deviceTypeType, interfaces, frontPortsType}
 	c := connected(t, f, Options{Branching: true}, nil)
 
 	got, err := c.CheckWrite(t.Context(), types)
@@ -1428,9 +1471,10 @@ func TestCheckWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []WriteCheck{
-		{Type: manufacturerType, CanAdd: true, CanChange: true, Branched: true},
-		{Type: deviceTypeType, CanChange: true, Branched: true},
-		{Type: interfaces, CanAdd: true, CanChange: true, Branched: true},
+		{Type: manufacturerType, CanAdd: true, CanChange: true},
+		{Type: deviceTypeType, CanChange: true},
+		{Type: interfaces, CanAdd: true, CanChange: true},
+		{Type: frontPortsType, CanAdd: true, CanChange: true},
 	}
 	if diff := gocmp.Diff(want, got); diff != "" {
 		t.Errorf("CheckWrite in main (-want +got):\n%s", diff)
@@ -1447,7 +1491,10 @@ func TestCheckWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want[2].Branched = false
+	// The branch holds front port templates, but not their mappings, which
+	// NetBox writes with them.
+	want[2].Unbranched = []string{"dcim.interfacetemplate"}
+	want[3].Unbranched = []string{"dcim.porttemplatemapping"}
 	if diff := gocmp.Diff(want, got); diff != "" {
 		t.Errorf("CheckWrite in the branch (-want +got):\n%s", diff)
 	}

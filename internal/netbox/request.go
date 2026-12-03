@@ -260,15 +260,13 @@ const maxErrorBody = 64 << 10
 
 // readBody reads an answer's body, up to the size limit. Of an answer other
 // than success to a read it reads at most maxErrorBody, and drops the rest.
-// Of one to a write it reads up to the size limit too, since NetBox gives an
-// error for each object of a bulk create that it refused.
+// Of any answer to a write it reads up to the size limit, since NetBox gives
+// an error for each object of a bulk create that it refused, and one over the
+// limit is an error, as a successful answer's is, rather than errors cut
+// short.
 func (c *Client) readBody(resp *http.Response, write bool) ([]byte, error) {
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		limit := c.maxResponse
-		if !write {
-			limit = min(limit, maxErrorBody)
-		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if !write && (resp.StatusCode < 200 || resp.StatusCode > 299) {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, min(c.maxResponse, maxErrorBody)))
 		if err != nil {
 			return nil, fmt.Errorf("read the answer: %w", err)
 		}

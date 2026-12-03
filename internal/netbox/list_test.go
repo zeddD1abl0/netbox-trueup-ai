@@ -552,7 +552,7 @@ func TestCheckRead(t *testing.T) {
 	}
 	var denied []string
 	for i, r := range got {
-		if r.Type != checkTypes[i] {
+		if !cmp.Equal(r.Type, checkTypes[i]) {
 			t.Errorf("result %d is for %v, want %v", i, r.Type, checkTypes[i])
 		}
 		if !r.Readable {
