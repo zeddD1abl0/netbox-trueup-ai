@@ -310,6 +310,16 @@ func TestNetBoxCheckWithBranching(t *testing.T) {
 		t.Errorf("netbox check --branch doesn't name the branch:\n%s", r.stdout)
 	}
 
+	// The branches, which TrueUp doesn't write, aren't counted among what it
+	// writes.
+	nb = checking(branchingNetBox(t))
+	nb.cantChange = []string{"/api/dcim/manufacturers/"}
+	r = runCLI(t, nil, branchingEnv(t, nb), "netbox", "check")
+	want := "Error: the token can't add or change some of the 11 object types TrueUp writes: grant its user the change permission on dcim.manufacturer\n"
+	if r.code != exitCannotWrite || r.stderr != want {
+		t.Errorf("exit code %d, stderr %q; want %d and %q", r.code, r.stderr, exitCannotWrite, want)
+	}
+
 	// With branching off, neither the branches nor their row.
 	r = runCLI(t, nil, checkEnv(t, checking(branchingNetBox(t)).srv, checkToken), "netbox", "check", "-o", "json")
 	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {

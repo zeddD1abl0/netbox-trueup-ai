@@ -1,6 +1,7 @@
 package netbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-cmp/cmp"
+	gocmp "github.com/google/go-cmp/cmp"
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
 )
@@ -217,10 +218,10 @@ func TestCreate(t *testing.T) {
 	}
 	want := map[string]any{"name": "Netgear", "slug": "netgear", "changelog_message": testMessage}
 	if r.method != http.MethodPost || r.path != manufacturerType.Endpoint || len(r.query) != 0 ||
-		r.contentType != "application/json" || r.ifMatch != "" || r.hasBranch || !cmp.Equal(body, want) {
+		r.contentType != "application/json" || r.ifMatch != "" || r.hasBranch || !gocmp.Equal(body, want) {
 		t.Errorf("sent %s %s?%s, Content-Type %q, If-Match %q, branch %v, body %v", r.method, r.path, r.query.Encode(), r.contentType, r.ifMatch, r.hasBranch, body)
 	}
-	if got := f.written(); !cmp.Equal(got, []change{{action: "create", endpoint: manufacturerType.Endpoint, id: 1, message: testMessage}}, cmp.AllowUnexported(change{})) {
+	if got := f.written(); !gocmp.Equal(got, []change{{action: "create", endpoint: manufacturerType.Endpoint, id: 1, message: testMessage}}, gocmp.AllowUnexported(change{})) {
 		t.Errorf("NetBox recorded %+v", got)
 	}
 }
@@ -280,7 +281,7 @@ func TestCreateAllRefused(t *testing.T) {
 		{Index: 1, Errors: []FieldError{{Field: "name", Message: "object with this name already exists."}}},
 		{Index: 3, Errors: []FieldError{{Field: "name", Message: "This field is required."}}},
 	}
-	if diff := cmp.Diff(want, we.Objects); diff != "" {
+	if diff := gocmp.Diff(want, we.Objects); diff != "" {
 		t.Errorf("Objects (-want +got):\n%s", diff)
 	}
 	if we.Message != "2 of 4 objects could not be created." || we.StatusCode != http.StatusBadRequest || !we.FromNetBox || we.Count != 4 {
@@ -352,7 +353,7 @@ func TestUpdate(t *testing.T) {
 	// Field errors of one object are its own, at index 0.
 	_, err = c.Update(t.Context(), deviceTypeType, 1, listedETag(t, c.Client, 1), jsonOf(t, map[string]any{"name": "object 2"}), testMessage)
 	we = asWriteError(t, err, Refused)
-	if diff := cmp.Diff([]ObjectError{{Index: 0, Errors: []FieldError{{Field: "name", Message: "object with this name already exists."}}}}, we.Objects); diff != "" || we.Message != "" {
+	if diff := gocmp.Diff([]ObjectError{{Index: 0, Errors: []FieldError{{Field: "name", Message: "object with this name already exists."}}}}, we.Objects); diff != "" || we.Message != "" {
 		t.Errorf("Objects (-want +got):\n%s\nmessage %q", diff, we.Message)
 	}
 	// NetBox's errors are given once, read, not as the answer's text too.
@@ -800,15 +801,17 @@ func TestCreateAllChecksTheAnswer(t *testing.T) {
 	}
 	tests := []struct {
 		name, body, wantErr string
+		status              int // 201 if 0
 	}{
-		{"too few", "[" + obj(1) + "]", "with 1 objects, not the 2 sent"},
-		{"too many", "[" + obj(1) + "," + obj(2) + "," + obj(3) + "]", "with 3 objects, not the 2 sent"},
-		{"out of order", "[" + obj(2) + "," + obj(1) + "]", "#1 after #2"},
-		{"the same twice", "[" + obj(2) + "," + obj(2) + "]", "#2 after #2"},
-		{"an object without an id", "[" + obj(1) + `,{"last_updated": "2026-12-03T10:00:00Z"}]`, "for object [1], its answer has no positive id"},
-		{"an object without times", "[" + obj(1) + `,{"id": 2}]`, "for object [1], its answer gives no ETag"},
-		{"an object", obj(1), "not with a JSON list"},
-		{"null", "null", "not with a JSON list"},
+		{name: "200", body: "[" + obj(1) + "," + obj(2) + "]", wantErr: "NetBox answered 200 OK, not 201 Created", status: http.StatusOK},
+		{"too few", "[" + obj(1) + "]", "with 1 objects, not the 2 sent", 0},
+		{"too many", "[" + obj(1) + "," + obj(2) + "," + obj(3) + "]", "with 3 objects, not the 2 sent", 0},
+		{"out of order", "[" + obj(2) + "," + obj(1) + "]", "#1 after #2", 0},
+		{"the same twice", "[" + obj(2) + "," + obj(2) + "]", "#2 after #2", 0},
+		{"an object without an id", "[" + obj(1) + `,{"last_updated": "2026-12-03T10:00:00Z"}]`, "for object [1], its answer has no positive id", 0},
+		{"an object without times", "[" + obj(1) + `,{"id": 2}]`, "for object [1], its answer gives no ETag", 0},
+		{"an object", obj(1), "not with a JSON list", 0},
+		{"null", "null", "not with a JSON list", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -818,7 +821,7 @@ func TestCreateAllChecksTheAnswer(t *testing.T) {
 				if r.Method != http.MethodPost {
 					return false
 				}
-				f.writeJSON(w, http.StatusCreated, json.RawMessage(tt.body))
+				f.writeJSON(w, cmp.Or(tt.status, http.StatusCreated), json.RawMessage(tt.body))
 				return true
 			}
 			c := writer(t, f, nil)
@@ -972,7 +975,7 @@ func TestRefusalsOfAnyShape(t *testing.T) {
 			if we.Message != tt.wantMessage {
 				t.Errorf("message = %q, want %q", we.Message, tt.wantMessage)
 			}
-			if diff := cmp.Diff(tt.want, we.Objects); diff != "" {
+			if diff := gocmp.Diff(tt.want, we.Objects); diff != "" {
 				t.Errorf("objects (-want +got):\n%s", diff)
 			}
 		})
@@ -1280,11 +1283,15 @@ func TestCanWrite(t *testing.T) {
 		})
 	}
 
-	// An endpoint is checked as a listing's is.
+	// An endpoint is checked as a listing's is, before anything is sent.
 	f := newFake(t)
 	c := connected(t, f, Options{}, nil)
+	before := len(f.recorded())
 	if _, _, err := c.CanWrite(t.Context(), "/api/dcim/manufacturers/?x=1"); err == nil {
 		t.Errorf("CanWrite of an endpoint with a query succeeded")
+	}
+	if sent := len(f.recorded()) - before; sent != 0 {
+		t.Errorf("CanWrite of an endpoint with a query sent %d requests", sent)
 	}
 }
 
@@ -1330,7 +1337,7 @@ func TestCheckWrite(t *testing.T) {
 		{Type: deviceTypeType, CanChange: true, Branched: true},
 		{Type: interfaces, CanAdd: true, CanChange: true, Branched: true},
 	}
-	if diff := cmp.Diff(want, got); diff != "" {
+	if diff := gocmp.Diff(want, got); diff != "" {
 		t.Errorf("CheckWrite in main (-want +got):\n%s", diff)
 	}
 	if slices.Contains(f.paths(), branchablePath) {
@@ -1346,7 +1353,7 @@ func TestCheckWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	want[2].Branched = false
-	if diff := cmp.Diff(want, got); diff != "" {
+	if diff := gocmp.Diff(want, got); diff != "" {
 		t.Errorf("CheckWrite in the branch (-want +got):\n%s", diff)
 	}
 	// Each type is asked about in the branch, and what it holds read once,
@@ -1396,6 +1403,23 @@ func TestPreconditionFailedETag(t *testing.T) {
 		if we.ETag != "" || !errors.Is(err, ErrPreconditionFailed) || strings.Contains(err.Error(), "its ETag is now") {
 			t.Errorf("with ETag %q: %v, ETag %q", etag, err, we.ETag)
 		}
+	}
+
+	// A proxy's 412 isn't NetBox's: the object may or may not have changed.
+	f := writingFake(t)
+	f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPatch {
+			return false
+		}
+		w.Header().Set("ETag", `W/"2026-12-03T10:00:00+00:00"`)
+		w.WriteHeader(http.StatusPreconditionFailed)
+		return true
+	}
+	c := writer(t, f, nil)
+	_, err := c.Update(t.Context(), deviceTypeType, 1, listedETag(t, c.Client, 1), jsonOf(t, map[string]any{"part_number": "x"}), testMessage)
+	we := asWriteError(t, err, Uncertain)
+	if errors.Is(err, ErrPreconditionFailed) || we.ETag != "" {
+		t.Errorf("a proxy's 412: %v, ETag %q; want neither ErrPreconditionFailed nor an ETag", err, we.ETag)
 	}
 }
 
