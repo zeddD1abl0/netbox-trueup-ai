@@ -445,7 +445,7 @@ func TestNetBoxCheckBranchWriteCheckFails(t *testing.T) {
 		cancel()
 		return false
 	}
-	r = runCLIIn(t, ctx, nil, func(*app) {}, branchingEnv(t, stopped), "netbox", "check", "--branch", "lab")
+	r = runCLIIn(ctx, t, nil, func(*app) {}, branchingEnv(t, stopped), "netbox", "check", "--branch", "lab")
 	if r.code != exitFailure || r.stdout != "" || !strings.HasPrefix(r.stderr, "Error: check what the token can write: ") {
 		t.Errorf("stopped: exit code %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
 	}

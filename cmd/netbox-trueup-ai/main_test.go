@@ -34,11 +34,11 @@ func runCLI(t *testing.T, stdout io.Writer, env []string, args ...string) result
 // runCLIApp is runCLI with the app adjusted by configure before it runs.
 func runCLIApp(t *testing.T, stdout io.Writer, configure func(*app), env []string, args ...string) result {
 	t.Helper()
-	return runCLIIn(t, t.Context(), stdout, configure, env, args...)
+	return runCLIIn(t.Context(), t, stdout, configure, env, args...)
 }
 
 // runCLIIn is runCLIApp with the context the command runs in.
-func runCLIIn(t *testing.T, ctx context.Context, stdout io.Writer, configure func(*app), env []string, args ...string) result {
+func runCLIIn(ctx context.Context, t *testing.T, stdout io.Writer, configure func(*app), env []string, args ...string) result {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	if stdout == nil {
