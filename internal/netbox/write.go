@@ -220,6 +220,10 @@ func (e *WriteError) writeObjects(b *strings.Builder) {
 		if e.Count > 1 {
 			fmt.Fprintf(b, "object [%d]: ", obj.Index)
 		}
+		if len(obj.Errors) == 0 {
+			// As when NetBox's entry for it holds no errors it can read.
+			b.WriteString("NetBox gave no reason")
+		}
 		for j, fe := range obj.Errors {
 			if j == printedPerObject {
 				if obj.More {

@@ -1208,8 +1208,10 @@ func TestWriteErrorPrintsAFewObjects(t *testing.T) {
 	for i := range 7 {
 		we.Objects = append(we.Objects, ObjectError{Index: i, Errors: []FieldError{{Field: "name", Message: "taken"}}})
 	}
+	// NetBox's entry for an object may hold no errors the client can read.
+	we.Objects[2].Errors = nil
 	want := `POST /api/dcim/manufacturers/; NetBox made no change to 10 new dcim.manufacturer objects` +
-		`; object [0]: "name": "taken"; object [1]: "name": "taken"; object [2]: "name": "taken"` +
+		`; object [0]: "name": "taken"; object [1]: "name": "taken"; object [2]: NetBox gave no reason` +
 		`; object [3]: "name": "taken"; object [4]: "name": "taken"; and 2 other objects`
 	if we.Error() != want {
 		t.Errorf("error =\n%s\nwant\n%s", we, want)
