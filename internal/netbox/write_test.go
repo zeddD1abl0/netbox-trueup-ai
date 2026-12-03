@@ -135,7 +135,7 @@ func TestETagOf(t *testing.T) {
 		{name: "neither", raw: `{"id": 3}`, wantErr: "the object has no last_updated"},
 		{name: "both null", raw: `{"created": null, "last_updated": null}`, wantErr: "neither last_updated nor created"},
 		{name: "not text", raw: `{"last_updated": 1764720434}`, wantErr: "last_updated isn't text"},
-		{name: "not a time", raw: `{"last_updated": "yesterday"}`, wantErr: `last_updated isn't an RFC 3339 time: "yesterday"`},
+		{name: "not a time", raw: `{"last_updated": "yesterday"}`, wantErr: "last_updated isn't an RFC 3339 time"},
 		{name: "no zone", raw: `{"last_updated": "2026-12-03T00:07:14"}`, wantErr: "isn't an RFC 3339 time"},
 		{name: "nanoseconds", raw: `{"last_updated": "2026-12-03T00:07:14.779269001Z"}`, wantErr: "more precise than the microseconds"},
 		{name: "year 0", raw: `{"last_updated": "0000-12-31T23:00:00Z"}`, wantErr: "outside the years"},
@@ -159,6 +159,17 @@ func TestETagOf(t *testing.T) {
 				t.Errorf("ETagOf(%s) = %q, which Update wouldn't send", tt.raw, got)
 			}
 		})
+	}
+	// Its errors don't quote NetBox's values, which could hold anything.
+	for _, raw := range []string{
+		`{"last_updated": "nbt_quoted.value"}`,
+		`{"last_updated": "2026-12-03T00:07:14.779269001Z", "x": "nbt_quoted.value"}`,
+		`{"last_updated": "0000-12-31T23:00:00Z"}`,
+	} {
+		if _, err := ETagOf(json.RawMessage(raw)); err == nil || strings.Contains(err.Error(), "nbt_quoted") ||
+			strings.Contains(err.Error(), "779269001") || strings.Contains(err.Error(), "T23:00") {
+			t.Errorf("ETagOf(%s) error = %v, which quotes the object", raw, err)
+		}
 	}
 }
 
@@ -225,8 +236,10 @@ func TestCreate(t *testing.T) {
 	}
 	want := map[string]any{"name": "Netgear", "slug": "netgear", "changelog_message": testMessage}
 	if r.method != http.MethodPost || r.path != manufacturerType.Endpoint || len(r.query) != 0 ||
-		r.contentType != "application/json" || r.ifMatch != "" || r.hasBranch || !gocmp.Equal(body, want) {
-		t.Errorf("sent %s %s?%s, Content-Type %q, If-Match %q, branch %v, body %v", r.method, r.path, r.query.Encode(), r.contentType, r.ifMatch, r.hasBranch, body)
+		r.contentType != "application/json" || r.ifMatch != "" || r.hasBranch || !gocmp.Equal(body, want) ||
+		r.acceptEncoding != "identity" {
+		t.Errorf("sent %s %s?%s, Content-Type %q, If-Match %q, Accept-Encoding %q, branch %v, body %v",
+			r.method, r.path, r.query.Encode(), r.contentType, r.ifMatch, r.acceptEncoding, r.hasBranch, body)
 	}
 	if got := f.written(); !gocmp.Equal(got, []change{{action: "create", endpoint: manufacturerType.Endpoint, id: 1, message: testMessage}}, gocmp.AllowUnexported(change{})) {
 		t.Errorf("NetBox recorded %+v", got)
@@ -329,8 +342,9 @@ func TestUpdate(t *testing.T) {
 		t.Fatalf("sent %d writes, want 1", len(sent))
 	}
 	r := sent[0]
-	if r.method != http.MethodPatch || r.path != "/api/dcim/device-types/2/" || r.ifMatch != etag || len(r.query) != 0 || r.contentType != "application/json" {
-		t.Errorf("sent %s %s?%s with If-Match %q, Content-Type %q", r.method, r.path, r.query.Encode(), r.ifMatch, r.contentType)
+	if r.method != http.MethodPatch || r.path != "/api/dcim/device-types/2/" || r.ifMatch != etag || len(r.query) != 0 || r.contentType != "application/json" ||
+		r.acceptEncoding != "identity" {
+		t.Errorf("sent %s %s?%s with If-Match %q, Content-Type %q, Accept-Encoding %q", r.method, r.path, r.query.Encode(), r.ifMatch, r.contentType, r.acceptEncoding)
 	}
 	if got := f.written(); len(got) != 1 || got[0] != (change{action: "update", endpoint: deviceTypeType.Endpoint, id: 2, message: testMessage}) {
 		t.Errorf("NetBox recorded %+v", got)
@@ -1254,6 +1268,34 @@ func TestWriteInABranch(t *testing.T) {
 	}
 }
 
+// A write waiting for another to read what the branch holds gives up when
+// its context ends, and isn't sent.
+func TestWriteInABranchWaitsWithItsContext(t *testing.T) {
+	t.Parallel()
+	f := writingFake(t)
+	f.plugins = map[string]any{"netbox_branching": "1.2.4"}
+	testBranches(f)
+	f.branchable = []string{"dcim.manufacturer"}
+	c := connected(t, f, Options{Branching: true, Writes: true}, nil)
+	bc, err := c.InBranch(t.Context(), Branch{ID: 1, Name: "lab", SchemaID: "abcd1234", Status: BranchReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc.branchable.lock <- struct{}{} // as another write, reading them
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = bc.Create(ctx, manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage})
+	wantOutcome(t, err, NotSent)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	// Once the other is done, the next write reads them itself.
+	<-bc.branchable.lock
+	if _, err := bc.Create(t.Context(), manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage}); err != nil {
+		t.Errorf("Create after the read: %v", err)
+	}
+}
+
 // A write in a branch checks what it is given before it reads what the
 // branch holds, so a bad write sends nothing at all.
 func TestWriteInABranchChecksItsArgumentsFirst(t *testing.T) {
@@ -1547,6 +1589,24 @@ func TestPreconditionFailedETag(t *testing.T) {
 		}
 	}
 
+	// NetBox's 412 whose body breaks off still gives the object's ETag,
+	// which came whole, in the headers.
+	cutShort := writingFake(t)
+	cutShort.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPatch {
+			return false
+		}
+		hijackAndClose(cutShort.t, w, "HTTP/1.1 412 Precondition Failed\r\nContent-Type: application/json\r\nAPI-Version: 4.7\r\n"+
+			"ETag: W/\"2026-12-03T11:00:00+00:00\"\r\nContent-Length: 500\r\n\r\n{\"detail\"")
+		return true
+	}
+	cc := writer(t, cutShort, nil)
+	_, err := cc.Update(t.Context(), deviceTypeType, 1, listedETag(t, cc.Client, 1), jsonOf(t, map[string]any{"part_number": "x"}), testMessage)
+	we := asWriteError(t, err, Refused)
+	if !errors.Is(err, ErrPreconditionFailed) || we.ETag != `W/"2026-12-03T11:00:00+00:00"` || !strings.Contains(err.Error(), "its answer can't be read") {
+		t.Errorf("a 412 cut short: %v, ETag %q", err, we.ETag)
+	}
+
 	// A proxy's 412 isn't NetBox's: the object may or may not have changed.
 	f := writingFake(t)
 	f.handle = func(w http.ResponseWriter, r *http.Request) bool {
@@ -1558,8 +1618,8 @@ func TestPreconditionFailedETag(t *testing.T) {
 		return true
 	}
 	c := writer(t, f, nil)
-	_, err := c.Update(t.Context(), deviceTypeType, 1, listedETag(t, c.Client, 1), jsonOf(t, map[string]any{"part_number": "x"}), testMessage)
-	we := asWriteError(t, err, Uncertain)
+	_, err = c.Update(t.Context(), deviceTypeType, 1, listedETag(t, c.Client, 1), jsonOf(t, map[string]any{"part_number": "x"}), testMessage)
+	we = asWriteError(t, err, Uncertain)
 	if errors.Is(err, ErrPreconditionFailed) || we.ETag != "" {
 		t.Errorf("a proxy's 412: %v, ETag %q; want neither ErrPreconditionFailed nor an ETag", err, we.ETag)
 	}

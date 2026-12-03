@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -289,7 +288,8 @@ var etagPattern = regexp.MustCompile(`^W/"[\x21\x23-\x2b\x2d-\x7e]{1,64}"$`)
 // it against the ETag NetBox gives. The object must have last_updated, and
 // created too where last_updated is null: a listing narrowed with fields
 // must ask for both, since an object without them, as read, may have them in
-// NetBox.
+// NetBox. Its errors don't quote the object's values, which are NetBox's,
+// untrusted, and could hold anything.
 func ETagOf(raw json.RawMessage) (string, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
@@ -318,14 +318,14 @@ func ETagOf(raw json.RawMessage) (string, error) {
 	}
 	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
-		return "", fmt.Errorf("the object's %s isn't an RFC 3339 time: %q", field, cut(s))
+		return "", fmt.Errorf("the object's %s isn't an RFC 3339 time", field)
 	}
 	t = t.UTC()
 	switch {
 	case t.Nanosecond()%1000 != 0:
-		return "", fmt.Errorf("the object's %s is more precise than the microseconds NetBox keeps: %q", field, cut(s))
+		return "", fmt.Errorf("the object's %s is more precise than the microseconds NetBox keeps", field)
 	case t.Year() < 1 || t.Year() > 9999:
-		return "", fmt.Errorf("the object's %s is outside the years NetBox can hold: %q", field, cut(s))
+		return "", fmt.Errorf("the object's %s is outside the years NetBox can hold", field)
 	}
 	iso := t.Format("2006-01-02T15:04:05")
 	if us := t.Nanosecond() / 1000; us != 0 {
@@ -562,6 +562,11 @@ func (c *Client) write(ctx context.Context, we *WriteError, r call) (answer, err
 // answer's body couldn't be read, if it couldn't.
 func (c *Client) refusal(we *WriteError, r call, ans answer, bodyErr error) {
 	we.Outcome = Refused
+	if ans.status == http.StatusPreconditionFailed {
+		if etag := ans.header.Get("ETag"); etagPattern.MatchString(etag) {
+			we.ETag = etag
+		}
+	}
 	if bodyErr != nil {
 		we.Err = fmt.Errorf("%s %s: NetBox answered %d %s, but its answer can't be read: %w", r.method, r.path, ans.status, http.StatusText(ans.status), bodyErr)
 		return
@@ -572,11 +577,6 @@ func (c *Client) refusal(we *WriteError, r call, ans answer, bodyErr error) {
 	}
 	se := c.statusError(r.method, r.path, ans)
 	we.Err = se
-	if ans.status == http.StatusPreconditionFailed {
-		if etag := ans.header.Get("ETag"); etagPattern.MatchString(etag) {
-			we.ETag = etag
-		}
-	}
 	we.Message, we.Objects = c.objectErrors(ans, r.body[0] == '[', we.Count)
 	if we.Objects == nil {
 		we.Message = se.Message
@@ -774,7 +774,7 @@ func (c *Client) writtenAll(we *WriteError, ans answer, n int) ([]Written, error
 func (c *Client) readWritten(raw json.RawMessage) (Written, error) {
 	id, err := objectID(raw)
 	if err != nil {
-		return Written{}, errors.New("its answer has no positive id")
+		return Written{}, fmt.Errorf("its answer has no positive id: %w", err)
 	}
 	etag, err := ETagOf(raw)
 	if err != nil {
@@ -793,7 +793,10 @@ const branchablePath = "/api/plugins/branching/branchable-models/"
 // branchable holds what a client bound to a branch learns of the models
 // netbox-branching branches, which it reads before its first write.
 type branchable struct {
-	mu    sync.Mutex
+	// lock is held, by filling its one slot, while the models are read, so
+	// they are read once; a caller waiting for it gives up when its context
+	// ends.
+	lock  chan struct{}
 	types map[string]bool // by app_label.model, such as dcim.manufacturer; nil until read
 }
 
@@ -807,8 +810,12 @@ func (c *Client) branched(ctx context.Context) (map[string]bool, error) {
 	if c.branchable == nil {
 		return nil, errors.New("the client isn't bound to a branch")
 	}
-	c.branchable.mu.Lock()
-	defer c.branchable.mu.Unlock()
+	select {
+	case c.branchable.lock <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("read the models netbox-branching branches: %w", ctx.Err())
+	}
+	defer func() { <-c.branchable.lock }()
 	if c.branchable.types != nil {
 		return c.branchable.types, nil
 	}

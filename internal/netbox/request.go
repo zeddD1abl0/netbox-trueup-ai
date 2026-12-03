@@ -200,6 +200,11 @@ func (c *Client) send(ctx context.Context, r call, attempt int) (ans answer, sen
 	req.Header.Set("Accept", "application/json")
 	if r.write() {
 		req.Header.Set("Content-Type", "application/json")
+		// An answer to a write is small, and must keep NetBox's ETag as it
+		// is, which a proxy that compresses an answer may change: Apache's
+		// mod_deflate adds -gzip to it. Go's transport would otherwise ask
+		// for gzip.
+		req.Header.Set("Accept-Encoding", "identity")
 	}
 	if r.ifMatch != "" {
 		req.Header.Set("If-Match", r.ifMatch)

@@ -102,9 +102,10 @@ type request struct {
 	branch    string
 	hasBranch bool
 	// What a write sent.
-	body        []byte
-	contentType string
-	ifMatch     string
+	body           []byte
+	contentType    string
+	ifMatch        string
+	acceptEncoding string
 }
 
 // omitted, as a fake's plugins, leaves plugins out of /api/status/.
@@ -164,6 +165,7 @@ func (f *fakeNetBox) serve(w http.ResponseWriter, r *http.Request) {
 		accept: r.Header.Get("Accept"), userAgent: r.Header.Get("User-Agent"),
 		branch: r.Header.Get(branchHeader), hasBranch: hasBranch,
 		body: body, contentType: r.Header.Get("Content-Type"), ifMatch: r.Header.Get("If-Match"),
+		acceptEncoding: r.Header.Get("Accept-Encoding"),
 	})
 	handle := f.handle
 	f.mu.Unlock()

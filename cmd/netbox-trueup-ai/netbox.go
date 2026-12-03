@@ -243,7 +243,7 @@ func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, b
 	if err != nil {
 		// A proxy in front of NetBox that answers OPTIONS itself, as some
 		// do for browsers' CORS checks, ends up here.
-		return checkJSON{}, fmt.Errorf("check what the token can write, by asking NetBox with OPTIONS, which anything in front of it must pass on: %w", err)
+		return checkJSON{}, fmt.Errorf("check what the token can write: %w", err)
 	}
 	byType := make(map[string]netbox.WriteCheck, len(writes))
 	for _, w := range writes {

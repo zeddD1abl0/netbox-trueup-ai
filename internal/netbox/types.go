@@ -150,7 +150,7 @@ func (c *Client) CanWrite(ctx context.Context, endpoint string) (add, change boo
 		Actions json.RawMessage `json:"actions"`
 	}
 	if _, err := c.read(ctx, http.MethodOptions, endpoint, nil, &meta); err != nil {
-		return false, false, err
+		return false, false, fmt.Errorf("ask NetBox with OPTIONS, which anything in front of it must pass on: %w", err)
 	}
 	if len(meta.Actions) == 0 {
 		return false, false, nil // no actions at all, as NetBox leaves them out

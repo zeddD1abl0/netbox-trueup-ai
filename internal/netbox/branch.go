@@ -338,7 +338,7 @@ func (c *Client) InBranch(ctx context.Context, b Branch) (*Client, error) {
 	}
 	bound := *c
 	bound.branch = &b
-	bound.branchable = &branchable{}
+	bound.branchable = &branchable{lock: make(chan struct{}, 1)}
 	bound.info.Branch = &b
 	bound.info.Warnings = c.Info().Warnings
 	return &bound, nil

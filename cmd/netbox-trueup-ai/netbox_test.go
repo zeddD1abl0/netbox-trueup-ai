@@ -277,7 +277,7 @@ func TestNetBoxCheckOptionsAnsweredByAProxy(t *testing.T) {
 	srv := checkFake{version: "4.7.2", authorization: "Bearer " + checkToken, proxyOptions: true}.serve(t)
 	r := runCLI(t, nil, checkEnv(t, srv, checkToken), "netbox", "check")
 	if r.code != exitFailure || r.stdout != "" ||
-		!strings.Contains(r.stderr, "Error: check what the token can write, by asking NetBox with OPTIONS, which anything in front of it must pass on: OPTIONS /api/dcim/") {
+		!strings.Contains(r.stderr, "Error: check what the token can write: ask NetBox with OPTIONS, which anything in front of it must pass on: OPTIONS /api/dcim/") {
 		t.Errorf("exit code %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
 	}
 }
