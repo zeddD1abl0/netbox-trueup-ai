@@ -34,6 +34,9 @@ type checkFake struct {
 	// denied are the endpoints the token can't read, and cantAdd and
 	// cantChange those whose objects it can't add or change.
 	denied, cantAdd, cantChange []string
+	// proxyOptions answers OPTIONS as a proxy in front of NetBox can: 204,
+	// without NetBox's headers.
+	proxyOptions bool
 }
 
 func (f checkFake) serve(t *testing.T) *httptest.Server {
@@ -52,6 +55,8 @@ func (f checkFake) serve(t *testing.T) *httptest.Server {
 		switch {
 		case r.Header.Get("Authorization") != f.authorization:
 			answer(http.StatusForbidden, map[string]any{"detail": "Invalid v2 token"})
+		case r.Method == http.MethodOptions && f.proxyOptions:
+			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodOptions:
 			if !strings.HasPrefix(r.URL.Path, "/api/dcim/") {
 				t.Errorf("netbox check sent OPTIONS %s", r.URL.Path)
@@ -262,6 +267,18 @@ func TestNetBoxCheckCantWrite(t *testing.T) {
 					r.code, got.OK, got.Readable, got.Writable, exitCannotWrite)
 			}
 		})
+	}
+}
+
+// A proxy that answers OPTIONS itself keeps netbox check from finding out
+// what the token can write, which it says.
+func TestNetBoxCheckOptionsAnsweredByAProxy(t *testing.T) {
+	t.Parallel()
+	srv := checkFake{version: "4.7.2", authorization: "Bearer " + checkToken, proxyOptions: true}.serve(t)
+	r := runCLI(t, nil, checkEnv(t, srv, checkToken), "netbox", "check")
+	if r.code != exitFailure || r.stdout != "" ||
+		!strings.Contains(r.stderr, "Error: check what the token can write, by asking NetBox with OPTIONS, which anything in front of it must pass on: OPTIONS /api/dcim/") {
+		t.Errorf("exit code %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
 	}
 }
 

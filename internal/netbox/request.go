@@ -241,7 +241,7 @@ func (c *Client) send(ctx context.Context, r call, attempt int) (ans answer, sen
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return answer{}, true, c.requestError(ctx, r.method, r.path, err)
+		return answer{}, !neverSent(err), c.requestError(ctx, r.method, r.path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	ans = answer{status: resp.StatusCode, header: resp.Header}
@@ -348,6 +348,26 @@ func transient(err error) bool {
 		return !dnsErr.IsNotFound
 	}
 	return true
+}
+
+// neverSent reports whether err, from sending a request, says that no
+// connection to NetBox was made, so that the request can't have reached it:
+// the connection, or the one to the proxy, couldn't be dialled, the host name
+// didn't resolve, or the TLS handshake failed for NetBox's certificate or
+// because NetBox speaks plain http. Go's transport makes a connection before
+// it writes a request on it. Other errors, such as a TLS alert, which can
+// come on a connection already in use, may follow a request that was sent.
+func neverSent(err error) bool {
+	if opErr, ok := errors.AsType[*net.OpError](err); ok && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
+		return true
+	}
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return true
+	}
+	return errors.Is(err, http.ErrSchemeMismatch)
 }
 
 // retryableStatus reports whether a later attempt might get a better answer

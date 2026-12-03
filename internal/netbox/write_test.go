@@ -3,10 +3,14 @@ package netbox
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -116,18 +120,17 @@ func TestETagOf(t *testing.T) {
 		{name: "across a day", raw: `{"last_updated": "2026-12-03T01:00:00+02:00"}`, want: `W/"2026-12-02T23:00:00+00:00"`},
 		{name: "UTC as an offset", raw: `{"last_updated": "2026-12-03T00:07:14+00:00"}`, want: `W/"2026-12-03T00:07:14+00:00"`},
 		{
-			name: "created, without last_updated", raw: `{"id": 3, "created": "2026-12-01T08:00:00.25Z"}`,
+			name: "created, with last_updated null", raw: `{"created": "2026-12-01T08:00:00.25Z", "last_updated": null}`,
 			want: `W/"2026-12-01T08:00:00.250000+00:00"`,
 		},
-		{
-			name: "created, with last_updated null", raw: `{"created": "2026-12-01T08:00:00Z", "last_updated": null}`,
-			want: `W/"2026-12-01T08:00:00+00:00"`,
-		},
+		// A listing narrowed with fields may leave out what NetBox has.
+		{name: "created, without last_updated", raw: `{"id": 3, "created": "2026-12-01T08:00:00.25Z"}`, wantErr: "the object has no last_updated"},
+		{name: "last_updated null, without created", raw: `{"last_updated": null}`, wantErr: "last_updated is null, and it has no created"},
 		{
 			name: "last_updated before created", raw: `{"created": "2026-12-01T08:00:00Z", "last_updated": "2026-12-02T08:00:00Z"}`,
 			want: `W/"2026-12-02T08:00:00+00:00"`,
 		},
-		{name: "neither", raw: `{"id": 3}`, wantErr: "neither last_updated nor created"},
+		{name: "neither", raw: `{"id": 3}`, wantErr: "the object has no last_updated"},
 		{name: "both null", raw: `{"created": null, "last_updated": null}`, wantErr: "neither last_updated nor created"},
 		{name: "not text", raw: `{"last_updated": 1764720434}`, wantErr: "last_updated isn't text"},
 		{name: "not a time", raw: `{"last_updated": "yesterday"}`, wantErr: `last_updated isn't an RFC 3339 time: "yesterday"`},
@@ -164,12 +167,14 @@ func TestCheckChangelogMessage(t *testing.T) {
 	}{
 		{name: "a message", msg: testMessage},
 		{name: "200 characters, each of two bytes", msg: strings.Repeat("é", 200)},
-		{name: "a line separator, which isn't a control character", msg: "a\u2028b"},
+		{name: "a line separator", msg: "a\u2028b", wantErr: "U+2028"},
+		{name: "a paragraph separator", msg: "a\u2029b", wantErr: "U+2029"},
+		{name: "a no-break space", msg: "a\u00a0b"},
 		{name: "white space around, kept", msg: " trueup "},
 		{name: "empty", msg: "", wantErr: "can't be empty"},
 		{name: "201 characters", msg: strings.Repeat("é", 201), wantErr: "a changelog message of 201 characters is longer than the 200 NetBox stores"},
 		{name: "not UTF-8", msg: "trueup \xff", wantErr: "valid UTF-8"},
-		{name: "NUL", msg: "trueup\x00", wantErr: "control character, such as U+0000"},
+		{name: "NUL", msg: "trueup\x00", wantErr: "control character or a line break, such as U+0000"},
 		{name: "a line break", msg: "trueup\napproved", wantErr: "U+000A"},
 		{name: "a tab", msg: "trueup\tplan", wantErr: "U+0009"},
 		{name: "DEL", msg: "trueup\x7f", wantErr: "U+007F"},
@@ -759,6 +764,57 @@ func TestWriteTimeout(t *testing.T) {
 	}
 }
 
+// A write to a NetBox that can't be reached, or whose certificate doesn't
+// verify, isn't sent.
+func TestWriteNotSentWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	f := writingFake(t)
+	c := writer(t, f, nil)
+	f.srv.Close()
+	_, err := c.Create(t.Context(), manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage})
+	wantOutcome(t, err, NotSent)
+	if err == nil || !strings.Contains(err.Error(), "connect") || !strings.Contains(err.Error(), "TrueUp didn't send the write of a new dcim.manufacturer") {
+		t.Errorf("error = %v", err)
+	}
+
+	tf := writingFake(t)
+	tf.srv.Close()
+	tlsServer := httptest.NewTLSServer(tf.srv.Config.Handler)
+	t.Cleanup(tlsServer.Close)
+	tc := newTestClient(t, tf, Options{URL: tlsServer.URL, Writes: true}, nil)
+	_, err = tc.Create(t.Context(), manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage})
+	wantOutcome(t, err, NotSent)
+	if err == nil || !strings.Contains(err.Error(), "certificate") {
+		t.Errorf("error = %v", err)
+	}
+	if sent := writesSent(tf); len(sent) != 0 {
+		t.Errorf("sent %d writes, want none", len(sent))
+	}
+}
+
+func TestNeverSent(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		err  error
+		want bool
+	}{
+		{&net.OpError{Op: "dial", Err: errors.New("connection refused")}, true},
+		{&net.OpError{Op: "proxyconnect", Err: errors.New("connection refused")}, true},
+		{fmt.Errorf("x: %w", &net.DNSError{Err: "no such host", IsNotFound: true}), true},
+		{&tls.CertificateVerificationError{Err: errors.New("unknown authority")}, true},
+		{http.ErrSchemeMismatch, true},
+		{&net.OpError{Op: "read", Err: errors.New("connection reset by peer")}, false},
+		{&net.OpError{Op: "remote error", Err: errors.New("tls: internal error")}, false},
+		{io.ErrUnexpectedEOF, false},
+		{context.DeadlineExceeded, false},
+	}
+	for _, tt := range tests {
+		if got := neverSent(tt.err); got != tt.want {
+			t.Errorf("neverSent(%v) = %v, want %v", tt.err, got, tt.want)
+		}
+	}
+}
+
 // A write whose context ends before it is sent isn't sent; one whose context
 // ends while NetBox works on it may have been made.
 func TestWriteCancelled(t *testing.T) {
@@ -1154,6 +1210,45 @@ func TestWriteInABranch(t *testing.T) {
 	}
 	if n := len(f.written()); n != 3 {
 		t.Errorf("NetBox made %d changes, want 3", n)
+	}
+}
+
+// A write in a branch checks what it is given before it reads what the
+// branch holds, so a bad write sends nothing at all.
+func TestWriteInABranchChecksItsArgumentsFirst(t *testing.T) {
+	t.Parallel()
+	f := writingFake(t)
+	f.plugins = map[string]any{"netbox_branching": "1.2.4"}
+	testBranches(f)
+	f.branchable = []string{"dcim.manufacturer", "dcim.devicetype"}
+	c := connected(t, f, Options{Branching: true, Writes: true}, nil)
+	bc, err := c.InBranch(t.Context(), Branch{ID: 1, Name: "lab", SchemaID: "abcd1234", Status: BranchReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notAnObject := json.RawMessage(`[]`)
+	for name, write := range map[string]func() error{
+		"Create": func() error {
+			_, err := bc.Create(t.Context(), manufacturerType, Create{Fields: notAnObject, Message: testMessage})
+			return err
+		},
+		"CreateAll": func() error {
+			_, err := bc.CreateAll(t.Context(), manufacturerType, []Create{{Fields: notAnObject, Message: testMessage}})
+			return err
+		},
+		"Update": func() error {
+			_, err := bc.Update(t.Context(), deviceTypeType, 1, `W/"2026-12-03T10:00:00+00:00"`, notAnObject, testMessage)
+			return err
+		},
+	} {
+		if err := write(); err == nil || !strings.Contains(err.Error(), "the fields to write aren't a JSON object") {
+			t.Errorf("%s: error = %v, want one saying the fields aren't a JSON object", name, err)
+		}
+	}
+	for _, r := range f.recorded() {
+		if r.path == branchablePath {
+			t.Errorf("read %s for writes that were never going to be sent", branchablePath)
+		}
 	}
 }
 

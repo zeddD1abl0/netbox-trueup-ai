@@ -19,9 +19,10 @@ import (
 // superuser's token, and decodes NetBox's answer into out unless out is nil.
 // body can be a list, which NetBox creates all at once or not at all.
 //
-// TrueUp's own NetBox client never writes, so tests seed NetBox through Post
-// instead. Like the rest of netboxtest, it only talks to a NetBox on this
-// machine.
+// Tests seed NetBox through Post rather than TrueUp's own client, which
+// writes only what it is made to, and only the types TrueUp manages, and is
+// itself under test. Like the rest of netboxtest, Post only talks to a
+// NetBox on this machine.
 func (nb *NetBox) Post(ctx context.Context, path string, body, out any) error {
 	return nb.request(ctx, "", http.MethodPost, path, nil, body, out, http.StatusCreated)
 }

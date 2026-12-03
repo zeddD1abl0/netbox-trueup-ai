@@ -364,13 +364,29 @@ func TestNetBoxCheckBranchWithoutAType(t *testing.T) {
 		}
 	}
 
+	// The text says which types the branch doesn't hold.
+	r = runCLI(t, nil, branchingEnv(t, nb), "netbox", "check", "--branch", "lab")
+	for _, row := range []string{
+		"OBJECT TYPE                     ENDPOINT                                  READ  ADD  CHANGE  IN BRANCH\n",
+		"\ndcim.manufacturer               /api/dcim/manufacturers/                  yes   yes  yes     no\n",
+		"\ndcim.devicetype                 /api/dcim/device-types/                   yes   yes  yes     yes\n",
+		"\nnetbox_branching.branch         /api/plugins/branching/branches/          yes   -    -       -\n",
+	} {
+		if !strings.Contains(r.stdout, row) {
+			t.Errorf("netbox check --branch printed:\n%s\nwant the row %q", r.stdout, row)
+		}
+	}
+
 	// In main, the branch's types don't matter, and aren't read.
 	r = runCLI(t, nil, branchingEnv(t, nb), "netbox", "check", "-o", "json")
 	if r.code != exitOK || strings.Contains(r.stdout, `"branched": false`) || strings.Contains(r.stdout, `"branched": true`) {
 		t.Errorf("netbox check in main: exit code %d, stdout %s", r.code, r.stdout)
 	}
-	if read := nb.branchesRead(branchablePath); len(read) != 1 {
-		t.Errorf("%s was read as %q, want once, for the branch", branchablePath, read)
+	if read := nb.branchesRead(branchablePath); len(read) != 2 {
+		t.Errorf("%s was read as %q, want once for each check in the branch", branchablePath, read)
+	}
+	if strings.Contains(runCLI(t, nil, branchingEnv(t, nb), "netbox", "check").stdout, "IN BRANCH") {
+		t.Errorf("netbox check in main has an IN BRANCH column")
 	}
 }
 

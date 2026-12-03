@@ -95,7 +95,7 @@ Each package with integration tests starts a NetBox of its own, which takes abou
 
 ### Seeding NetBox
 
-TrueUp's NetBox client never writes, so tests create what they need through `netboxtest`:
+Tests create what they need through `netboxtest`, not TrueUp's own NetBox client, which writes only when made to, only the types TrueUp manages, and is itself under test:
 
 - `nb.Post(ctx, path, body, out)` sends `body` as JSON to an API path, such as `/api/dcim/manufacturers/`, with the superuser's token, and decodes the answer into `out`. A list creates many objects at once.
 - `nb.Patch(ctx, path, body, out)` changes the fields in `body` of the object at an API path, such as `/api/dcim/device-types/7/`, and `nb.Delete(ctx, path)` deletes it.

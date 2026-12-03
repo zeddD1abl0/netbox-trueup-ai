@@ -69,7 +69,9 @@ func TestNetBoxCheckInNetBox(t *testing.T) {
 	r = runCLI(t, nil, netboxEnv(t, writer), "netbox", "check")
 	want := "Error: the token can't add or change some of the 11 object types TrueUp writes: grant its user " +
 		"the add permission on " + strings.Join(all[2:], ", ") + ", and the change permission on dcim.manufacturer\n"
-	if r.code != exitCannotWrite || r.stderr != want {
+	// With netbox-branching, a warning that netbox.branching is off comes
+	// first.
+	if r.code != exitCannotWrite || !strings.HasSuffix("\n"+r.stderr, "\n"+want) {
 		t.Errorf("netbox check with a token that may write some: exit code %d, stderr %q; want %d and %q", r.code, r.stderr, exitCannotWrite, want)
 	}
 	if !strings.Contains(r.stdout, "\ndcim.manufacturer               /api/dcim/manufacturers/                  yes   yes  no\n") {

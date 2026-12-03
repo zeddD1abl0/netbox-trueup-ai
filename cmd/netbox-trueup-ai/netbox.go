@@ -235,7 +235,9 @@ func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, b
 	}
 	writes, err := c.CheckWrite(ctx, writeTypes())
 	if err != nil {
-		return checkJSON{}, fmt.Errorf("check what the token can write: %w", err)
+		// A proxy in front of NetBox that answers OPTIONS itself, as some
+		// do for browsers' CORS checks, ends up here.
+		return checkJSON{}, fmt.Errorf("check what the token can write, by asking NetBox with OPTIONS, which anything in front of it must pass on: %w", err)
 	}
 	byType := make(map[string]netbox.WriteCheck, len(writes))
 	for _, w := range writes {
@@ -334,9 +336,19 @@ func writeCheckText(w io.Writer, r checkJSON) error {
 	b.WriteString("\n")
 	// tabwriter keeps rows until Flush, which reports any error.
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "OBJECT TYPE\tENDPOINT\tREAD\tADD\tCHANGE")
+	// Through a branch, IN BRANCH says whether it holds each type TrueUp
+	// writes.
+	header := "OBJECT TYPE\tENDPOINT\tREAD\tADD\tCHANGE"
+	if r.Branch != nil {
+		header += "\tIN BRANCH"
+	}
+	_, _ = fmt.Fprintln(tw, header)
 	for _, t := range r.ObjectTypes {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", t.ObjectType, t.Endpoint, yesNo(&t.Readable), yesNo(t.CanAdd), yesNo(t.CanChange))
+		row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", t.ObjectType, t.Endpoint, yesNo(&t.Readable), yesNo(t.CanAdd), yesNo(t.CanChange))
+		if r.Branch != nil {
+			row += "\t" + yesNo(t.Branched)
+		}
+		_, _ = fmt.Fprintln(tw, row)
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("write output: %w", err)

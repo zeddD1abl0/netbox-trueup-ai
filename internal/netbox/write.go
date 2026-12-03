@@ -250,8 +250,9 @@ func (e *WriteError) Unwrap() []error {
 // before sending: not empty, since every write says why it was made
 // (docs/adr/0007-provenance-and-changelog-messages.md), valid UTF-8, at most
 // MaxChangelogMessage characters, as NetBox counts them, and without control
-// characters, such as a NUL, which PostgreSQL refuses, or a line break. NetBox
-// stores a message as it is sent, without trimming it.
+// characters, such as a NUL, which PostgreSQL refuses, or line breaks, the
+// line and paragraph separators U+2028 and U+2029 included. NetBox stores a
+// message as it is sent, without trimming it.
 func CheckChangelogMessage(msg string) error {
 	switch {
 	case msg == "":
@@ -263,8 +264,8 @@ func CheckChangelogMessage(msg string) error {
 		return fmt.Errorf("a changelog message of %d characters is longer than the %d NetBox stores", n, MaxChangelogMessage)
 	}
 	for _, r := range msg {
-		if unicode.IsControl(r) {
-			return fmt.Errorf("a changelog message can't hold a control character, such as %U", r)
+		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp) {
+			return fmt.Errorf("a changelog message can't hold a control character or a line break, such as %U", r)
 		}
 	}
 	return nil
@@ -278,14 +279,17 @@ var etagPattern = regexp.MustCompile(`^W/"[\x21\x23-\x2b\x2d-\x7e]{1,64}"$`)
 
 // ETagOf returns the ETag NetBox gives the object raw, as a listing or an
 // answer gives it: NetBox makes an ETag of when the object last changed,
-// last_updated, or if it has none, when it was created
+// last_updated, or if that is null, when it was created
 // (ETagMixin._get_etag in netbox/netbox/api/viewsets/__init__.py), written as
 // Python's isoformat writes the time in UTC: W/"2026-12-03T00:07:14.779269+00:00",
 // without the fraction when it is zero. Listings give no ETag of their own,
 // so this is how a plan gets the ETag of every object it read, from the very
 // answer it read the object in. If ETagOf were ever wrong, an update would
 // fail with 412 rather than overwrite a change, and Create and Update check
-// it against the ETag NetBox gives.
+// it against the ETag NetBox gives. The object must have last_updated, and
+// created too where last_updated is null: a listing narrowed with fields
+// must ask for both, since an object without them, as read, may have them in
+// NetBox.
 func ETagOf(raw json.RawMessage) (string, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
@@ -293,9 +297,15 @@ func ETagOf(raw json.RawMessage) (string, error) {
 	}
 	field := "last_updated"
 	v, ok := obj[field]
-	if !ok || string(v) == "null" {
+	switch {
+	case !ok:
+		return "", errors.New("the object has no last_updated, which NetBox makes its ETag of: read it with last_updated and created")
+	case string(v) == "null":
 		field = "created"
-		if v, ok = obj[field]; !ok || string(v) == "null" {
+		if v, ok = obj[field]; !ok {
+			return "", errors.New("the object's last_updated is null, and it has no created, which NetBox then makes its ETag of: read it with created")
+		}
+		if string(v) == "null" {
 			return "", errors.New("the object has neither last_updated nor created, which NetBox makes its ETag of")
 		}
 	}
@@ -326,11 +336,11 @@ func ETagOf(raw json.RawMessage) (string, error) {
 // *WriteError, whose Outcome says whether NetBox may have created the object.
 func (c *Client) Create(ctx context.Context, t ObjectType, op Create) (Written, error) {
 	we := c.newWriteError(http.MethodPost, t.Endpoint, t, 0, 1)
-	if err := c.canWrite(ctx, t); err != nil {
-		return Written{}, we.notSent(err)
-	}
 	body, err := writeBody(op.Fields, op.Message, false)
 	if err != nil {
+		return Written{}, we.notSent(err)
+	}
+	if err := c.canWrite(ctx, t); err != nil {
 		return Written{}, we.notSent(err)
 	}
 	ans, err := c.write(ctx, we, call{method: http.MethodPost, path: t.Endpoint, body: body})
@@ -356,9 +366,6 @@ func (c *Client) CreateAll(ctx context.Context, t ObjectType, ops []Create) ([]W
 	if len(ops) == 0 {
 		return nil, we.notSent(errors.New("nothing to create"))
 	}
-	if err := c.canWrite(ctx, t); err != nil {
-		return nil, we.notSent(err)
-	}
 	var buf bytes.Buffer
 	buf.WriteByte('[')
 	for i, op := range ops {
@@ -372,6 +379,9 @@ func (c *Client) CreateAll(ctx context.Context, t ObjectType, ops []Create) ([]W
 		buf.Write(body)
 	}
 	buf.WriteByte(']')
+	if err := c.canWrite(ctx, t); err != nil {
+		return nil, we.notSent(err)
+	}
 	ans, err := c.write(ctx, we, call{method: http.MethodPost, path: t.Endpoint, body: buf.Bytes()})
 	if err != nil {
 		return nil, err
@@ -393,9 +403,6 @@ func (c *Client) CreateAll(ctx context.Context, t ObjectType, ops []Create) ([]W
 func (c *Client) Update(ctx context.Context, t ObjectType, id int64, etag string, patch json.RawMessage, message string) (Written, error) {
 	path := t.Endpoint + strconv.FormatInt(id, 10) + "/"
 	we := c.newWriteError(http.MethodPatch, path, t, id, 1)
-	if err := c.canWrite(ctx, t); err != nil {
-		return Written{}, we.notSent(err)
-	}
 	switch {
 	case id <= 0:
 		return Written{}, we.notSent(fmt.Errorf("an object's ID must be positive, not %d", id))
@@ -404,6 +411,9 @@ func (c *Client) Update(ctx context.Context, t ObjectType, id int64, etag string
 	}
 	body, err := writeBody(patch, message, true)
 	if err != nil {
+		return Written{}, we.notSent(err)
+	}
+	if err := c.canWrite(ctx, t); err != nil {
 		return Written{}, we.notSent(err)
 	}
 	ans, err := c.write(ctx, we, call{method: http.MethodPatch, path: path, body: body, ifMatch: etag})
@@ -749,7 +759,8 @@ func (c *Client) readWritten(raw json.RawMessage) (Written, error) {
 // branchablePath lists the models netbox-branching branches, including
 // those of other plugins, and leaving out those its exempt_models setting
 // leaves in main (BranchableModelViewSet in netbox_branching/api/views.py,
-// 1.2.4). Any authenticated user may read it.
+// there since 1.1.0, before the 1.2 line TrueUp supports). Any authenticated
+// user may read it.
 const branchablePath = "/api/plugins/branching/branchable-models/"
 
 // branchable holds what a client bound to a branch learns of the models

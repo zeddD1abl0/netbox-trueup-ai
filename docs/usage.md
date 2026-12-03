@@ -274,7 +274,7 @@ netbox-trueup-ai netbox check --branch lab-device-types
 netbox-trueup-ai compare --branch lab-device-types
 ```
 
-`netbox check --branch` checks that every object type can be read, added and changed through the branch, and that the branch holds every type TrueUp writes. `compare --branch` compares with what the branch holds, and says so: `NetBox:  https://netbox.example.com, release 4.7.2, branch "lab-device-types" (f3ih5j6p)`. Without `--branch`, and with branching on, it compares with main, even while main is protected, and says `main`. The branch must exist and be ready, or the command exits with 1; if it stops being ready while it is read, such as when someone starts merging it, the command stops with an error that says so. `--branch` with branching off exits with 2.
+`netbox check --branch` checks that every object type can be read, added and changed through the branch, and that the branch holds every type TrueUp writes, in an IN BRANCH column. `compare --branch` compares with what the branch holds, and says so: `NetBox:  https://netbox.example.com, release 4.7.2, branch "lab-device-types" (f3ih5j6p)`. Without `--branch`, and with branching on, it compares with main, even while main is protected, and says `main`. The branch must exist and be ready, or the command exits with 1; if it stops being ready while it is read, such as when someone starts merging it, the command stops with an error that says so. `--branch` with branching off exits with 2.
 
 ## Import and link
 
