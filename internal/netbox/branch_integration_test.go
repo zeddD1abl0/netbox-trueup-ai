@@ -91,12 +91,21 @@ func TestReadThroughABranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// By slug as well as ID: the branch counts IDs apart from main, so a
+	// manufacturer that another test creates in main meanwhile can have the
+	// same ID.
 	has := func(client *Client) bool {
 		found := false
 		err := client.List(ctx, "/api/dcim/manufacturers/", nil, func(raw json.RawMessage) error {
-			id, err := objectID(raw)
-			found = found || id == mfr.ID
-			return err
+			var m struct {
+				ID   int64
+				Slug string
+			}
+			if err := json.Unmarshal(raw, &m); err != nil {
+				return err
+			}
+			found = found || m.ID == mfr.ID && m.Slug == "client-branch-only"
+			return nil
 		})
 		if err != nil {
 			t.Fatalf("List: %v", err)

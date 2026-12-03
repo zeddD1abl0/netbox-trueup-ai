@@ -310,9 +310,11 @@ func (c *Client) listBranches(ctx context.Context, query url.Values, name string
 	return out, nil
 }
 
-// InBranch returns a client that reads from branch b of the same NetBox,
-// sending the X-NetBox-Branch header on every request but those that read
-// branches themselves (Branches and FindBranch). It shares the receiver's
+// InBranch returns a client that reads from, and writes to, branch b of the
+// same NetBox, sending the X-NetBox-Branch header on every request but those
+// that read branches themselves (Branches and FindBranch). Before its first
+// write it reads which models netbox-branching branches, and refuses to write
+// one it doesn't, which NetBox would write to main. It shares the receiver's
 // connections and its limit on requests in flight. b is what FindBranch or
 // Branches returned, and must be ready; if it stops being ready, NetBox
 // refuses each request, with a *BranchRefusedError. The client must have
@@ -336,6 +338,7 @@ func (c *Client) InBranch(ctx context.Context, b Branch) (*Client, error) {
 	}
 	bound := *c
 	bound.branch = &b
+	bound.branchable = &branchable{lock: make(chan struct{}, 1)}
 	bound.info.Branch = &b
 	bound.info.Warnings = c.Info().Warnings
 	return &bound, nil
@@ -378,6 +381,7 @@ func (c *Client) onMain() *Client {
 	}
 	main := *c
 	main.branch = nil
+	main.branchable = nil
 	main.info.Branch = nil
 	return &main
 }
@@ -394,6 +398,8 @@ var ErrBranchRefused = errors.New("NetBox refused the branch")
 // netbox_branching/middleware.py); NetBox's own middleware, around it, adds
 // the API-Version header (CoreMiddleware in netbox/netbox/middleware.py).
 type BranchRefusedError struct {
+	// Method is the request's method, such as GET, or empty for GET.
+	Method string
 	// Path is the request's path.
 	Path string
 	// Branch is the branch the request named.
@@ -404,8 +410,12 @@ type BranchRefusedError struct {
 }
 
 func (e *BranchRefusedError) Error() string {
-	return fmt.Sprintf("GET %s: NetBox refused branch %q (schema ID %s): %q; it was ready when TrueUp chose it, "+
-		"so someone may be synchronizing, merging or migrating it, or have deleted it", e.Path, e.Branch.Name, e.Branch.SchemaID, e.Message)
+	method := e.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	return fmt.Sprintf("%s %s: NetBox refused branch %q (schema ID %s): %q; it was ready when TrueUp chose it, "+
+		"so someone may be synchronizing, merging or migrating it, or have deleted it", method, e.Path, e.Branch.Name, e.Branch.SchemaID, e.Message)
 }
 
 func (e *BranchRefusedError) Unwrap() error { return ErrBranchRefused }
@@ -415,9 +425,9 @@ func (e *BranchRefusedError) Unwrap() error { return ErrBranchRefused }
 // gave, since it carries API-Version, that isn't JSON, since REST
 // framework's own 400s are, to a request that named a branch. NetBox's text
 // isn't matched: one of the two is translated, and either could change.
-func (c *Client) branchRefusal(path string, ans answer) error {
+func (c *Client) branchRefusal(method, path string, ans answer) error {
 	if c.branch == nil || ans.status != http.StatusBadRequest || ans.header.Get("API-Version") == "" || isJSON(ans.header.Get("Content-Type")) {
 		return nil
 	}
-	return &BranchRefusedError{Path: path, Branch: *c.branch, Message: cut(c.redact(string(ans.body)))}
+	return &BranchRefusedError{Method: method, Path: path, Branch: *c.branch, Message: cut(c.redact(string(ans.body)))}
 }

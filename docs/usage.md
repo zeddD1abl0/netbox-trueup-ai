@@ -11,7 +11,7 @@ Every setting mentioned here is described in [configuration.md](configuration.md
 You need:
 
 - the `netbox-trueup-ai` binary. From a clone of this repository, `make build` puts it in `bin/`;
-- a NetBox 4.7, and a v2 API token for a user with the view permission on manufacturers and device types. The token needn't be write-enabled;
+- a NetBox 4.7, and a v2 API token for a user with the view permission on manufacturers, device types and their component templates. The token needn't be write-enabled until plans are applied;
 - a directory TrueUp can keep its data in: a cache of each source, and a SQLite database, unless `database.url` names a PostgreSQL one.
 
 Write a config file, such as `/etc/netbox-trueup-ai/config.yaml`, or anywhere you name with `--config`:
@@ -40,7 +40,7 @@ netbox-trueup-ai netbox check
 netbox-trueup-ai source fetch
 ```
 
-`netbox check` connects, checks NetBox's release and the token, and lists what the token can read ([Connecting to NetBox](configuration.md#connecting-to-netbox)). `source fetch` downloads the library's latest commit into the cache, records the fetch in the database, and loads the definitions the library's files hold into the database, which takes a few seconds ([Fetching sources](configuration.md#fetching-sources)). Fetch again whenever you want the library's latest version: `list` and `compare` read the definitions of the version last fetched from the database, unless you give them `--fetch`.
+`netbox check` connects, checks NetBox's release and the token, and lists what the token can read, add and change; it exits with 5 if it can read everything but can't write something, or can't find out what it can write, which is fine while you only compare ([Connecting to NetBox](configuration.md#connecting-to-netbox)). `source fetch` downloads the library's latest commit into the cache, records the fetch in the database, and loads the definitions the library's files hold into the database, which takes a few seconds ([Fetching sources](configuration.md#fetching-sources)). Fetch again whenever you want the library's latest version: `list` and `compare` read the definitions of the version last fetched from the database, unless you give them `--fetch`.
 
 ## List what the library defines
 
@@ -274,7 +274,7 @@ netbox-trueup-ai netbox check --branch lab-device-types
 netbox-trueup-ai compare --branch lab-device-types
 ```
 
-`netbox check --branch` checks that every object type can be read through the branch. `compare --branch` compares with what the branch holds, and says so: `NetBox:  https://netbox.example.com, release 4.7.2, branch "lab-device-types" (f3ih5j6p)`. Without `--branch`, and with branching on, it compares with main, even while main is protected, and says `main`. The branch must exist and be ready, or the command exits with 1; if it stops being ready while it is read, such as when someone starts merging it, the command stops with an error that says so. `--branch` with branching off exits with 2.
+`netbox check --branch` checks that every object type can be read, added and changed through the branch, and that the branch holds every type TrueUp writes, in an IN BRANCH column. `compare --branch` compares with what the branch holds, and says so: `NetBox:  https://netbox.example.com, release 4.7.2, branch "lab-device-types" (f3ih5j6p)`. Without `--branch`, and with branching on, it compares with main, even while main is protected, and says `main`. The branch must exist and be ready, or the command exits with 1; if it stops being ready while it is read, such as when someone starts merging it, the command stops with an error that says so. `--branch` with branching off exits with 2.
 
 ## Import and link
 

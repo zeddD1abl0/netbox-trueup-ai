@@ -1,12 +1,18 @@
 // Package netbox is TrueUp's client for NetBox's REST API, built on net/http
-// alone (docs/adr/0019-own-netbox-rest-client.md). In milestone 1 it only
-// reads: it has no method that writes, and every request it sends is a GET.
+// alone (docs/adr/0019-own-netbox-rest-client.md).
 //
 // Connect checks that NetBox runs a release TrueUp supports and that it
 // accepts the token, before anything else is read. Listings use NetBox's
 // cursor pagination, and children of many parents are listed in one request.
 // Each request has a timeout, requests in flight are capped, and failed reads
 // are retried with backoff.
+//
+// Writes go a way apart from reads, and only from a client made with
+// Options.Writes: a client without it sends nothing but GET and OPTIONS.
+// Create and CreateAll POST objects, and Update PATCHes one object with
+// If-Match, each with a changelog message. A write is sent once, never
+// retried, and an error says whether TrueUp didn't send it, NetBox refused it,
+// or NetBox may have applied it (docs/adr/0039-write-to-netbox-once.md).
 //
 // Everything NetBox sends is untrusted input (boundary B2 in
 // docs/architecture.md). Answers are limited in size, must be JSON, and are
@@ -34,6 +40,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
@@ -109,6 +116,10 @@ type Options struct {
 	// Connect requires netbox-branching of SupportedBranching; off, it warns
 	// if NetBox has netbox-branching.
 	Branching bool
+	// Writes lets the client write: Create, CreateAll and Update. Without
+	// it, they fail before sending anything, so a client made for a command
+	// that only reads can't write.
+	Writes bool
 	// Logger gets a debug record for each request, and a warning for each
 	// retry, for a v1 token, and for netbox-branching with Branching off.
 	// Nil means no logging.
@@ -147,7 +158,8 @@ type Warning struct {
 	Message string
 }
 
-// Client reads from one NetBox. It is safe for concurrent use.
+// Client reads from one NetBox, and writes to it if made with Options.Writes.
+// It is safe for concurrent use.
 type Client struct {
 	base         *url.URL // without a trailing slash in its path
 	token        config.Secret
@@ -165,6 +177,13 @@ type Client struct {
 	warnings     []Warning // found before connecting, for Info
 	branching    bool      // netbox.branching
 	branch       *Branch   // the branch every request names, or nil for main
+	writes       bool      // Options.Writes
+	// branchable is what a client bound to a branch has learnt of the models
+	// netbox-branching branches, shared by its copies; nil on main.
+	branchable *branchable
+	// noETag warns, once for the client and its copies, that NetBox's
+	// answers to writes come without an ETag header.
+	noETag *sync.Once
 
 	// Fixed outside tests.
 	pageSize       int
@@ -286,12 +305,14 @@ func newClient(opts Options) (*Client, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		slots:          make(chan struct{}, opts.MaxRequests),
+		noETag:         &sync.Once{},
 		timeout:        opts.Timeout,
 		retries:        opts.Retries,
 		maxResponse:    opts.MaxResponseSize,
 		log:            logger,
 		warnings:       warnings,
 		branching:      opts.Branching,
+		writes:         opts.Writes,
 		userAgent:      "netbox-trueup-ai/" + version.String(),
 		pageSize:       pageSize,
 		maxFilterBytes: maxFilterBytes,

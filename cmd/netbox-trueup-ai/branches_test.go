@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +24,13 @@ func branchingNetBox(t *testing.T, denied ...string) *compareNetBox {
 	t.Helper()
 	nb := newCompareNetBox(t, nil, nil, denied...)
 	withBranches(nb)
+	return nb
+}
+
+// checking lets netbox check ask nb what the token can write, and returns
+// nb.
+func checking(nb *compareNetBox) *compareNetBox {
+	nb.allowOptions = true
 	return nb
 }
 
@@ -246,18 +255,18 @@ func TestNetBoxBranchesFails(t *testing.T) {
 
 func TestNetBoxCheckWithBranching(t *testing.T) {
 	t.Parallel()
-	nb := branchingNetBox(t)
+	nb := checking(branchingNetBox(t))
 	r := runCLI(t, nil, branchingEnv(t, nb), "netbox", "check")
 	if r.code != exitOK {
 		t.Fatalf("exit code = %d\nstderr: %s", r.code, r.stderr)
 	}
 	if !strings.Contains(r.stdout, "Token:      v2, for user trueup\nBranching:  on, netbox-branching 1.2.4\n\nOBJECT TYPE") ||
-		!strings.Contains(r.stdout, "\nnetbox_branching.branch         /api/plugins/branching/branches/          yes\n") {
+		!strings.Contains(r.stdout, "\nnetbox_branching.branch         /api/plugins/branching/branches/          yes   -    -\n") {
 		t.Errorf("netbox check doesn't show branching and the branches' row:\n%s", r.stdout)
 	}
 
 	// Through a branch: every object type is read in it, but the branches.
-	nb = branchingNetBox(t)
+	nb = checking(branchingNetBox(t))
 	r = runCLI(t, nil, branchingEnv(t, nb), "netbox", "check", "--branch", " lab ", "-o", "json")
 	if r.code != exitOK {
 		t.Fatalf("exit code = %d\nstderr: %s", r.code, r.stderr)
@@ -279,19 +288,42 @@ func TestNetBoxCheckWithBranching(t *testing.T) {
 			t.Errorf("%s was read as %q, want %q", rt.Endpoint, read, want)
 		}
 	}
-	for _, field := range []string{`"branching": true`, `"branching_version": "1.2.4"`, `"branch": {`, `"schema_id": "abcd1234"`} {
+	// What the token can write is asked in the branch, and what the branch
+	// holds in main, once.
+	for _, wt := range writeTypes() {
+		if asked := nb.branchesRead("OPTIONS " + wt.Endpoint); !slices.Equal(asked, []string{"abcd1234"}) {
+			t.Errorf("OPTIONS %s was sent as %q, want once in the branch", wt.Endpoint, asked)
+		}
+	}
+	if read := nb.branchesRead(branchablePath); !slices.Equal(read, []string{"main"}) {
+		t.Errorf("%s was read as %q, want once in main", branchablePath, read)
+	}
+	for _, field := range []string{
+		`"branching": true`, `"branching_version": "1.2.4"`, `"branch": {`, `"schema_id": "abcd1234"`,
+		`"writable": true`, `"branched": true`,
+	} {
 		if !strings.Contains(r.stdout, field) {
 			t.Errorf("netbox check -o json has no %s:\n%s", field, r.stdout)
 		}
 	}
 
-	r = runCLI(t, nil, branchingEnv(t, branchingNetBox(t)), "netbox", "check", "--branch", "lab")
+	r = runCLI(t, nil, branchingEnv(t, checking(branchingNetBox(t))), "netbox", "check", "--branch", "lab")
 	if !strings.Contains(r.stdout, "Branching:  on, netbox-branching 1.2.4\nBranch:     lab (abcd1234), ready\n") {
 		t.Errorf("netbox check --branch doesn't name the branch:\n%s", r.stdout)
 	}
 
+	// The branches, which TrueUp doesn't write, aren't counted among what it
+	// writes.
+	nb = checking(branchingNetBox(t))
+	nb.cantChange = []string{"/api/dcim/manufacturers/"}
+	r = runCLI(t, nil, branchingEnv(t, nb), "netbox", "check")
+	want := "Error: the token can't add or change some of the 11 object types TrueUp writes: grant its user the change permission on dcim.manufacturer\n"
+	if r.code != exitCannotWrite || r.stderr != want {
+		t.Errorf("exit code %d, stderr %q; want %d and %q", r.code, r.stderr, exitCannotWrite, want)
+	}
+
 	// With branching off, neither the branches nor their row.
-	r = runCLI(t, nil, checkEnv(t, branchingNetBox(t).srv, checkToken), "netbox", "check", "-o", "json")
+	r = runCLI(t, nil, checkEnv(t, checking(branchingNetBox(t)).srv, checkToken), "netbox", "check", "-o", "json")
 	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {
 		t.Fatalf("netbox check -o json printed %q: %v", r.stdout, err)
 	}
@@ -300,9 +332,128 @@ func TestNetBoxCheckWithBranching(t *testing.T) {
 	}
 }
 
+// branchablePath is where netbox-branching lists the models it branches.
+const branchablePath = "/api/plugins/branching/branchable-models/"
+
+// A branch that doesn't hold every type TrueUp writes, since
+// netbox-branching's exempt_models leaves them in main, fails the check with
+// exit 5, naming them.
+func TestNetBoxCheckBranchWithoutAType(t *testing.T) {
+	t.Parallel()
+	nb := checking(branchingNetBox(t))
+	// Port mappings, which NetBox writes with front port templates, make the
+	// branch fail to hold those too.
+	nb.unbranched = []string{"dcim.manufacturer", "dcim.porttemplatemapping", "dcim.modulebaytemplate"}
+	unbranched := map[string][]string{
+		"dcim.manufacturer":      {"dcim.manufacturer"},
+		"dcim.frontporttemplate": {"dcim.porttemplatemapping"},
+		"dcim.modulebaytemplate": {"dcim.modulebaytemplate"},
+	}
+	r := runCLI(t, nil, branchingEnv(t, nb), "netbox", "check", "--branch", "lab", "-o", "json")
+	want := `Error: branch "lab" doesn't hold dcim.manufacturer, ` +
+		"dcim.porttemplatemapping (which NetBox writes with dcim.frontporttemplate), dcim.modulebaytemplate: " +
+		"netbox-branching's exempt_models leaves them in main, so TrueUp won't write them in the branch\n"
+	if r.code != exitCannotWrite || r.stderr != want {
+		t.Errorf("exit code %d, stderr %q; want %d and %q", r.code, r.stderr, exitCannotWrite, want)
+	}
+	var got checkJSON
+	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {
+		t.Fatalf("netbox check -o json printed %q: %v", r.stdout, err)
+	}
+	if got.OK || !got.Readable || got.Writable {
+		t.Errorf("ok %v, readable %v, writable %v; want false, true, false", got.OK, got.Readable, got.Writable)
+	}
+	for _, ot := range got.ObjectTypes {
+		switch {
+		case ot.ObjectType == "netbox_branching.branch":
+			if ot.CanAdd != nil || ot.CanChange != nil || ot.Branched != nil {
+				t.Errorf("%s, which TrueUp doesn't write, has %+v", ot.ObjectType, ot)
+			}
+		case ot.Branched == nil || *ot.Branched != (unbranched[ot.ObjectType] == nil) || !slices.Equal(ot.Unbranched, unbranched[ot.ObjectType]):
+			t.Errorf("%s: branched = %v, unbranched %q", ot.ObjectType, ot.Branched, ot.Unbranched)
+		}
+	}
+
+	// The text says which types the branch doesn't hold.
+	r = runCLI(t, nil, branchingEnv(t, nb), "netbox", "check", "--branch", "lab")
+	for _, row := range []string{
+		"OBJECT TYPE                     ENDPOINT                                  READ  ADD  CHANGE  IN BRANCH\n",
+		"\ndcim.manufacturer               /api/dcim/manufacturers/                  yes   yes  yes     no\n",
+		"\ndcim.devicetype                 /api/dcim/device-types/                   yes   yes  yes     yes\n",
+		"\ndcim.frontporttemplate          /api/dcim/front-port-templates/           yes   yes  yes     no\n",
+		"\nnetbox_branching.branch         /api/plugins/branching/branches/          yes   -    -       -\n",
+	} {
+		if !strings.Contains(r.stdout, row) {
+			t.Errorf("netbox check --branch printed:\n%s\nwant the row %q", r.stdout, row)
+		}
+	}
+
+	// In main, the branch's types don't matter, and aren't read.
+	r = runCLI(t, nil, branchingEnv(t, nb), "netbox", "check", "-o", "json")
+	if r.code != exitOK || strings.Contains(r.stdout, `"branched": false`) || strings.Contains(r.stdout, `"branched": true`) {
+		t.Errorf("netbox check in main: exit code %d, stdout %s", r.code, r.stdout)
+	}
+	if read := nb.branchesRead(branchablePath); len(read) != 2 {
+		t.Errorf("%s was read as %q, want once for each check in the branch", branchablePath, read)
+	}
+	if strings.Contains(runCLI(t, nil, branchingEnv(t, nb), "netbox", "check").stdout, "IN BRANCH") {
+		t.Errorf("netbox check in main has an IN BRANCH column")
+	}
+}
+
+// When what the branch holds can't be read, IN BRANCH is unknown as well as
+// ADD and CHANGE, and the check exits with 5. When the branch stops being
+// ready while it is checked, nothing checked stands, and the check fails
+// with 1.
+func TestNetBoxCheckBranchWriteCheckFails(t *testing.T) {
+	t.Parallel()
+	nb := checking(branchingNetBox(t))
+	nb.onBranchable = func(w http.ResponseWriter) bool {
+		w.WriteHeader(http.StatusNotFound)
+		return true
+	}
+	r := runCLI(t, nil, branchingEnv(t, nb), "netbox", "check", "--branch", "lab")
+	if r.code != exitCannotWrite || !strings.Contains(r.stderr, "Error: couldn't check what the token can write: ") {
+		t.Errorf("exit code %d, stderr %q", r.code, r.stderr)
+	}
+	for _, row := range []string{
+		"\ndcim.manufacturer               /api/dcim/manufacturers/                  yes   ?    ?       ?\n",
+		"\nnetbox_branching.branch         /api/plugins/branching/branches/          yes   -    -       -\n",
+	} {
+		if !strings.Contains(r.stdout, row) {
+			t.Errorf("netbox check --branch printed:\n%s\nwant the row %q", r.stdout, row)
+		}
+	}
+
+	merging := checking(branchingNetBox(t))
+	merging.onBranchable = func(http.ResponseWriter) bool {
+		merging.setBranchStatus("abcd1234", "merging")
+		return false
+	}
+	r = runCLI(t, nil, branchingEnv(t, merging), "netbox", "check", "--branch", "lab")
+	if r.code != exitFailure || r.stdout != "" ||
+		!strings.HasPrefix(r.stderr, "Error: check what the token can write: ") ||
+		!strings.Contains(r.stderr, "'netbox-trueup-ai netbox branches --all' shows its status") {
+		t.Errorf("exit code %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
+	}
+
+	// Nor does anything stand when the check is stopped.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := checking(branchingNetBox(t))
+	stopped.onBranchable = func(http.ResponseWriter) bool {
+		cancel()
+		return false
+	}
+	r = runCLIIn(ctx, t, nil, func(*app) {}, branchingEnv(t, stopped), "netbox", "check", "--branch", "lab")
+	if r.code != exitFailure || r.stdout != "" || !strings.HasPrefix(r.stderr, "Error: check what the token can write: ") {
+		t.Errorf("stopped: exit code %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
+	}
+}
+
 func TestNetBoxCheckCantViewBranches(t *testing.T) {
 	t.Parallel()
-	nb := branchingNetBox(t, branchesPath)
+	nb := checking(branchingNetBox(t, branchesPath))
 	r := runCLI(t, nil, branchingEnv(t, nb), "netbox", "check")
 	want := "Error: the token can't read 1 of the 12 object types TrueUp reads: grant its user the view permission on netbox_branching.branch\n"
 	if r.code != exitCannotRead || r.stderr != want {

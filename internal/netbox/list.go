@@ -311,13 +311,22 @@ func parentID(raw json.RawMessage, field string) (int64, error) {
 // code: endpoint must be an API path ending in a slash, and query must not set
 // what the client controls.
 func checkListing(endpoint string, query url.Values) error {
-	if !strings.HasPrefix(endpoint, "/api/") || !strings.HasSuffix(endpoint, "/") || strings.ContainsAny(endpoint, "?#") {
-		return fmt.Errorf("list %q: an endpoint is an API path such as /api/dcim/manufacturers/", endpoint)
+	if err := checkEndpoint(endpoint); err != nil {
+		return fmt.Errorf("list %q: %w", endpoint, err)
 	}
 	for _, key := range []string{"start", "limit", "offset", "ordering"} {
 		if query.Has(key) {
 			return fmt.Errorf("list %s: query must not set %s, which pagination controls", endpoint, key)
 		}
+	}
+	return nil
+}
+
+// checkEndpoint checks that endpoint, from TrueUp's own code, is an API path
+// ending in a slash, such as a listing's or a write's.
+func checkEndpoint(endpoint string) error {
+	if !strings.HasPrefix(endpoint, "/api/") || !strings.HasSuffix(endpoint, "/") || strings.ContainsAny(endpoint, "?#") {
+		return errors.New("an endpoint is an API path such as /api/dcim/manufacturers/")
 	}
 	return nil
 }

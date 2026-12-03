@@ -356,9 +356,16 @@ func TestCheckReadInNetBox(t *testing.T) {
 func specTypes() []ObjectType {
 	var out []ObjectType
 	for _, s := range dcim.Specs() {
-		if s.Endpoint != "" {
-			out = append(out, ObjectType{Name: s.Type, Endpoint: s.Endpoint})
+		if s.Endpoint == "" {
+			continue
 		}
+		t := ObjectType{Name: s.Type, Endpoint: s.Endpoint}
+		for _, c := range s.Children {
+			if c.Nested {
+				t.Nested = append(t.Nested, c.Type)
+			}
+		}
+		out = append(out, t)
 	}
 	return out
 }

@@ -387,7 +387,7 @@ func TestStatusErrorMessages(t *testing.T) {
 			t.Parallel()
 			c := testClient{Client: &Client{token: config.NewSecret(testToken), tokenVersion: 2}}
 			header := http.Header{"Content-Type": {tt.contentType}}
-			got := c.statusError("/api/x/", answer{status: http.StatusBadGateway, header: header, body: []byte(tt.body)})
+			got := c.statusError(http.MethodGet, "/api/x/", answer{status: http.StatusBadGateway, header: header, body: []byte(tt.body)})
 			if got.Message != tt.want {
 				t.Errorf("Message = %q, want %q", got.Message, tt.want)
 			}

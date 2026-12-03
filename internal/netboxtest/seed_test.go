@@ -100,6 +100,31 @@ func TestUserToken(t *testing.T) {
 	}
 }
 
+func TestUserWriteToken(t *testing.T) {
+	t.Parallel()
+
+	srv, rec := fakeNetBox(t, http.StatusCreated, tokenAnswer(t, ""))
+	nb := &NetBox{URL: srv.URL}
+	tok, err := nb.UserWriteToken(t.Context(), "writer", testPassword)
+	if err != nil {
+		t.Fatalf("UserWriteToken: %v", err)
+	}
+	if got, want := tok.Reveal(), "nbt_"+testKey+"."+testSecret; got != want {
+		t.Errorf("token = %q, want %q", got, want)
+	}
+	wantBody := map[string]any{"username": "writer", "password": testPassword, "description": "netboxtest", "write_enabled": true}
+	if diff := cmp.Diff(wantBody, rec.body); diff != "" {
+		t.Errorf("request body (-want +got):\n%s", diff)
+	}
+
+	// A read-only token isn't what was asked for.
+	srv, _ = fakeNetBox(t, http.StatusCreated, tokenAnswer(t, `"write_enabled": false`))
+	nb = &NetBox{URL: srv.URL}
+	if _, err := nb.UserWriteToken(t.Context(), "writer", testPassword); err == nil || !strings.Contains(err.Error(), "NetBox made a read-only token") {
+		t.Errorf("UserWriteToken error = %v, want one about a read-only token", err)
+	}
+}
+
 // recordAuthorization records each request's Authorization header in got.
 func recordAuthorization(next http.Handler, got *string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
