@@ -228,7 +228,7 @@ Steps 16, 17 and 21 can start at once. Every step works with branching off, the 
 - **20. `feat(compare): compare linked objects`.** Done in #43.
   - A linked object is compared with its NetBox object by ID, by the rule `import` claims objects by, with the outcomes linked and missing for definitions, and requested and orphaned too for objects; only the definition a link follows manages its fields. Linked objects join the default scope, and linked device types that NetBox's listings miss are read by ID; migration 00008 on both engines ([ADR 0038](adr/0038-compare-linked-objects-by-id.md)).
 
-- **21. `feat(netbox): write through the REST client`.**
+- **21. `feat(netbox): write through the REST client`.** Done in #44.
   - A write path apart from reads, used only by a client made to write: `POST` of one object or a bulk create, and `PATCH` with `If-Match`, one object at a time, since a bulk `PATCH` checks each object against every ETag sent, each with a `changelog_message` within NetBox's 200 characters. ETags derived from what listings read, as NetBox makes them. Writes are never retried, and each failure says whether it wasn't sent, was refused, with 412 answers and NetBox 4.7's per-object bulk errors, or may have been made; `?background=true` is never used, and in a branch, a type netbox-branching doesn't branch isn't written. `netbox check` asks with `OPTIONS` whether the token may add and change what TrueUp writes, and exits with 5 if not ([ADR 0039](adr/0039-write-to-netbox-once.md)).
 
 - **22. `feat(sync): plan runs against main or a branch`.**
