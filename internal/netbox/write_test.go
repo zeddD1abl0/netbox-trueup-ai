@@ -1004,15 +1004,18 @@ func TestRefusalsOfAnyShape(t *testing.T) {
 	for range 30 {
 		deep = `{"a": ` + deep + `}`
 	}
-	var many strings.Builder
-	many.WriteString("{")
-	for i := range 100 {
-		if i > 0 {
-			many.WriteString(",")
+	fields := func(n int) string {
+		var b strings.Builder
+		b.WriteString("{")
+		for i := range n {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			fmt.Fprintf(&b, `"field%03d": ["bad"]`, i)
 		}
-		fmt.Fprintf(&many, `"field%03d": ["bad"]`, i)
+		b.WriteString("}")
+		return b.String()
 	}
-	many.WriteString("}")
 	bulk := func(entries string) string {
 		return `{"detail": "1 of 3 objects could not be created.", "errors": ` + entries + `}`
 	}
@@ -1118,23 +1121,34 @@ func TestRefusalsOfAnyShape(t *testing.T) {
 		})
 	}
 
-	// At most maxFieldErrors are kept of one object, and Error prints a few.
-	f := writingFake(t)
-	f.handle = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodPost {
-			return false
+	// At most maxFieldErrors are kept of one object, with More saying
+	// NetBox gave more, and Error prints a few.
+	for _, tt := range []struct {
+		n        int
+		wantMore bool
+		wantEnd  string
+	}{
+		{n: maxFieldErrors, wantEnd: `; "field000": "bad", "field001": "bad", "field002": "bad", and 17 more`},
+		{n: maxFieldErrors + 1, wantMore: true, wantEnd: `; "field000": "bad", "field001": "bad", "field002": "bad", and more than 17 more`},
+		{n: 100, wantMore: true, wantEnd: `; "field000": "bad", "field001": "bad", "field002": "bad", and more than 17 more`},
+	} {
+		f := writingFake(t)
+		f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPost {
+				return false
+			}
+			f.writeJSON(w, http.StatusBadRequest, json.RawMessage(fields(tt.n)))
+			return true
 		}
-		f.writeJSON(w, http.StatusBadRequest, json.RawMessage(many.String()))
-		return true
-	}
-	c := writer(t, f, nil)
-	_, err := c.Create(t.Context(), manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage})
-	we := asWriteError(t, err, Refused)
-	if len(we.Objects) != 1 || len(we.Objects[0].Errors) != maxFieldErrors {
-		t.Errorf("kept %+v, want %d errors of one object", we.Objects, maxFieldErrors)
-	}
-	if want := `; "field000": "bad", "field001": "bad", "field002": "bad", and 17 more`; !strings.HasSuffix(err.Error(), want) {
-		t.Errorf("error = %v, want it to end %s", err, want)
+		c := writer(t, f, nil)
+		_, err := c.Create(t.Context(), manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage})
+		we := asWriteError(t, err, Refused)
+		if len(we.Objects) != 1 || len(we.Objects[0].Errors) != maxFieldErrors || we.Objects[0].More != tt.wantMore {
+			t.Errorf("%d errors: kept %+v, want %d errors of one object, More %t", tt.n, we.Objects, maxFieldErrors, tt.wantMore)
+		}
+		if !strings.HasSuffix(err.Error(), tt.wantEnd) {
+			t.Errorf("%d errors: error = %v, want it to end %s", tt.n, err, tt.wantEnd)
+		}
 	}
 }
 

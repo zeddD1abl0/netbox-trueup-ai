@@ -276,14 +276,67 @@ func TestNetBoxCheckCantWrite(t *testing.T) {
 
 // A proxy that answers OPTIONS itself keeps netbox check from finding out
 // what the token can write, which it says.
+// When what the token can write can't be found out, as when a proxy answers
+// OPTIONS itself, what it can read is printed as usual, with ADD and CHANGE
+// unknown, and the check exits with 5, naming the request.
 func TestNetBoxCheckOptionsAnsweredByAProxy(t *testing.T) {
 	t.Parallel()
 	srv := checkFake{version: "4.7.2", authorization: "Bearer " + checkToken, proxyOptions: true}.serve(t)
 	r := runCLI(t, nil, checkEnv(t, srv, checkToken), "netbox", "check")
-	if r.code != exitFailure || r.stdout != "" ||
-		!strings.Contains(r.stderr, "Error: check what the token can write: OPTIONS /api/dcim/") ||
+	if r.code != exitCannotWrite ||
+		!strings.HasPrefix(r.stderr, "Error: couldn't check what the token can write: OPTIONS /api/dcim/") ||
 		!strings.Contains(r.stderr, "anything in front of NetBox must pass OPTIONS on to it") {
-		t.Errorf("exit code %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
+		t.Errorf("exit code %d, stderr %q", r.code, r.stderr)
+	}
+	for _, want := range []string{
+		"\ndcim.manufacturer               /api/dcim/manufacturers/                  yes   ?    ?\n",
+		"\ndcim.devicebaytemplate          /api/dcim/device-bay-templates/           yes   ?    ?\n",
+		"\nWhat the token can add and change couldn't be found out (?): the error says why.\n",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("stdout:\n%s\nwant it to hold %q", r.stdout, want)
+		}
+	}
+	if strings.Contains(r.stdout, "The token can read every object type") {
+		t.Errorf("stdout says the token can do everything:\n%s", r.stdout)
+	}
+
+	r = runCLI(t, nil, checkEnv(t, srv, checkToken), "netbox", "check", "-o", "json")
+	var got checkJSON
+	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {
+		t.Fatalf("netbox check -o json printed %q: %v", r.stdout, err)
+	}
+	if r.code != exitCannotWrite || got.OK || !got.Readable || got.Writable ||
+		got.WriteCheckError == nil || !strings.HasPrefix(*got.WriteCheckError, "OPTIONS /api/dcim/") {
+		t.Errorf("exit code %d, ok %v, readable %v, writable %v, write_check_error %v",
+			r.code, got.OK, got.Readable, got.Writable, got.WriteCheckError)
+	}
+	for _, ot := range got.ObjectTypes {
+		if ot.CanAdd != nil || ot.CanChange != nil {
+			t.Errorf("%s: can_add %v, can_change %v, want null", ot.ObjectType, ot.CanAdd, ot.CanChange)
+		}
+	}
+
+	// A token that can't read some types too exits with 4, naming both.
+	srv = checkFake{
+		version: "4.7.2", authorization: "Bearer " + checkToken, proxyOptions: true,
+		denied: []string{"/api/dcim/device-types/"},
+	}.serve(t)
+	r = runCLI(t, nil, checkEnv(t, srv, checkToken), "netbox", "check")
+	if r.code != exitCannotRead ||
+		!strings.HasPrefix(r.stderr, "Error: the token can't read 1 of the 11 object types TrueUp reads: grant its user the view permission on dcim.devicetype; couldn't check what the token can write: OPTIONS /api/dcim/") {
+		t.Errorf("exit code %d, stderr %q", r.code, r.stderr)
+	}
+}
+
+// A check made with a token that can write everything says no write check
+// failed.
+func TestNetBoxCheckWriteCheckErrorIsNull(t *testing.T) {
+	t.Parallel()
+	srv := checkFake{version: "4.7.2", authorization: "Bearer " + checkToken}.serve(t)
+	r := runCLI(t, nil, checkEnv(t, srv, checkToken), "netbox", "check", "-o", "json")
+	if r.code != exitOK || !strings.Contains(r.stdout, `"write_check_error": null`) {
+		t.Errorf("exit code %d, stdout %s", r.code, r.stdout)
 	}
 }
 

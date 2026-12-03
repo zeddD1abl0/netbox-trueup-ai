@@ -40,7 +40,7 @@ netbox-trueup-ai netbox check
 netbox-trueup-ai source fetch
 ```
 
-`netbox check` connects, checks NetBox's release and the token, and lists what the token can read, add and change; it exits with 5 if it can read everything but can't write something, which is fine while you only compare ([Connecting to NetBox](configuration.md#connecting-to-netbox)). `source fetch` downloads the library's latest commit into the cache, records the fetch in the database, and loads the definitions the library's files hold into the database, which takes a few seconds ([Fetching sources](configuration.md#fetching-sources)). Fetch again whenever you want the library's latest version: `list` and `compare` read the definitions of the version last fetched from the database, unless you give them `--fetch`.
+`netbox check` connects, checks NetBox's release and the token, and lists what the token can read, add and change; it exits with 5 if it can read everything but can't write something, or can't find out what it can write, which is fine while you only compare ([Connecting to NetBox](configuration.md#connecting-to-netbox)). `source fetch` downloads the library's latest commit into the cache, records the fetch in the database, and loads the definitions the library's files hold into the database, which takes a few seconds ([Fetching sources](configuration.md#fetching-sources)). Fetch again whenever you want the library's latest version: `list` and `compare` read the definitions of the version last fetched from the database, unless you give them `--fetch`.
 
 ## List what the library defines
 

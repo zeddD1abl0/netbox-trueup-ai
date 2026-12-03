@@ -63,8 +63,10 @@ Exit codes:
   5  The token can read every object type, but can't add or change some
      that TrueUp writes, or --branch names a branch that doesn't hold some.
      Grant its user the add and change permissions on them, and use a
-     write-enabled token. The result is printed as usual. A token for
-     compare alone needn't write.`,
+     write-enabled token. Or what it can add and change couldn't be found
+     out, as when a proxy in front of NetBox answers OPTIONS itself: ADD
+     and CHANGE show ?, and the error names the request. The result is
+     printed as usual. A token for compare alone needn't write.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := a.loadConfig(cmd)
@@ -145,9 +147,13 @@ type checkJSON struct {
 	Readable bool `json:"readable"`
 	// Writable says the token can add and change every object type TrueUp
 	// writes, and that the branch, if any, holds them all.
-	Writable    bool             `json:"writable"`
-	ObjectTypes []objectTypeJSON `json:"object_types"`
-	Warnings    []warningJSON    `json:"warnings"`
+	Writable bool `json:"writable"`
+	// WriteCheckError says why what the token can add and change couldn't
+	// be found out, or is null. When it is set, can_add, can_change and
+	// branched are null for every type, and Writable is false.
+	WriteCheckError *string          `json:"write_check_error"`
+	ObjectTypes     []objectTypeJSON `json:"object_types"`
+	Warnings        []warningJSON    `json:"warnings"`
 }
 
 type objectTypeJSON struct {
@@ -182,6 +188,10 @@ func (r checkJSON) denied() []string {
 // hold.
 func (r checkJSON) writeProblems() []string {
 	var cantAdd, cantChange, unbranched []string
+	var problems []string
+	if r.WriteCheckError != nil {
+		problems = append(problems, "couldn't check what the token can write: "+*r.WriteCheckError)
+	}
 	written := 0
 	for _, t := range r.ObjectTypes {
 		if t.CanAdd == nil {
@@ -201,7 +211,6 @@ func (r checkJSON) writeProblems() []string {
 			unbranched = append(unbranched, u)
 		}
 	}
-	var problems []string
 	if len(cantAdd) > 0 || len(cantChange) > 0 {
 		var grants []string
 		if len(cantAdd) > 0 {
@@ -244,10 +253,19 @@ func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, b
 		return checkJSON{}, fmt.Errorf("check what the token can read: %w", err)
 	}
 	writes, err := c.CheckWrite(ctx, writeTypes())
-	if err != nil {
-		// A proxy in front of NetBox that answers OPTIONS itself, as some
-		// do for browsers' CORS checks, ends up here.
+	var writeErr *string
+	switch {
+	case err == nil:
+	case ctx.Err() != nil, errors.Is(err, netbox.ErrBranchRefused):
+		// Stopped, or the branch stopped being ready: nothing checked
+		// can be trusted.
 		return checkJSON{}, fmt.Errorf("check what the token can write: %w", err)
+	default:
+		// What the token can read still stands. A proxy in front of NetBox
+		// that answers OPTIONS itself, as some do for browsers' CORS
+		// checks, ends up here.
+		msg := err.Error()
+		writeErr = &msg
 	}
 	byType := make(map[string]netbox.WriteCheck, len(writes))
 	for _, w := range writes {
@@ -265,7 +283,8 @@ func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, b
 		BranchingVersion: optional(info.BranchingVersion),
 		Branch:           branchRef(info),
 		Readable:         true,
-		Writable:         true,
+		Writable:         writeErr == nil,
+		WriteCheckError:  writeErr,
 		ObjectTypes:      []objectTypeJSON{},
 		Warnings:         netboxWarnings(cfg, info),
 	}
@@ -362,15 +381,30 @@ func writeCheckText(w io.Writer, r checkJSON) error {
 		header += "\tIN BRANCH"
 	}
 	_, _ = fmt.Fprintln(tw, header)
+	// When what the token can write couldn't be found out, the types TrueUp
+	// writes show ?.
+	unchecked := make(map[string]bool)
+	if r.WriteCheckError != nil {
+		for _, t := range writeTypes() {
+			unchecked[t.Name] = true
+		}
+	}
 	for _, t := range r.ObjectTypes {
-		row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", t.ObjectType, t.Endpoint, yesNo(&t.Readable), yesNo(t.CanAdd), yesNo(t.CanChange))
+		add, change, branched := yesNo(t.CanAdd), yesNo(t.CanChange), yesNo(t.Branched)
+		if unchecked[t.ObjectType] {
+			add, change, branched = "?", "?", "?"
+		}
+		row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", t.ObjectType, t.Endpoint, yesNo(&t.Readable), add, change)
 		if r.Branch != nil {
-			row += "\t" + yesNo(t.Branched)
+			row += "\t" + branched
 		}
 		_, _ = fmt.Fprintln(tw, row)
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("write output: %w", err)
+	}
+	if r.WriteCheckError != nil {
+		b.WriteString("\nWhat the token can add and change couldn't be found out (?): the error says why.\n")
 	}
 	if r.OK {
 		b.WriteString("\nThe token can read every object type TrueUp reads, and add and change every one\n" +

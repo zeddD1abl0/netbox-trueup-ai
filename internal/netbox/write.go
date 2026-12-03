@@ -138,8 +138,10 @@ type WriteError struct {
 type ObjectError struct {
 	// Index is the object's place in what was sent, from 0.
 	Index int
-	// Errors are NetBox's messages for its fields.
+	// Errors are NetBox's messages for its fields, at most 20 of them.
 	Errors []FieldError
+	// More says NetBox gave more messages than Errors keeps.
+	More bool
 }
 
 // FieldError is one of NetBox's messages about an object.
@@ -220,7 +222,11 @@ func (e *WriteError) writeObjects(b *strings.Builder) {
 		}
 		for j, fe := range obj.Errors {
 			if j == printedPerObject {
-				fmt.Fprintf(b, ", and %d more", len(obj.Errors)-j)
+				if obj.More {
+					fmt.Fprintf(b, ", and more than %d more", len(obj.Errors)-j)
+				} else {
+					fmt.Fprintf(b, ", and %d more", len(obj.Errors)-j)
+				}
 				break
 			}
 			if j > 0 {
@@ -612,8 +618,8 @@ func (c *Client) objectErrors(ans answer, bulk bool, n int) (string, []ObjectErr
 	default:
 		return "", nil
 	}
-	if fields := c.fieldErrors(doc); len(fields) > 0 {
-		return "", []ObjectError{{Index: 0, Errors: fields}}
+	if obj := c.objectError(0, doc); len(obj.Errors) > 0 {
+		return "", []ObjectError{obj}
 	}
 	return "", nil
 }
@@ -656,29 +662,34 @@ func (c *Client) bulkErrors(doc any, n int) (string, []ObjectError) {
 			return detail, nil
 		}
 		seen[i] = true
-		objects = append(objects, ObjectError{Index: i, Errors: c.fieldErrors(e["errors"])})
+		objects = append(objects, c.objectError(i, e["errors"]))
 	}
 	slices.SortFunc(objects, func(a, b ObjectError) int { return a.Index - b.Index })
 	return detail, objects
 }
 
-// fieldErrors flattens NetBox's errors for one object, REST framework's
-// serializer errors: each field's list of messages, or for a nested
-// serializer, its own errors, by field or by position. __all__ and
+// objectError flattens NetBox's errors for the object at index i, REST
+// framework's serializer errors: each field's list of messages, or for a
+// nested serializer, its own errors, by field or by position. __all__ and
 // non_field_errors are about the object as a whole. It keeps at most
-// maxFieldErrors, and follows nesting maxErrorDepth deep.
-func (c *Client) fieldErrors(doc any) []FieldError {
-	var out []FieldError
-	c.flattenErrors(&out, "", doc, 0)
-	return out
+// maxFieldErrors, saying if there were more, and follows nesting
+// maxErrorDepth deep.
+func (c *Client) objectError(i int, doc any) ObjectError {
+	obj := ObjectError{Index: i}
+	c.flattenErrors(&obj, "", doc, 0)
+	return obj
 }
 
-func (c *Client) flattenErrors(out *[]FieldError, field string, v any, depth int) {
-	if len(*out) >= maxFieldErrors {
+func (c *Client) flattenErrors(obj *ObjectError, field string, v any, depth int) {
+	if obj.More {
 		return
 	}
 	add := func(msg string) {
-		*out = append(*out, FieldError{Field: cut(c.redact(field)), Message: cut(c.redact(msg))})
+		if len(obj.Errors) >= maxFieldErrors {
+			obj.More = true
+			return
+		}
+		obj.Errors = append(obj.Errors, FieldError{Field: cut(c.redact(field)), Message: cut(c.redact(msg))})
 	}
 	if depth > maxErrorDepth {
 		add("NetBox's errors are nested too deeply to read")
@@ -690,9 +701,9 @@ func (c *Client) flattenErrors(out *[]FieldError, field string, v any, depth int
 	case []any:
 		for i, el := range x {
 			if s, ok := el.(string); ok {
-				c.flattenErrors(out, field, s, depth+1)
+				c.flattenErrors(obj, field, s, depth+1)
 			} else {
-				c.flattenErrors(out, field+"["+strconv.Itoa(i)+"]", el, depth+1)
+				c.flattenErrors(obj, field+"["+strconv.Itoa(i)+"]", el, depth+1)
 			}
 		}
 	case map[string]any:
@@ -705,7 +716,7 @@ func (c *Client) flattenErrors(out *[]FieldError, field string, v any, depth int
 			default:
 				name += "." + k
 			}
-			c.flattenErrors(out, name, x[k], depth+1)
+			c.flattenErrors(obj, name, x[k], depth+1)
 		}
 	case nil:
 	default:

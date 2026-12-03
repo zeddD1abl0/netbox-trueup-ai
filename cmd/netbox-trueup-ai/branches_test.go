@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -396,6 +398,56 @@ func TestNetBoxCheckBranchWithoutAType(t *testing.T) {
 	}
 	if strings.Contains(runCLI(t, nil, branchingEnv(t, nb), "netbox", "check").stdout, "IN BRANCH") {
 		t.Errorf("netbox check in main has an IN BRANCH column")
+	}
+}
+
+// When what the branch holds can't be read, IN BRANCH is unknown as well as
+// ADD and CHANGE, and the check exits with 5. When the branch stops being
+// ready while it is checked, nothing checked stands, and the check fails
+// with 1.
+func TestNetBoxCheckBranchWriteCheckFails(t *testing.T) {
+	t.Parallel()
+	nb := checking(branchingNetBox(t))
+	nb.onBranchable = func(w http.ResponseWriter) bool {
+		w.WriteHeader(http.StatusNotFound)
+		return true
+	}
+	r := runCLI(t, nil, branchingEnv(t, nb), "netbox", "check", "--branch", "lab")
+	if r.code != exitCannotWrite || !strings.Contains(r.stderr, "Error: couldn't check what the token can write: ") {
+		t.Errorf("exit code %d, stderr %q", r.code, r.stderr)
+	}
+	for _, row := range []string{
+		"\ndcim.manufacturer               /api/dcim/manufacturers/                  yes   ?    ?       ?\n",
+		"\nnetbox_branching.branch         /api/plugins/branching/branches/          yes   -    -       -\n",
+	} {
+		if !strings.Contains(r.stdout, row) {
+			t.Errorf("netbox check --branch printed:\n%s\nwant the row %q", r.stdout, row)
+		}
+	}
+
+	merging := checking(branchingNetBox(t))
+	merging.onBranchable = func(http.ResponseWriter) bool {
+		merging.setBranchStatus("abcd1234", "merging")
+		return false
+	}
+	r = runCLI(t, nil, branchingEnv(t, merging), "netbox", "check", "--branch", "lab")
+	if r.code != exitFailure || r.stdout != "" ||
+		!strings.HasPrefix(r.stderr, "Error: check what the token can write: ") ||
+		!strings.Contains(r.stderr, "'netbox-trueup-ai netbox branches --all' shows its status") {
+		t.Errorf("exit code %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
+	}
+
+	// Nor does anything stand when the check is stopped.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := checking(branchingNetBox(t))
+	stopped.onBranchable = func(http.ResponseWriter) bool {
+		cancel()
+		return false
+	}
+	r = runCLIIn(t, ctx, nil, func(*app) {}, branchingEnv(t, stopped), "netbox", "check", "--branch", "lab")
+	if r.code != exitFailure || r.stdout != "" || !strings.HasPrefix(r.stderr, "Error: check what the token can write: ") {
+		t.Errorf("stopped: exit code %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
 	}
 }
 

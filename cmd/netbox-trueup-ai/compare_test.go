@@ -56,6 +56,9 @@ type compareNetBox struct {
 	// unbranched are the object types netbox-branching's
 	// branchable-models leaves out, as its exempt_models does.
 	unbranched []string
+	// onBranchable, if set, runs before branchable-models is answered,
+	// and answers it instead if it returns true.
+	onBranchable func(w http.ResponseWriter) bool
 
 	// allowOptions lets a test send OPTIONS, as netbox check does: the
 	// answer lists the token as able to add and change every object type
@@ -192,6 +195,9 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			answer(http.StatusOK, optionsAnswer(r.URL.Path, f.cantAdd, f.cantChange))
 			return
 		case r.URL.Path == "/api/plugins/branching/branchable-models/" && f.plugins != nil:
+			if f.onBranchable != nil && f.onBranchable(w) {
+				return
+			}
 			// Unpaginated, as netbox-branching's BranchableModelsView gives
 			// it, and readable by any authenticated user.
 			models := []map[string]any{}
