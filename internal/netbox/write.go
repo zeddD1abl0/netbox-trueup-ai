@@ -184,7 +184,7 @@ func (e *WriteError) Error() string {
 			fmt.Fprintf(&b, "; NetBox made no change to %s", what)
 		}
 	case Uncertain:
-		fmt.Fprintf(&b, "; NetBox may have made the change to %s: re-read it rather than write it again", what)
+		fmt.Fprintf(&b, "; NetBox may have made the change to %s, or may still be making it: re-read it rather than write it again", what)
 	}
 	e.writeObjects(&b)
 	return b.String()

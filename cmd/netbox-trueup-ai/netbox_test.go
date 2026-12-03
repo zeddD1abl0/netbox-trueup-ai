@@ -157,11 +157,15 @@ func TestNetBoxCheckJSON(t *testing.T) {
 		denied: denied, cantAdd: cantAdd, cantChange: cantChange,
 	}.serve(t)
 	r := runCLI(t, nil, checkEnv(t, srv, checkToken), "netbox", "check", "-o", "json")
-	// What the token can't read is reported first.
+	// What the token can't read decides the exit code, and comes first,
+	// with what it can't write after it, so that one run says all there is
+	// to fix.
 	if r.code != exitCannotRead {
 		t.Errorf("exit code = %d, want %d\nstderr: %s", r.code, exitCannotRead, r.stderr)
 	}
-	wantErr := "Error: the token can't read 2 of the 11 object types TrueUp reads: grant its user the view permission on dcim.devicetype, dcim.frontporttemplate\n"
+	wantErr := "Error: the token can't read 2 of the 11 object types TrueUp reads: grant its user the view permission on dcim.devicetype, dcim.frontporttemplate; " +
+		"the token can't add or change some of the 11 object types TrueUp writes: grant its user the add permission on dcim.manufacturer, " +
+		"and the change permission on dcim.manufacturer, dcim.interfacetemplate\n"
 	if r.stderr != wantErr {
 		t.Errorf("stderr = %q, want %q", r.stderr, wantErr)
 	}

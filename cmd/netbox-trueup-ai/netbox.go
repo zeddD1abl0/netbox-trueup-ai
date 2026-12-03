@@ -90,12 +90,16 @@ Exit codes:
 			if err != nil {
 				return err
 			}
+			problems := result.writeProblems()
 			if denied := result.denied(); len(denied) > 0 {
-				return outcomeError{code: exitCannotRead, err: fmt.Errorf(
+				// What it can't write too, so that one run says all there
+				// is to fix.
+				problems = append([]string{fmt.Sprintf(
 					"the token can't read %d of the %d object types TrueUp reads: grant its user the view permission on %s",
-					len(denied), len(result.ObjectTypes), strings.Join(denied, ", "))}
+					len(denied), len(result.ObjectTypes), strings.Join(denied, ", "))}, problems...)
+				return outcomeError{code: exitCannotRead, err: errors.New(strings.Join(problems, "; "))}
 			}
-			if problems := result.writeProblems(); len(problems) > 0 {
+			if len(problems) > 0 {
 				return outcomeError{code: exitCannotWrite, err: errors.New(strings.Join(problems, "; "))}
 			}
 			return nil

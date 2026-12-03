@@ -137,10 +137,11 @@ func (c *Client) CheckWrite(ctx context.Context, types []ObjectType) ([]WriteChe
 // notFromNetBox reports whether the answer that made a request fail, whose
 // header is h if it was read, didn't come from NetBox, which gives
 // API-Version with every answer of its API: a proxy in front of it may answer
-// OPTIONS itself.
+// OPTIONS itself. A gateway's error that a later attempt might not get, such
+// as a 502 while NetBox restarts, says nothing of how it treats OPTIONS.
 func notFromNetBox(h http.Header, err error) bool {
 	if se, ok := errors.AsType[*StatusError](err); ok {
-		return se.APIVersion == ""
+		return se.APIVersion == "" && !retryableStatus(se.StatusCode)
 	}
 	return h != nil && h.Get("API-Version") == ""
 }

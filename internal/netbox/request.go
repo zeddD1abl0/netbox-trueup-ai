@@ -155,7 +155,7 @@ func (c *Client) read(ctx context.Context, method, path string, query url.Values
 		if waitErr != nil {
 			return nil, waitErr
 		}
-		c.log.Warn("retrying a NetBox request", "path", path, "retry", retry+1, "retries", c.retries, "after", wait, "error", err.Error())
+		c.log.Warn("retrying a NetBox request", "method", method, "path", path, "retry", retry+1, "retries", c.retries, "after", wait, "error", err.Error())
 		if sleepErr := c.sleep(ctx, wait); sleepErr != nil {
 			return nil, fmt.Errorf("%w; interrupted while waiting to try again: %w", err, sleepErr)
 		}

@@ -729,7 +729,7 @@ func TestWriteOutcomes(t *testing.T) {
 			}
 			phrase := map[Outcome]string{
 				Refused:   "; NetBox made no change to a new dcim.manufacturer",
-				Uncertain: "; NetBox may have made the change to a new dcim.manufacturer: re-read it rather than write it again",
+				Uncertain: "; NetBox may have made the change to a new dcim.manufacturer, or may still be making it: re-read it rather than write it again",
 			}[tt.want]
 			if !strings.Contains(err.Error(), phrase) {
 				t.Errorf("error = %v, want one with %q", err, phrase)
@@ -1468,6 +1468,9 @@ func TestCanWrite(t *testing.T) {
 		{name: "a proxy's refusal", answer: func(f *fakeNetBox, w http.ResponseWriter) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}, wantErr: "405 Method Not Allowed; the answer has no API-Version header, so a proxy or firewall in front of NetBox may have given it; anything in front of NetBox must pass OPTIONS on to it"},
+		{name: "a gateway's error, as NetBox restarts", answer: func(f *fakeNetBox, w http.ResponseWriter) {
+			w.WriteHeader(http.StatusBadGateway)
+		}, wantErr: "502 Bad Gateway"},
 		{name: "a proxy's answer", answer: func(f *fakeNetBox, w http.ResponseWriter) {
 			w.WriteHeader(http.StatusNoContent)
 		}, wantErr: "not JSON: is netbox.url the address of NetBox itself?; anything in front of NetBox must pass OPTIONS on to it"},
