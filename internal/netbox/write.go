@@ -303,7 +303,7 @@ func CheckChangelogMessage(msg string) error {
 // __init__.py). The client checks them before sending one in If-Match, which
 // NetBox splits at commas.
 // requestIDPattern is the X-Request-ID NetBox gives, a UUID as Python's str
-// writes it (RequestIDMiddleware in netbox/netbox/middleware.py).
+// writes it (CoreMiddleware.__call__ in netbox/netbox/middleware.py).
 var requestIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 var etagPattern = regexp.MustCompile(`^W/"[\x21\x23-\x2b\x2d-\x7e]{1,64}"$`)
