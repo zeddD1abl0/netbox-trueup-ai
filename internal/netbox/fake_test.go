@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -31,9 +33,11 @@ const (
 )
 
 // fakeNetBox stands in for NetBox 4.7 in unit tests. It serves /api/status/,
-// /api/authentication-check/, and cursor-paginated listings of objects, as
-// NetBoxPagination does, and records every request. Any method but GET fails
-// the test: the client must never send one.
+// /api/authentication-check/, cursor-paginated listings of objects, as
+// NetBoxPagination does, and OPTIONS on their endpoints, and records every
+// request. With writable set, it creates and updates objects too, as
+// NetBox's API does; without it, any method but GET and OPTIONS fails the
+// test, since only a client made to write may send one.
 type fakeNetBox struct {
 	t   *testing.T
 	srv *httptest.Server
@@ -51,15 +55,43 @@ type fakeNetBox struct {
 	branches      map[string]string           // netbox-branching's branches, by schema ID, to their status
 	objects       map[string][]map[string]any // by endpoint, in ID order
 	denied        map[string]bool             // endpoints that answer 403
+	// writable lets the client write: POST and PATCH on the endpoints the
+	// fake holds objects at.
+	writable bool
+	// cantAdd and cantChange are endpoints whose objects the token may not
+	// add or change: OPTIONS leaves POST or PUT out of its actions, and a
+	// write answers 403.
+	cantAdd, cantChange map[string]bool
+	// branchable are the models netbox-branching branches, such as
+	// dcim.manufacturer, which its branchable-models endpoint lists unless
+	// nil.
+	branchable []string
+	// clock is the time of the next write, which moves on by half a second
+	// with each, and zone the time zone objects' times are given in, as
+	// NetBox's TIME_ZONE sets it.
+	clock time.Time
+	zone  *time.Location
 	// handle, if set, answers a request first; it returns false to leave
 	// the request to the fake.
 	handle func(w http.ResponseWriter, r *http.Request) bool
 
 	requests []request
+	// changes are what writes changed, as NetBox's change log records them.
+	changes []change
+}
+
+// change is one object a write changed, as NetBox's ObjectChange records it.
+type change struct {
+	action   string // create or update
+	endpoint string
+	id       int64
+	message  string // the request's changelog_message
+	branch   string // X-NetBox-Branch, or empty for main
 }
 
 // request is what the fake recorded of one request.
 type request struct {
+	method        string
 	path          string
 	query         url.Values
 	authorization string
@@ -69,6 +101,10 @@ type request struct {
 	// was one.
 	branch    string
 	hasBranch bool
+	// What a write sent.
+	body        []byte
+	contentType string
+	ifMatch     string
 }
 
 // omitted, as a fake's plugins, leaves plugins out of /api/status/.
@@ -86,6 +122,10 @@ func newFake(t *testing.T) *fakeNetBox {
 		denied:        map[string]bool{},
 		plugins:       map[string]any{},
 		branches:      map[string]string{},
+		cantAdd:       map[string]bool{},
+		cantChange:    map[string]bool{},
+		clock:         time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+		zone:          time.UTC,
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
@@ -93,17 +133,37 @@ func newFake(t *testing.T) *fakeNetBox {
 }
 
 func (f *fakeNetBox) serve(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		f.t.Errorf("the client sent %s %s, but it must only ever send GET", r.Method, r.URL.Path)
+	// The whole body first, so that a handler that never answers doesn't
+	// leave the client blocked sending it.
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		f.t.Errorf("fake NetBox: read the request's body: %v", err)
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	f.mu.Lock()
+	writable := f.writable
+	f.mu.Unlock()
+	switch r.Method {
+	case http.MethodGet, http.MethodOptions:
+	case http.MethodPost, http.MethodPatch:
+		if !writable {
+			f.t.Errorf("the client sent %s %s, but this test doesn't let it write", r.Method, r.URL.Path)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+	default:
+		f.t.Errorf("the client sent %s %s, but it never sends %s", r.Method, r.URL.Path, r.Method)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	_, hasBranch := r.Header[http.CanonicalHeaderKey(branchHeader)]
 	f.mu.Lock()
 	f.requests = append(f.requests, request{
-		path: r.URL.Path, query: r.URL.Query(), authorization: r.Header.Get("Authorization"),
+		method: r.Method, path: r.URL.Path, query: r.URL.Query(), authorization: r.Header.Get("Authorization"),
 		accept: r.Header.Get("Accept"), userAgent: r.Header.Get("User-Agent"),
 		branch: r.Header.Get(branchHeader), hasBranch: hasBranch,
+		body: body, contentType: r.Header.Get("Content-Type"), ifMatch: r.Header.Get("If-Match"),
 	})
 	handle := f.handle
 	f.mu.Unlock()
@@ -144,6 +204,22 @@ func (f *fakeNetBox) serve(w http.ResponseWriter, r *http.Request) {
 		f.writeJSON(w, http.StatusForbidden, map[string]any{"detail": "Invalid v2 token"})
 	case r.URL.Path == authCheckPath:
 		f.writeJSON(w, http.StatusOK, map[string]any{"id": 1, "username": "trueup"})
+	case r.Method == http.MethodOptions && f.objects[r.URL.Path] != nil:
+		f.options(w, r)
+	case r.Method == http.MethodPost && f.objects[r.URL.Path] != nil:
+		f.create(w, r, body)
+	case r.Method == http.MethodPatch:
+		f.update(w, r, body)
+	case r.Method != http.MethodGet:
+		f.writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not found."})
+	case r.URL.Path == branchablePath && f.branchable != nil:
+		// Unpaginated, as netbox-branching gives it.
+		models := []map[string]any{}
+		for _, label := range f.branchable {
+			app, model, _ := strings.Cut(label, ".")
+			models = append(models, map[string]any{"app_label": app, "model": model, "verbose_name": model, "verbose_name_plural": model + "s"})
+		}
+		f.writeJSON(w, http.StatusOK, models)
 	case f.denied[r.URL.Path]:
 		f.writeJSON(w, http.StatusForbidden, map[string]any{"detail": "You do not have permission to perform this action."})
 	case f.objects[r.URL.Path] != nil:
@@ -151,6 +227,217 @@ func (f *fakeNetBox) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		f.writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not found."})
 	}
+}
+
+// options answers OPTIONS on a list endpoint as NetBox does, needing no
+// permission but an authenticated user's: its actions hold POST if the token
+// may add the objects, PUT if it may change them, and are left out if it may
+// do neither (BulkOperationMetadata.determine_actions in
+// netbox/netbox/api/metadata.py, and REST framework's SimpleMetadata).
+func (f *fakeNetBox) options(w http.ResponseWriter, r *http.Request) {
+	actions := map[string]any{}
+	if !f.cantAdd[r.URL.Path] {
+		actions[http.MethodPost] = map[string]any{"name": map[string]any{"type": "string", "required": true}}
+	}
+	if !f.cantChange[r.URL.Path] {
+		actions[http.MethodPut] = map[string]any{"name": map[string]any{"type": "string", "required": false}}
+	}
+	answer := map[string]any{
+		"name": "Object List", "description": "",
+		"renders": []string{"application/json", "text/html"},
+		"parses":  []string{"application/json", "multipart/form-data"},
+	}
+	if len(actions) > 0 {
+		answer["actions"] = actions
+	}
+	f.writeJSON(w, http.StatusOK, answer)
+}
+
+// create answers a POST of one object, or of a list of them, as NetBox does:
+// it refuses without the add permission, and creates all or none, requiring
+// a name that no other object at the endpoint has. A refused bulk create has
+// an error for each object it refused, by index (BulkCreateModelMixin in
+// netbox/netbox/api/viewsets/mixins.py).
+func (f *fakeNetBox) create(w http.ResponseWriter, r *http.Request, body []byte) {
+	endpoint := r.URL.Path
+	if f.cantAdd[endpoint] {
+		f.writeJSON(w, http.StatusForbidden, map[string]any{"detail": "You do not have permission to perform this action."})
+		return
+	}
+	var doc any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		f.writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "JSON parse error - " + err.Error()})
+		return
+	}
+	_, bulk := doc.([]any)
+	var items []any
+	if bulk {
+		items, _ = doc.([]any)
+	} else {
+		items = []any{doc}
+	}
+	taken := map[string]bool{}
+	for _, o := range f.objects[endpoint] {
+		name, _ := o["name"].(string)
+		taken[name] = true
+	}
+	var refused []map[string]any
+	var objects []map[string]any
+	var messages []string
+	for i, item := range items {
+		fields, ok := item.(map[string]any)
+		errs := map[string]any{}
+		switch name, _ := fields["name"].(string); {
+		case !ok:
+			errs["non_field_errors"] = []string{"Invalid data. Expected a dictionary, but got list."}
+		case name == "":
+			errs["name"] = []string{"This field is required."}
+		case taken[name]:
+			errs["name"] = []string{"object with this name already exists."}
+		default:
+			taken[name] = true
+		}
+		if len(errs) > 0 {
+			refused = append(refused, map[string]any{"index": i, "errors": errs})
+			continue
+		}
+		msg, _ := fields["changelog_message"].(string)
+		messages = append(messages, msg)
+		obj := maps.Clone(fields)
+		delete(obj, "changelog_message")
+		objects = append(objects, obj)
+	}
+	switch {
+	case len(refused) > 0 && bulk:
+		f.writeJSON(w, http.StatusBadRequest, map[string]any{
+			"detail": fmt.Sprintf("%d of %d objects could not be created.", len(refused), len(items)),
+			"errors": refused,
+		})
+		return
+	case len(refused) > 0:
+		f.writeJSON(w, http.StatusBadRequest, refused[0]["errors"])
+		return
+	}
+	next := int64(1)
+	if n := len(f.objects[endpoint]); n > 0 {
+		next, _ = f.objects[endpoint][n-1]["id"].(int64)
+		next++
+	}
+	answers := make([]map[string]any, 0, len(objects))
+	for i, obj := range objects {
+		id := next + int64(i)
+		now := f.tick()
+		obj["id"], obj["url"], obj["created"], obj["last_updated"] = id, "http://netbox.example.com"+endpoint+strconv.FormatInt(id, 10)+"/", now, now
+		f.objects[endpoint] = append(f.objects[endpoint], obj)
+		f.changes = append(f.changes, change{action: "create", endpoint: endpoint, id: id, message: messages[i], branch: r.Header.Get(branchHeader)})
+		answers = append(answers, f.render(obj))
+	}
+	if bulk {
+		f.writeJSON(w, http.StatusCreated, answers)
+		return
+	}
+	w.Header().Set("ETag", f.etag(objects[0]))
+	f.writeJSON(w, http.StatusCreated, answers[0])
+}
+
+// update answers a PATCH of one object, at its endpoint and ID, as NetBox
+// does: it refuses without the change permission, refuses with 412 and the
+// object's ETag if If-Match names none of the object's ETags, and requires
+// that a name it changes be unique (NetBoxModelViewSet.update in
+// netbox/netbox/api/viewsets/__init__.py).
+func (f *fakeNetBox) update(w http.ResponseWriter, r *http.Request, body []byte) {
+	trimmed := strings.TrimSuffix(r.URL.Path, "/")
+	slash := strings.LastIndex(trimmed, "/")
+	endpoint := trimmed[:slash+1]
+	id, err := strconv.ParseInt(trimmed[slash+1:], 10, 64)
+	if err != nil || f.objects[endpoint] == nil || !strings.HasSuffix(r.URL.Path, "/") {
+		f.writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not found."})
+		return
+	}
+	if f.cantChange[endpoint] {
+		f.writeJSON(w, http.StatusForbidden, map[string]any{"detail": "You do not have permission to perform this action."})
+		return
+	}
+	i := slices.IndexFunc(f.objects[endpoint], func(o map[string]any) bool { return o["id"] == id })
+	if i < 0 {
+		f.writeJSON(w, http.StatusNotFound, map[string]any{"detail": "No Object matches the given query."})
+		return
+	}
+	obj := f.objects[endpoint][i]
+	if ifMatch := r.Header.Get("If-Match"); ifMatch != "" {
+		etag := f.etag(obj)
+		matched := false
+		for _, tag := range strings.Split(ifMatch, ",") {
+			if tag = strings.TrimSpace(tag); tag == "*" || tag == etag {
+				matched = true
+			}
+		}
+		if !matched {
+			w.Header().Set("ETag", etag)
+			f.writeJSON(w, http.StatusPreconditionFailed, map[string]any{"detail": "Precondition failed."})
+			return
+		}
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
+		f.writeJSON(w, http.StatusBadRequest, map[string]any{"non_field_errors": []string{"Invalid data. Expected a dictionary."}})
+		return
+	}
+	if name, ok := fields["name"].(string); ok {
+		for _, o := range f.objects[endpoint] {
+			if o["name"] == name && o["id"] != id {
+				f.writeJSON(w, http.StatusBadRequest, map[string]any{"name": []string{"object with this name already exists."}})
+				return
+			}
+		}
+	}
+	msg, _ := fields["changelog_message"].(string)
+	delete(fields, "changelog_message")
+	maps.Copy(obj, fields)
+	obj["last_updated"] = f.tick()
+	f.changes = append(f.changes, change{action: "update", endpoint: endpoint, id: id, message: msg, branch: r.Header.Get(branchHeader)})
+	w.Header().Set("ETag", f.etag(obj))
+	f.writeJSON(w, http.StatusOK, f.render(obj))
+}
+
+// tick returns the time of a write, and moves the clock on.
+func (f *fakeNetBox) tick() time.Time {
+	now := f.clock
+	f.clock = f.clock.Add(500 * time.Millisecond)
+	return now
+}
+
+// etag is NetBox's ETag for obj: W/ and its last_updated, or its created, as
+// Python's isoformat gives it in UTC, without a fraction of a second if it is
+// zero (ETagMixin._get_etag in netbox/netbox/api/viewsets/__init__.py). An
+// object without either has none.
+func (f *fakeNetBox) etag(obj map[string]any) string {
+	t, ok := obj["last_updated"].(time.Time)
+	if !ok {
+		if t, ok = obj["created"].(time.Time); !ok {
+			return ""
+		}
+	}
+	iso := strings.TrimSuffix(t.UTC().Format("2006-01-02T15:04:05.000000"), ".000000")
+	return `W/"` + iso + `+00:00"`
+}
+
+// render returns obj as NetBox's API gives it: times as REST framework's
+// DateTimeField gives them, Python's isoformat in NetBox's time zone, with Z
+// for UTC.
+func (f *fakeNetBox) render(obj map[string]any) map[string]any {
+	out := maps.Clone(obj)
+	for k, v := range out {
+		if t, ok := v.(time.Time); ok {
+			t = t.In(f.zone)
+			iso := strings.TrimSuffix(t.Format("2006-01-02T15:04:05.000000"), ".000000") + t.Format("-07:00")
+			if strings.HasSuffix(iso, "+00:00") {
+				iso = strings.TrimSuffix(iso, "+00:00") + "Z"
+			}
+			out[k] = iso
+		}
+	}
+	return out
 }
 
 // list answers as NetBoxPagination does in cursor mode: objects with IDs from
@@ -171,7 +458,7 @@ func (f *fakeNetBox) list(w http.ResponseWriter, r *http.Request) {
 	var results []map[string]any
 	for _, obj := range f.objects[r.URL.Path] {
 		if id, _ := obj["id"].(int64); id >= start && f.matches(obj, q) && len(results) < limit {
-			results = append(results, obj)
+			results = append(results, f.render(obj))
 		}
 	}
 	var next any
@@ -279,6 +566,13 @@ func (f *fakeNetBox) add(endpoint string, ids []int64, fields func(id int64) map
 	slices.SortFunc(f.objects[endpoint], func(a, b map[string]any) int {
 		return cmp.Compare(a["id"].(int64), b["id"].(int64)) //nolint:forcetypeassert // the fake stores int64 IDs
 	})
+}
+
+// written returns the changes writes made so far.
+func (f *fakeNetBox) written() []change {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.changes)
 }
 
 func (f *fakeNetBox) recorded() []request {

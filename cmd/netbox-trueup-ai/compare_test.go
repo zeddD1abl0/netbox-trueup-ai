@@ -22,6 +22,7 @@ import (
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/compare"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/format"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/model"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/model/dcim"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store/engine"
 )
@@ -52,11 +53,21 @@ type compareNetBox struct {
 	branches            []map[string]any
 	branchManufacturers []map[string]any
 	branchDeviceTypes   []map[string]any
+	// unbranched are the object types netbox-branching's
+	// branchable-models leaves out, as its exempt_models does.
+	unbranched []string
+
+	// allowOptions lets a test send OPTIONS, as netbox check does: the
+	// answer lists the token as able to add and change every object type
+	// but the endpoints in cantAdd and cantChange. Any other method but GET
+	// fails the test.
+	allowOptions        bool
+	cantAdd, cantChange []string
 
 	mu      sync.Mutex
-	queries map[string][]url.Values // by path
+	queries map[string][]url.Values // by path, or "OPTIONS " and the path
 	// branchHeaders holds each request's X-NetBox-Branch header, or "main"
-	// for none, by path.
+	// for none, by path, or "OPTIONS " and the path.
 	branchHeaders map[string][]string
 }
 
@@ -117,7 +128,8 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 		queries: map[string][]url.Values{}, branchHeaders: map[string][]string{},
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
+		options := r.Method == http.MethodOptions && f.allowOptions
+		if r.Method != http.MethodGet && !options {
 			t.Errorf("compare sent %s %s", r.Method, r.URL.Path)
 		}
 		answer := func(status int, v any) {
@@ -132,9 +144,13 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 		if inBranch {
 			header = strings.Join(branch, ",")
 		}
+		key := r.URL.Path
+		if options {
+			key = "OPTIONS " + key
+		}
 		f.mu.Lock()
-		f.queries[r.URL.Path] = append(f.queries[r.URL.Path], q)
-		f.branchHeaders[r.URL.Path] = append(f.branchHeaders[r.URL.Path], header)
+		f.queries[key] = append(f.queries[key], q)
+		f.branchHeaders[key] = append(f.branchHeaders[key], header)
 		status := f.branchStatus(header)
 		manufacturers, deviceTypes := f.manufacturers, f.deviceTypes
 		if inBranch {
@@ -168,6 +184,24 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			return
 		case r.URL.Path == "/api/authentication-check/":
 			answer(http.StatusOK, map[string]any{"username": "trueup"})
+			return
+		case options:
+			if !strings.HasPrefix(r.URL.Path, "/api/dcim/") {
+				t.Errorf("netbox check sent OPTIONS %s", r.URL.Path)
+			}
+			answer(http.StatusOK, optionsAnswer(r.URL.Path, f.cantAdd, f.cantChange))
+			return
+		case r.URL.Path == "/api/plugins/branching/branchable-models/" && f.plugins != nil:
+			// Unpaginated, as netbox-branching's BranchableModelsView gives
+			// it, and readable by any authenticated user.
+			models := []map[string]any{}
+			for _, s := range dcim.Specs() {
+				if s.Endpoint != "" && !slices.Contains(f.unbranched, s.Type) {
+					app, model, _ := strings.Cut(s.Type, ".")
+					models = append(models, map[string]any{"app_label": app, "model": model})
+				}
+			}
+			answer(http.StatusOK, models)
 			return
 		case slices.Contains(f.denied, r.URL.Path):
 			answer(http.StatusForbidden, map[string]any{"detail": "You do not have permission to perform this action."})

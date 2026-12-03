@@ -2,7 +2,9 @@ package netbox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 )
@@ -39,6 +41,20 @@ func (c *Client) CheckRead(ctx context.Context, types []ObjectType) ([]ReadCheck
 		})
 	}
 	wg.Wait()
+	if err := failures(errs); err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(results, func(r ReadCheck) bool { return !r.Readable }) {
+		if _, err := c.checkToken(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return results, nil
+}
+
+// failures returns the first of errs that isn't nil, saying how many others
+// failed too, or nil if none failed.
+func failures(errs []error) error {
 	var first error
 	failed := 0
 	for _, err := range errs {
@@ -51,16 +67,85 @@ func (c *Client) CheckRead(ctx context.Context, types []ObjectType) ([]ReadCheck
 	}
 	switch {
 	case failed > 2:
-		return nil, fmt.Errorf("%w (and %d other object types failed too)", first, failed-1)
+		return fmt.Errorf("%w (and %d other object types failed too)", first, failed-1)
 	case failed == 2:
-		return nil, fmt.Errorf("%w (and 1 other object type failed too)", first)
-	case first != nil:
-		return nil, first
+		return fmt.Errorf("%w (and 1 other object type failed too)", first)
+	default:
+		return first
 	}
-	if slices.ContainsFunc(results, func(r ReadCheck) bool { return !r.Readable }) {
-		if _, err := c.checkToken(ctx); err != nil {
+}
+
+// WriteCheck says whether the token may add and change one object type, and
+// for a client bound to a branch, whether the branch holds it.
+type WriteCheck struct {
+	Type ObjectType
+	// CanAdd and CanChange say whether NetBox lets the token create objects of
+	// the type, and change them (CanWrite).
+	CanAdd, CanChange bool
+	// Branched says, for a client bound to a branch, whether netbox-branching
+	// branches the type: TrueUp doesn't write a type it doesn't in the branch,
+	// since NetBox would write it to main. On main it is always true.
+	Branched bool
+}
+
+// CheckWrite checks, for each type, whether the token may add and change it
+// (see CanWrite), and for a client bound to a branch, whether the branch
+// holds it, and returns the results in the same order. It writes nothing. If
+// any type fails, its error is returned, saying how many others failed too,
+// instead of the results.
+func (c *Client) CheckWrite(ctx context.Context, types []ObjectType) ([]WriteCheck, error) {
+	branched := map[string]bool{}
+	if c.branch != nil {
+		var err error
+		if branched, err = c.branched(ctx); err != nil {
 			return nil, err
 		}
 	}
+	results := make([]WriteCheck, len(types))
+	errs := make([]error, len(types))
+	var wg sync.WaitGroup
+	for i, t := range types {
+		// The client's slots cap how many of these are in flight.
+		wg.Go(func() {
+			add, change, err := c.CanWrite(ctx, t.Endpoint)
+			results[i] = WriteCheck{Type: t, CanAdd: add, CanChange: change, Branched: c.branch == nil || branched[t.Name]}
+			errs[i] = err
+		})
+	}
+	wg.Wait()
+	if err := failures(errs); err != nil {
+		return nil, err
+	}
 	return results, nil
+}
+
+// CanWrite reports whether the token may add and change the objects at
+// endpoint, without writing: it asks with OPTIONS, which needs no permission
+// but an authenticated user's, and NetBox's answer lists, as actions, POST
+// only if the token may add the objects, and PUT only if it may change them
+// (BulkOperationMetadata.determine_actions in netbox/netbox/api/metadata.py).
+// Either needs the permission on the model and a token whose write_enabled
+// is on (TokenPermissions in netbox/netbox/api/authentication.py). A
+// permission with constraints counts as one, although the token may then
+// write only some objects, as CanRead counts one.
+func (c *Client) CanWrite(ctx context.Context, endpoint string) (add, change bool, err error) {
+	if err := checkListing(endpoint, nil); err != nil {
+		return false, false, err
+	}
+	var meta struct {
+		Actions json.RawMessage `json:"actions"`
+	}
+	if _, err := c.read(ctx, http.MethodOptions, endpoint, nil, &meta); err != nil {
+		return false, false, err
+	}
+	if len(meta.Actions) == 0 {
+		return false, false, nil // no actions at all, as NetBox leaves them out
+	}
+	var actions map[string]json.RawMessage // nil for null
+	if err := json.Unmarshal(meta.Actions, &actions); err != nil {
+		return false, false, fmt.Errorf("OPTIONS %s: the answer's actions aren't a JSON object", endpoint)
+	}
+	_, add = actions[http.MethodPost]
+	_, change = actions[http.MethodPut]
+	return add, change, nil
 }

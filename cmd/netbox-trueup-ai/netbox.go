@@ -32,20 +32,25 @@ func newNetBoxCheckCommand(a *app) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "check",
-		Short: "Check that TrueUp can work with NetBox, and read all it needs",
+		Short: "Check that TrueUp can work with NetBox, and read and write all it needs",
 		Long: `Connect to NetBox and check that it runs a release TrueUp supports
 (NetBox ` + netbox.SupportedVersion + `) and accepts the token. Then check that the token can read
 every object type TrueUp reads: manufacturers, device types and their
 component templates, and with netbox.branching on, NetBox's branches. It
-reads at most one object of each type, and writes nothing.
+reads at most one object of each type. Then check that the token can add
+and change every object type TrueUp writes, by asking NetBox with OPTIONS,
+which writes nothing: that needs the add and change permissions on them,
+and a token whose write_enabled is on.
 
 With netbox.branching on, NetBox must have netbox-branching ` + netbox.SupportedBranching + `.x. With it off,
 NetBox having netbox-branching is a warning: TrueUp reads and writes main
-only. With --branch, every object type is read through that branch, which
-must be ready.
+only. With --branch, every object type is checked through that branch,
+which must be ready, and must hold every type TrueUp writes: a type that
+netbox-branching's exempt_models leaves in main would be written there.
 
 Exit codes:
-  0  NetBox is supported, and the token can read every object type.
+  0  NetBox is supported, and the token can read every object type, and
+     add and change every one TrueUp writes.
   1  The check couldn't be made: NetBox can't be reached, runs a release
      TrueUp doesn't support, or refuses the token; netbox.branching is on
      and NetBox hasn't netbox-branching ` + netbox.SupportedBranching + `.x; or the branch --branch
@@ -54,7 +59,12 @@ Exit codes:
   2  --branch is given with netbox.branching off, or white space alone.
   3  The configuration is invalid, or netbox.url or netbox.token isn't set.
   4  The token can't read some object types. Grant its user the view
-     permission on them. The result is printed as usual.`,
+     permission on them. The result is printed as usual.
+  5  The token can read every object type, but can't add or change some
+     that TrueUp writes, or --branch names a branch that doesn't hold some.
+     Grant its user the add and change permissions on them, and use a
+     write-enabled token. The result is printed as usual. A token for
+     compare alone needn't write.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := a.loadConfig(cmd)
@@ -84,6 +94,9 @@ Exit codes:
 				return outcomeError{code: exitCannotRead, err: fmt.Errorf(
 					"the token can't read %d of the %d object types TrueUp reads: grant its user the view permission on %s",
 					len(denied), len(result.ObjectTypes), strings.Join(denied, ", "))}
+			}
+			if problems := result.writeProblems(); len(problems) > 0 {
+				return outcomeError{code: exitCannotWrite, err: errors.New(strings.Join(problems, "; "))}
 			}
 			return nil
 		},
@@ -121,8 +134,14 @@ type checkJSON struct {
 	Branching        bool    `json:"branching"`
 	BranchingVersion *string `json:"branching_version"`
 	// Branch is the branch read through, or null for main.
-	Branch      *branchRefJSON   `json:"branch"`
-	OK          bool             `json:"ok"` // every object type is readable
+	Branch *branchRefJSON `json:"branch"`
+	// OK says the token can do all TrueUp needs: Readable and Writable.
+	OK bool `json:"ok"`
+	// Readable says every object type is readable.
+	Readable bool `json:"readable"`
+	// Writable says the token can add and change every object type TrueUp
+	// writes, and that the branch, if any, holds them all.
+	Writable    bool             `json:"writable"`
 	ObjectTypes []objectTypeJSON `json:"object_types"`
 	Warnings    []warningJSON    `json:"warnings"`
 }
@@ -131,6 +150,13 @@ type objectTypeJSON struct {
 	ObjectType string `json:"object_type"`
 	Endpoint   string `json:"endpoint"`
 	Readable   bool   `json:"readable"`
+	// CanAdd and CanChange say whether the token may add and change the
+	// type, or are null for a type TrueUp doesn't write.
+	CanAdd    *bool `json:"can_add"`
+	CanChange *bool `json:"can_change"`
+	// Branched says whether the branch checked through holds the type, or is
+	// null on main, and for a type TrueUp doesn't write.
+	Branched *bool `json:"branched"`
 }
 
 // denied returns the object types the token can't read.
@@ -144,9 +170,55 @@ func (r checkJSON) denied() []string {
 	return out
 }
 
-// checkNetBox connects to NetBox and checks what the token can read, through
-// the branch named branch, or in main if it is empty. Warnings about the
-// NetBox settings, which loadConfig has logged, are part of the result too.
+// writeProblems says what keeps TrueUp from writing every object type it
+// writes: types the token can't add or change, and types the branch doesn't
+// hold.
+func (r checkJSON) writeProblems() []string {
+	var cantAdd, cantChange, unbranched []string
+	written := 0
+	for _, t := range r.ObjectTypes {
+		if t.CanAdd == nil {
+			continue
+		}
+		written++
+		if !*t.CanAdd {
+			cantAdd = append(cantAdd, t.ObjectType)
+		}
+		if !*t.CanChange {
+			cantChange = append(cantChange, t.ObjectType)
+		}
+		if t.Branched != nil && !*t.Branched {
+			unbranched = append(unbranched, t.ObjectType)
+		}
+	}
+	var problems []string
+	if len(cantAdd) > 0 || len(cantChange) > 0 {
+		var grants []string
+		if len(cantAdd) > 0 {
+			grants = append(grants, "the add permission on "+strings.Join(cantAdd, ", "))
+		}
+		if len(cantChange) > 0 {
+			grants = append(grants, "the change permission on "+strings.Join(cantChange, ", "))
+		}
+		problem := fmt.Sprintf("the token can't add or change some of the %d object types TrueUp writes: grant its user %s",
+			written, strings.Join(grants, ", and "))
+		if len(cantAdd) == written && len(cantChange) == written {
+			problem += ". NetBox lets a token whose write_enabled is off add and change nothing, so check that too"
+		}
+		problems = append(problems, problem)
+	}
+	if len(unbranched) > 0 {
+		problems = append(problems, fmt.Sprintf(
+			"branch %q doesn't hold %s: netbox-branching's exempt_models leaves them in main, so TrueUp won't write them in the branch",
+			r.Branch.Name, strings.Join(unbranched, ", ")))
+	}
+	return problems
+}
+
+// checkNetBox connects to NetBox and checks what the token can read and
+// write, through the branch named branch, or in main if it is empty. Warnings
+// about the NetBox settings, which loadConfig has logged, are part of the
+// result too.
 func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, branch string) (checkJSON, error) {
 	c, err := connectNetBox(ctx, cfg, logger)
 	if err != nil {
@@ -161,6 +233,14 @@ func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, b
 	if err != nil {
 		return checkJSON{}, fmt.Errorf("check what the token can read: %w", err)
 	}
+	writes, err := c.CheckWrite(ctx, writeTypes())
+	if err != nil {
+		return checkJSON{}, fmt.Errorf("check what the token can write: %w", err)
+	}
+	byType := make(map[string]netbox.WriteCheck, len(writes))
+	for _, w := range writes {
+		byType[w.Type.Name] = w
+	}
 
 	info := c.Info()
 	result := checkJSON{
@@ -172,16 +252,24 @@ func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, b
 		Branching:        info.Branching,
 		BranchingVersion: optional(info.BranchingVersion),
 		Branch:           branchRef(info),
-		OK:               true,
+		Readable:         true,
+		Writable:         true,
 		ObjectTypes:      []objectTypeJSON{},
 		Warnings:         netboxWarnings(cfg, info),
 	}
 	for _, check := range checks {
-		result.ObjectTypes = append(result.ObjectTypes, objectTypeJSON{
-			ObjectType: check.Type.Name, Endpoint: check.Type.Endpoint, Readable: check.Readable,
-		})
-		result.OK = result.OK && check.Readable
+		t := objectTypeJSON{ObjectType: check.Type.Name, Endpoint: check.Type.Endpoint, Readable: check.Readable}
+		if w, ok := byType[check.Type.Name]; ok {
+			t.CanAdd, t.CanChange = &w.CanAdd, &w.CanChange
+			if info.Branch != nil {
+				t.Branched = &w.Branched
+			}
+			result.Writable = result.Writable && w.CanAdd && w.CanChange && w.Branched
+		}
+		result.ObjectTypes = append(result.ObjectTypes, t)
+		result.Readable = result.Readable && check.Readable
 	}
+	result.OK = result.Readable && result.Writable
 	return result, nil
 }
 
@@ -203,6 +291,13 @@ func readTypes(branching bool) []netbox.ObjectType {
 		types = append(types, netbox.BranchType)
 	}
 	return types
+}
+
+// writeTypes are the object types TrueUp writes, as the specs say: every type
+// with an endpoint. Port mappings are written with their front port
+// template, as rear_ports, so need no permission of their own.
+func writeTypes() []netbox.ObjectType {
+	return readTypes(false)
 }
 
 // connectNetBox connects to the NetBox the settings name, which checks its
@@ -239,20 +334,17 @@ func writeCheckText(w io.Writer, r checkJSON) error {
 	b.WriteString("\n")
 	// tabwriter keeps rows until Flush, which reports any error.
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "OBJECT TYPE\tENDPOINT\tREADABLE")
+	_, _ = fmt.Fprintln(tw, "OBJECT TYPE\tENDPOINT\tREAD\tADD\tCHANGE")
 	for _, t := range r.ObjectTypes {
-		readable := "no"
-		if t.Readable {
-			readable = "yes"
-		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\n", t.ObjectType, t.Endpoint, readable)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", t.ObjectType, t.Endpoint, yesNo(&t.Readable), yesNo(t.CanAdd), yesNo(t.CanChange))
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
 	if r.OK {
-		b.WriteString("\nThe token can read every object type TrueUp reads. Constraints on its permissions\n" +
-			"aren't checked: where they apply, TrueUp sees only the objects they allow.\n")
+		b.WriteString("\nThe token can read every object type TrueUp reads, and add and change every one\n" +
+			"it writes. Constraints on its permissions aren't checked: where they apply,\n" +
+			"TrueUp sees and writes only the objects they allow.\n")
 	}
 	if len(r.Warnings) > 0 {
 		b.WriteString("\nWarnings:\n")
@@ -264,4 +356,16 @@ func writeCheckText(w io.Writer, r checkJSON) error {
 		return fmt.Errorf("write output: %w", err)
 	}
 	return nil
+}
+
+// yesNo writes a check's result: yes, no, or - for one not made.
+func yesNo(ok *bool) string {
+	switch {
+	case ok == nil:
+		return "-"
+	case *ok:
+		return "yes"
+	default:
+		return "no"
+	}
 }

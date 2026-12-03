@@ -385,7 +385,7 @@ func TestRequestErrorsAreRedacted(t *testing.T) {
 	f := newFake(t)
 	c := newTestClient(t, f, Options{}, nil)
 	cause := &net.OpError{Op: "read", Err: errors.New("GOAWAY debug data: Bearer " + testToken)}
-	err := c.requestError(t.Context(), statusPath, cause)
+	err := c.requestError(t.Context(), http.MethodGet, statusPath, cause)
 	if strings.Contains(err.Error(), testSecret) || !strings.Contains(err.Error(), "Bearer [redacted]") {
 		t.Errorf("requestError = %q, want the token redacted", err)
 	}

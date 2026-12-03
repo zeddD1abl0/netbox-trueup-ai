@@ -130,31 +130,31 @@ A file is read when an `include` pattern matches it, or `include` isn't set, and
 
 ## Connecting to NetBox
 
-Commands that read NetBox need `netbox.url` and `netbox.token`. To check them, and what the token can read, run:
+Commands that read NetBox need `netbox.url` and `netbox.token`. To check them, and what the token can read and write, run:
 
 ```sh
 netbox-trueup-ai netbox check
 ```
 
-It connects, refuses a NetBox release other than 4.7.x ([ADR 0003](adr/0003-initial-netbox-target.md)), and confirms the token. Then it reads at most one object of each type that TrueUp reads, and writes nothing:
+It connects, refuses a NetBox release other than 4.7.x ([ADR 0003](adr/0003-initial-netbox-target.md)), and confirms the token. Then it reads at most one object of each type that TrueUp reads, and asks NetBox with `OPTIONS`, which changes nothing, whether the token may add and change each type TrueUp writes ([ADR 0039](adr/0039-write-to-netbox-once.md)). It writes nothing:
 
 ```text
 NetBox:     https://netbox.example.com, release 4.7.2 (API 4.7)
 Token:      v2, for user trueup
 
-OBJECT TYPE                     ENDPOINT                                  READABLE
-dcim.manufacturer               /api/dcim/manufacturers/                  yes
-dcim.devicetype                 /api/dcim/device-types/                   yes
-dcim.consoleporttemplate        /api/dcim/console-port-templates/         no
+OBJECT TYPE                     ENDPOINT                                  READ  ADD  CHANGE
+dcim.manufacturer               /api/dcim/manufacturers/                  yes   yes  yes
+dcim.devicetype                 /api/dcim/device-types/                   yes   yes  yes
+dcim.consoleporttemplate        /api/dcim/console-port-templates/         no    no   no
 ...
 ```
 
-- **The token.** Use a v2 token, `nbt_<key>.<token>`, for a user with the view permission on each object type listed. TrueUp only reads for now, so the token needn't be write-enabled. A permission with constraints counts as readable, but TrueUp then sees only the objects it allows. A v1 token still works with NetBox 4.7, with a warning, until NetBox 5.0 removes them.
-- **Exit codes.** 0 when the token can read every type, and 4 when it can't read some, with the result printed as usual. 1 when the check couldn't be made, such as when NetBox can't be reached, runs another release or refuses the token, 2 for `--branch` given wrongly ([Branches](#branches)), and 3 for a configuration problem ([ADR 0018](adr/0018-cli-conventions.md)).
-- **JSON.** With `--output json`, the result is one document whose fields scripts can rely on: `url`, `netbox_version`, `api_version`, `user`, `token_version`, `branching` (`netbox.branching`), `branching_version` (the netbox-branching NetBox has, or null), `branch` (the branch read through, with `id`, `name` and `schema_id`, or null for main), `ok` (whether the token can read every type), `object_types` with `object_type`, `endpoint` and `readable` for each, and `warnings`, each with `message` and, where it is about one setting, `key`.
+- **The token.** Use a v2 token, `nbt_<key>.<token>`, for a user with the view permission on each object type listed, and to write, the add and change permissions on each type with ADD and CHANGE, and a token whose `write_enabled` is on. NetBox lets a token with `write_enabled` off add and change nothing, whatever its user's permissions. Only `apply`, which comes later in milestone 2, will write: a token for comparing alone needn't be write-enabled. A permission with constraints counts as granted, but TrueUp then sees and writes only the objects it allows. A v1 token still works with NetBox 4.7, with a warning, until NetBox 5.0 removes them.
+- **Exit codes.** 0 when the token can read every type, and add and change every type TrueUp writes. 4 when it can't read some, and 5 when it can read every type but can't add or change some, or `--branch` names a branch that doesn't hold some ([Branches](#branches)); either way the result is printed as usual, and a deployment that only compares can accept 5. 1 when the check couldn't be made, such as when NetBox can't be reached, runs another release or refuses the token, 2 for `--branch` given wrongly, and 3 for a configuration problem ([ADR 0018](adr/0018-cli-conventions.md)).
+- **JSON.** With `--output json`, the result is one document whose fields scripts can rely on: `url`, `netbox_version`, `api_version`, `user`, `token_version`, `branching` (`netbox.branching`), `branching_version` (the netbox-branching NetBox has, or null), `branch` (the branch read through, with `id`, `name` and `schema_id`, or null for main), `readable` (whether the token can read every type), `writable` (whether it can add and change every type TrueUp writes, in the branch if there is one), `ok` (both), `object_types` with `object_type`, `endpoint`, `readable`, `can_add` and `can_change` (null for a type TrueUp doesn't write, such as branches) and `branched` (whether the branch holds the type, or null in main) for each, and `warnings`, each with `message` and, where it is about one setting, `key`.
 - **TLS.** TrueUp verifies NetBox's certificate against the system's trust store, and the certificates in `netbox.ca_bundle` if it is set. Nothing turns verification off. Plain `http` works, with a warning unless NetBox is on this machine.
 - **Proxies and redirects.** For an `https` NetBox, TrueUp uses the proxy that `HTTPS_PROXY` names, except for hosts in `NO_PROXY` and this machine. It never sends plain `http` through a proxy, which would see the token, so an `http` NetBox is reached directly. It never follows a redirect, so that the token can't be led elsewhere: point `netbox.url` at the address NetBox's API answers on. A reverse proxy in front of NetBox must pass the `Authorization` header on; Apache, for one, needs `WSGIPassAuthorization On`. An answer that a proxy or firewall gives instead of NetBox, without NetBox's `API-Version` header, is reported as such, never as a missing permission.
-- **Retries.** A read that fails because NetBox couldn't be reached, didn't answer within `netbox.timeout`, or answered 429, 500, 502, 503 or 504 is tried again, up to `netbox.retries` more times. The waits start at 1 second and double each time up to 30 seconds, with some randomness. When NetBox answers 429 or 503 with `Retry-After`, TrueUp waits as long as it asks, but gives up at once if that is more than a minute. Other failures, such as a certificate that doesn't verify or a TLS handshake the server refuses, aren't retried. Each retry is logged as a warning.
+- **Retries.** A read that fails because NetBox couldn't be reached, didn't answer within `netbox.timeout`, or answered 429, 500, 502, 503 or 504 is tried again, up to `netbox.retries` more times. The waits start at 1 second and double each time up to 30 seconds, with some randomness. When NetBox answers 429 or 503 with `Retry-After`, TrueUp waits as long as it asks, but gives up at once if that is more than a minute. Other failures, such as a certificate that doesn't verify or a TLS handshake the server refuses, aren't retried. Each retry is logged as a warning. A write is never retried: one NetBox may have made is read again instead ([ADR 0039](adr/0039-write-to-netbox-once.md)).
 
 ### Branches
 
@@ -170,7 +170,8 @@ netbox:
 - **Main.** With `netbox.protect_main` on, runs target branches only, and `netbox branches` doesn't list main. Comparing still reads main: `compare` without `--branch` compares with main, which is how to see what a merged branch brought.
 - **Choosing a branch.** `netbox check --branch NAME` and `compare --branch NAME` read NetBox through the branch with that name, exactly, case included, without white space at either end, as NetBox stores names. It must be ready: a branch being provisioned, synchronized, migrated or merged, or one merged or archived, can't be read, nor one that doesn't exist; either ends the command with exit code 1, and `netbox-trueup-ai netbox branches` lists those that are ready. A branch that stops being ready while a command reads it, as when someone starts merging it, ends the command too. `--branch` with `netbox.branching` off is a usage error, exit code 2.
 - **Proxies.** The branch is named in the `X-NetBox-Branch` header, which a proxy in front of NetBox must pass on. Since NetBox's answers don't say which branch they come from, TrueUp first sends one request naming a branch that can't exist, which netbox-branching refuses; if NetBox answers it instead, the header didn't reach it, and the command fails rather than read main.
-- **The token.** Finding a branch by its name, and listing branches, needs the view permission on `netbox_branching.branch`, which `netbox check` checks with branching on. A permission with constraints doesn't limit the branches the token sees: netbox-branching's list doesn't apply them. Reading objects through a branch needs the same permissions as reading them in main.
+- **The token.** Finding a branch by its name, and listing branches, needs the view permission on `netbox_branching.branch`, which `netbox check` checks with branching on. A permission with constraints doesn't limit the branches the token sees: netbox-branching's list doesn't apply them. Reading and writing objects through a branch needs the same permissions as in main.
+- **Types a branch holds.** netbox-branching writes a model its `exempt_models` setting names to main, even in a branch, against its own advice for a model related to branched ones. Before TrueUp writes in a branch, it reads the models netbox-branching branches, and refuses to write a type the branch doesn't hold. `netbox check --branch` reports such a type, as `branched: false`, and exits with 5.
 - **TrueUp's own branches.** Nothing in TrueUp creates, changes, merges or deletes a branch yet.
 
 ## Fetching sources

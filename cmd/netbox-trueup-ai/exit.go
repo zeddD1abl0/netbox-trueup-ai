@@ -22,6 +22,7 @@ const (
 	exitConfig  = 3 // the configuration is invalid or can't be read
 
 	exitCannotRead   = 4 // netbox check: the token can't read every object type TrueUp reads
+	exitCannotWrite  = 5 // netbox check: the token can't add or change every object type TrueUp writes
 	exitFetchFailed  = 4 // source fetch: some sources couldn't be fetched
 	exitListProblems = 4 // list: some sources couldn't be read, or some files are invalid
 

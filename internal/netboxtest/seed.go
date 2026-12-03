@@ -120,6 +120,13 @@ func (nb *NetBox) UserToken(ctx context.Context, username, password string) (con
 	return provisionToken(ctx, nb.URL, username, password, "netboxtest", false)
 }
 
+// UserWriteToken provisions a write-enabled v2 token for another user of
+// this NetBox, as UserToken does a read-only one: it can add and change what
+// the user's permissions allow.
+func (nb *NetBox) UserWriteToken(ctx context.Context, username, password string) (config.Secret, error) {
+	return provisionToken(ctx, nb.URL, username, password, "netboxtest", true)
+}
+
 // answerError is NetBox answering a request with another status than the one
 // wanted.
 type answerError struct {

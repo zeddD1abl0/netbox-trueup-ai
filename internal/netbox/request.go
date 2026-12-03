@@ -1,6 +1,7 @@
 package netbox
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -33,6 +34,8 @@ const maxRetryAfter = time.Minute
 // StatusError is an answer other than success, such as 403 for a token
 // without the permission to read something.
 type StatusError struct {
+	// Method is the request's method, such as GET, or empty for GET.
+	Method string
 	// Path is the request's path, such as /api/dcim/device-types/.
 	Path       string
 	StatusCode int
@@ -51,7 +54,11 @@ func (e *StatusError) Error() string {
 	if !e.FromNetBox() {
 		who = "the server"
 	}
-	msg := fmt.Sprintf("GET %s: %s answered %d %s", e.Path, who, e.StatusCode, http.StatusText(e.StatusCode))
+	method := e.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	msg := fmt.Sprintf("%s %s: %s answered %d %s", method, e.Path, who, e.StatusCode, http.StatusText(e.StatusCode))
 	if e.StatusCode >= 300 && e.StatusCode < 400 {
 		msg += fmt.Sprintf(", a redirect to %q, which TrueUp doesn't follow: set netbox.url to the address NetBox's API answers on", e.Location)
 	}
@@ -90,22 +97,45 @@ type answer struct {
 	body   []byte
 }
 
+// call is one request: its method, path and query, and for a write, its JSON
+// body and If-Match header.
+type call struct {
+	method  string
+	path    string
+	query   url.Values
+	body    []byte
+	ifMatch string
+}
+
+// write reports whether the call writes, which it does if it has a body.
+func (r call) write() bool { return r.body != nil }
+
 // getJSON sends a GET request for path, with query, and decodes NetBox's JSON
-// answer into out. It retries, up to c.retries times, a read that failed in a
-// way a later attempt might not (see transient and retryableStatus), and
-// returns the answer's header. It is the only way the client sends a
-// request, and it only ever sends GET.
+// answer into out, as read does.
 func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out any) (http.Header, error) {
-	target := c.endpoint(path, query)
+	return c.read(ctx, http.MethodGet, path, query, out)
+}
+
+// read sends a request that changes nothing, GET or OPTIONS, for path, with
+// query, and decodes NetBox's JSON answer into out. It retries, up to
+// c.retries times, a read that failed in a way a later attempt might not
+// (see transient and retryableStatus), and returns the answer's header. It
+// is the only way the client reads; writes go through write, which never
+// retries.
+func (c *Client) read(ctx context.Context, method, path string, query url.Values, out any) (http.Header, error) {
+	r := call{method: method, path: path, query: query}
 	for retry := 0; ; retry++ {
-		ans, err := c.send(ctx, path, query, target, retry+1)
+		ans, _, err := c.send(ctx, r, retry+1)
 		if err == nil && !retryableStatus(ans.status) {
-			return ans.header, c.decode(path, ans, out)
+			return ans.header, c.decode(method, path, ans, out)
 		}
-		if err == nil {
-			err = c.statusError(path, ans)
-		} else if !transient(err) {
+		switch {
+		case err == nil:
+			err = c.statusError(method, path, ans)
+		case !transient(err):
 			return nil, err
+		default:
+			ans = answer{} // only a whole answer's Retry-After counts
 		}
 		if ctx.Err() != nil {
 			if !errors.Is(err, ctx.Err()) {
@@ -139,25 +169,41 @@ func (c *Client) endpoint(path string, query url.Values) string {
 	return u.String()
 }
 
-// send makes one attempt at a GET request for target, and reads the whole
-// answer. It first waits for a free slot, so that no more than MaxRequests
-// are in flight, and gives the attempt c.timeout. An error means no whole
-// answer arrived.
-func (c *Client) send(ctx context.Context, path string, query url.Values, target string, attempt int) (ans answer, err error) {
+// send makes one attempt at a request, and reads the whole answer. It first
+// waits for a free slot, so that no more than MaxRequests are in flight, and
+// gives the attempt c.timeout. An error means no whole answer arrived; ans
+// then holds the answer's status and header if they arrived, without its
+// body. sent is false only if the request never left the client, so that
+// NetBox can't have seen it.
+func (c *Client) send(ctx context.Context, r call, attempt int) (ans answer, sent bool, err error) {
 	select {
 	case c.slots <- struct{}{}:
 	case <-ctx.Done():
-		return answer{}, fmt.Errorf("GET %s: %w", path, ctx.Err())
+		return answer{}, false, fmt.Errorf("%s %s: %w", r.method, r.path, ctx.Err())
 	}
 	defer func() { <-c.slots }()
+	// select chooses at random when both are ready.
+	if err := ctx.Err(); err != nil {
+		return answer{}, false, fmt.Errorf("%s %s: %w", r.method, r.path, err)
+	}
 
 	attemptCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, target, nil)
+	var body io.Reader
+	if r.write() {
+		body = bytes.NewReader(r.body)
+	}
+	req, err := http.NewRequestWithContext(attemptCtx, r.method, c.endpoint(r.path, r.query), body)
 	if err != nil {
-		return answer{}, fmt.Errorf("GET %s: %w", path, err)
+		return answer{}, false, fmt.Errorf("%s %s: %w", r.method, r.path, err)
 	}
 	req.Header.Set("Accept", "application/json")
+	if r.write() {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if r.ifMatch != "" {
+		req.Header.Set("If-Match", r.ifMatch)
+	}
 	req.Header.Set("User-Agent", c.userAgent)
 	if c.branch != nil {
 		req.Header.Set(branchHeader, c.branch.SchemaID)
@@ -171,44 +217,58 @@ func (c *Client) send(ctx context.Context, path string, query url.Values, target
 		if !c.log.Enabled(ctx, slog.LevelDebug) {
 			return
 		}
+		// A write's body is never logged: its changelog message names a
+		// person.
 		attrs := []any{
-			"method", http.MethodGet, "path", path, "query", cut(query.Encode()),
+			"method", r.method, "path", r.path, "query", cut(r.query.Encode()),
 			"authorization", c.scheme + " [redacted]", "attempt", attempt, "duration", time.Since(start),
+		}
+		if r.write() {
+			attrs = append(attrs, "body_bytes", len(r.body))
 		}
 		if c.branch != nil {
 			attrs = append(attrs, "branch", c.branch.SchemaID)
 		}
-		if err != nil {
-			attrs = append(attrs, "error", err.Error())
-		} else {
+		if ans.status != 0 {
 			attrs = append(attrs, "status", ans.status, "bytes", len(ans.body),
 				"request_id", cut(c.redact(ans.header.Get("X-Request-ID"))))
+		}
+		if err != nil {
+			attrs = append(attrs, "error", err.Error())
 		}
 		c.log.Debug("NetBox request", attrs...)
 	}()
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return answer{}, c.requestError(ctx, path, err)
+		return answer{}, true, c.requestError(ctx, r.method, r.path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := c.readBody(resp)
+	ans = answer{status: resp.StatusCode, header: resp.Header}
+	data, err := c.readBody(resp, r.write())
 	if err != nil {
-		return answer{}, c.requestError(ctx, path, err)
+		return ans, true, c.requestError(ctx, r.method, r.path, err)
 	}
-	return answer{status: resp.StatusCode, header: resp.Header, body: body}, nil
+	ans.body = data
+	return ans, true, nil
 }
 
-// maxErrorBody is how much of an answer other than success the client reads.
-// Its message is cut much shorter anyway, so a large error page, from a proxy
-// say, is still reported, and retried, by its status.
+// maxErrorBody is how much of an answer other than success to a read the
+// client reads. Its message is cut much shorter anyway, so a large error
+// page, from a proxy say, is still reported, and retried, by its status.
 const maxErrorBody = 64 << 10
 
 // readBody reads an answer's body, up to the size limit. Of an answer other
-// than success it reads at most maxErrorBody, and drops the rest.
-func (c *Client) readBody(resp *http.Response) ([]byte, error) {
+// than success to a read it reads at most maxErrorBody, and drops the rest.
+// Of one to a write it reads up to the size limit too, since NetBox gives an
+// error for each object of a bulk create that it refused.
+func (c *Client) readBody(resp *http.Response, write bool) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		body, err := io.ReadAll(io.LimitReader(resp.Body, min(c.maxResponse, maxErrorBody)))
+		limit := c.maxResponse
+		if !write {
+			limit = min(limit, maxErrorBody)
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 		if err != nil {
 			return nil, fmt.Errorf("read the answer: %w", err)
 		}
@@ -233,14 +293,14 @@ func (c *Client) readBody(resp *http.Response) ([]byte, error) {
 //
 // The error's text can hold what the server sent, such as an HTTP/2 GOAWAY's
 // debug data or a certificate's names, so the token is removed from it too.
-func (c *Client) requestError(ctx context.Context, path string, err error) error {
+func (c *Client) requestError(ctx context.Context, method, path string, err error) error {
 	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		err = urlErr.Err // without the URL, which errors already give as path
 	}
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		err = fmt.Errorf("GET %s: NetBox didn't answer within %s (netbox.timeout): %w", path, c.timeout, err)
+		err = fmt.Errorf("%s %s: NetBox didn't answer within %s (netbox.timeout): %w", method, path, c.timeout, err)
 	} else {
-		err = fmt.Errorf("GET %s: %w", path, err)
+		err = fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	return redactedError{err: err, text: c.redact(err.Error())}
 }
@@ -386,23 +446,32 @@ func sleep(ctx context.Context, d time.Duration) error {
 // but success is a *StatusError, or for netbox-branching refusing the
 // request's branch, a *BranchRefusedError. A successful answer must be JSON,
 // and once connected, must carry the API version that Connect saw.
-func (c *Client) decode(path string, ans answer, out any) error {
+func (c *Client) decode(method, path string, ans answer, out any) error {
 	if ans.status < 200 || ans.status > 299 {
-		if err := c.branchRefusal(path, ans); err != nil {
+		if err := c.branchRefusal(method, path, ans); err != nil {
 			return err
 		}
-		return c.statusError(path, ans)
+		return c.statusError(method, path, ans)
 	}
+	if err := c.checkSuccess(method, path, ans); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(ans.body, out); err != nil {
+		return fmt.Errorf("%s %s: decode the answer: %w", method, path, err)
+	}
+	return nil
+}
+
+// checkSuccess checks a successful answer's headers: it must be JSON, and once
+// connected, carry the API version that Connect saw.
+func (c *Client) checkSuccess(method, path string, ans answer) error {
 	if ct := ans.header.Get("Content-Type"); !isJSON(ct) {
-		return fmt.Errorf("GET %s: NetBox answered with %q, not JSON: is netbox.url the address of NetBox itself?", path, cut(c.redact(ct)))
+		return fmt.Errorf("%s %s: NetBox answered with %q, not JSON: is netbox.url the address of NetBox itself?", method, path, cut(c.redact(ct)))
 	}
 	if c.apiVersion != "" {
 		if got := ans.header.Get("API-Version"); got != c.apiVersion {
-			return fmt.Errorf("GET %s: NetBox answered with API-Version %q, not %s: was it upgraded while TrueUp was running?", path, cut(c.redact(got)), c.apiVersion)
+			return fmt.Errorf("%s %s: NetBox answered with API-Version %q, not %s: was it upgraded while TrueUp was running?", method, path, cut(c.redact(got)), c.apiVersion)
 		}
-	}
-	if err := json.Unmarshal(ans.body, out); err != nil {
-		return fmt.Errorf("GET %s: decode the answer: %w", path, err)
 	}
 	return nil
 }
@@ -412,9 +481,9 @@ func isJSON(contentType string) bool {
 	return err == nil && mediaType == "application/json"
 }
 
-func (c *Client) statusError(path string, ans answer) *StatusError {
+func (c *Client) statusError(method, path string, ans answer) *StatusError {
 	e := &StatusError{
-		Path: path, StatusCode: ans.status, Message: cut(c.redact(message(ans))),
+		Method: method, Path: path, StatusCode: ans.status, Message: cut(c.redact(message(ans))),
 		APIVersion: cut(c.redact(ans.header.Get("API-Version"))),
 	}
 	if ans.status >= 300 && ans.status < 400 {
