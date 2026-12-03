@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -718,7 +719,16 @@ func TestWriteOutcomes(t *testing.T) {
 			answer: func(f *fakeNetBox, w http.ResponseWriter) {
 				hijackAndClose(f.t, w, "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nAPI-Version: 4.7\r\nContent-Length: 500\r\n\r\n{\"id\": 4")
 			},
-			want: Uncertain, wantStatus: 201, fromNetBox: true, wantErr: "unexpected EOF",
+			want: Uncertain, wantStatus: 201, fromNetBox: true,
+			wantErr: "NetBox answered 201 Created, but its answer can't be read: POST /api/dcim/manufacturers/: read the answer: unexpected EOF",
+		},
+		{
+			name: "a gateway's answer cut short",
+			answer: func(f *fakeNetBox, w http.ResponseWriter) {
+				hijackAndClose(f.t, w, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html\r\nContent-Length: 500\r\n\r\n<html>")
+			},
+			want: Uncertain, wantStatus: 502,
+			wantErr: "got 502 Bad Gateway, without NetBox's API-Version, but the answer can't be read: POST /api/dcim/manufacturers/: read the answer: unexpected EOF",
 		},
 		{
 			name: "a refusal cut short",
@@ -787,6 +797,72 @@ func hijackAndClose(t *testing.T, w http.ResponseWriter, raw string) {
 	if raw != "" {
 		_, _ = buf.WriteString(raw)
 		_ = buf.Flush()
+	}
+}
+
+// Over HTTP/2, which a proxy in front of NetBox may speak, a write that
+// NetBox doesn't answer in time may have been made too: Go's HTTP/2
+// transport gets its connection before it sends anything, as HTTP/1's does.
+func TestWriteTimeoutOverHTTP2(t *testing.T) {
+	t.Parallel()
+	f := writingFake(t)
+	f.handle = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.ProtoMajor != 2 {
+			t.Errorf("%s %s came over %s, want HTTP/2", r.Method, r.URL.Path, r.Proto)
+		}
+		if r.Method != http.MethodPost {
+			return false
+		}
+		<-r.Context().Done()
+		return true
+	}
+	srv := httptest.NewUnstartedServer(f.srv.Config.Handler)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	c := connected(t, f, Options{URL: srv.URL, Writes: true, CACerts: []*x509.Certificate{srv.Certificate()}},
+		func(c *Client) { c.timeout = 100 * time.Millisecond })
+	_, err := c.Create(t.Context(), manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage})
+	we := asWriteError(t, err, Uncertain)
+	if we.StatusCode != 0 || !strings.Contains(err.Error(), "NetBox didn't answer within 100ms (netbox.timeout)") {
+		t.Errorf("error = %v", err)
+	}
+	if sent := writesSent(f); len(sent) != 1 {
+		t.Errorf("sent %d writes, want one", len(sent))
+	}
+}
+
+// An answer that leaves a write uncertain gives NetBox's request ID, by which
+// NetBox's changelog says what the request made. One not of NetBox's shape,
+// which could hold anything, is left out.
+func TestWriteKeepsNetBoxsRequestID(t *testing.T) {
+	t.Parallel()
+	const id = "11111111-2222-3333-4444-555555555555"
+	for _, tt := range []struct{ header, want string }{
+		{header: id, want: id},
+		{header: "", want: ""},
+		{header: "11111111-2222-3333-4444-55555555555Z", want: ""},
+		{header: id + " " + testToken, want: ""},
+	} {
+		f := writingFake(t)
+		f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPost {
+				return false
+			}
+			w.Header().Set("API-Version", "4.7")
+			if tt.header != "" {
+				w.Header().Set("X-Request-ID", tt.header)
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			return true
+		}
+		c := writer(t, f, nil)
+		_, err := c.Create(t.Context(), manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage})
+		we := asWriteError(t, err, Uncertain)
+		printed := strings.HasSuffix(err.Error(), "; NetBox's changelog holds what it made with request ID "+id)
+		if we.RequestID != tt.want || printed != (tt.want != "") {
+			t.Errorf("X-Request-ID %q: RequestID %q, error %v", tt.header, we.RequestID, err)
+		}
 	}
 }
 
@@ -1026,6 +1102,9 @@ func TestRefusalsOfAnyShape(t *testing.T) {
 		bulk        bool
 		wantMessage string
 		want        []ObjectError
+		// wantUnmatched says the errors are left out, since they can't be
+		// matched to the objects sent.
+		wantUnmatched bool
 	}{
 		{
 			name: "a bulk create's", bulk: true,
@@ -1036,16 +1115,17 @@ func TestRefusalsOfAnyShape(t *testing.T) {
 				{Index: 2, Errors: []FieldError{{Field: "name", Message: "taken"}, {Field: "slug", Message: "taken"}}},
 			},
 		},
-		{name: "an index out of range", bulk: true, body: bulk(`[{"index": 3, "errors": {"name": ["x"]}}]`), wantMessage: "1 of 3 objects could not be created."},
-		{name: "a negative index", bulk: true, body: bulk(`[{"index": -1, "errors": {"name": ["x"]}}]`), wantMessage: "1 of 3 objects could not be created."},
-		{name: "an index twice", bulk: true, body: bulk(`[{"index": 1, "errors": {}}, {"index": 1, "errors": {}}]`), wantMessage: "1 of 3 objects could not be created."},
-		{name: "an index as text", bulk: true, body: bulk(`[{"index": "1", "errors": {}}]`), wantMessage: "1 of 3 objects could not be created."},
-		{name: "an index with a fraction", bulk: true, body: bulk(`[{"index": 1.5, "errors": {}}]`), wantMessage: "1 of 3 objects could not be created."},
-		{name: "a huge index", bulk: true, body: bulk(`[{"index": 1e300, "errors": {}}]`), wantMessage: "1 of 3 objects could not be created."},
-		{name: "no index", bulk: true, body: bulk(`[{"errors": {"name": ["x"]}}]`), wantMessage: "1 of 3 objects could not be created."},
-		{name: "an entry that isn't an object", bulk: true, body: bulk(`["name"]`), wantMessage: "1 of 3 objects could not be created."},
-		{name: "errors that aren't a list", bulk: true, body: bulk(`{"0": {"name": ["x"]}}`), wantMessage: "1 of 3 objects could not be created."},
+		{name: "an index out of range", bulk: true, body: bulk(`[{"index": 3, "errors": {"name": ["x"]}}]`), wantMessage: "1 of 3 objects could not be created.", wantUnmatched: true},
+		{name: "a negative index", bulk: true, body: bulk(`[{"index": -1, "errors": {"name": ["x"]}}]`), wantMessage: "1 of 3 objects could not be created.", wantUnmatched: true},
+		{name: "an index twice", bulk: true, body: bulk(`[{"index": 1, "errors": {}}, {"index": 1, "errors": {}}]`), wantMessage: "1 of 3 objects could not be created.", wantUnmatched: true},
+		{name: "an index as text", bulk: true, body: bulk(`[{"index": "1", "errors": {}}]`), wantMessage: "1 of 3 objects could not be created.", wantUnmatched: true},
+		{name: "an index with a fraction", bulk: true, body: bulk(`[{"index": 1.5, "errors": {}}]`), wantMessage: "1 of 3 objects could not be created.", wantUnmatched: true},
+		{name: "a huge index", bulk: true, body: bulk(`[{"index": 1e300, "errors": {}}]`), wantMessage: "1 of 3 objects could not be created.", wantUnmatched: true},
+		{name: "no index", bulk: true, body: bulk(`[{"errors": {"name": ["x"]}}]`), wantMessage: "1 of 3 objects could not be created.", wantUnmatched: true},
+		{name: "an entry that isn't an object", bulk: true, body: bulk(`["name"]`), wantMessage: "1 of 3 objects could not be created.", wantUnmatched: true},
+		{name: "errors that aren't a list", bulk: true, body: bulk(`{"0": {"name": ["x"]}}`), wantMessage: "1 of 3 objects could not be created.", wantUnmatched: true},
 		{name: "no errors", bulk: true, body: bulk(`[]`), wantMessage: "1 of 3 objects could not be created."},
+		{name: "errors null", bulk: true, body: bulk(`null`), wantMessage: "1 of 3 objects could not be created."},
 		{name: "a bulk create's errors as one object's", bulk: true, body: `{"name": ["x"]}`, wantMessage: `{"name": ["x"]}`},
 		{name: "a list for a bulk create", bulk: true, body: `[{"name": ["x"]}, {}]`, wantMessage: `[{"name": ["x"]}, {}]`},
 		{
@@ -1114,6 +1194,10 @@ func TestRefusalsOfAnyShape(t *testing.T) {
 			we := asWriteError(t, err, Refused)
 			if we.Message != tt.wantMessage {
 				t.Errorf("message = %q, want %q", we.Message, tt.wantMessage)
+			}
+			const note = "; NetBox's errors for each object can't be matched to the objects sent, so they're left out"
+			if we.Unmatched != tt.wantUnmatched || strings.HasSuffix(err.Error(), note) != tt.wantUnmatched {
+				t.Errorf("unmatched = %t, error %v; want unmatched %t", we.Unmatched, err, tt.wantUnmatched)
 			}
 			if diff := gocmp.Diff(tt.want, we.Objects); diff != "" {
 				t.Errorf("objects (-want +got):\n%s", diff)
@@ -1759,7 +1843,10 @@ func FuzzRefusal(f *testing.F) {
 	f.Fuzz(func(t *testing.T, body []byte, bulk bool) {
 		const n = 3
 		ans := answer{status: http.StatusBadRequest, header: http.Header{"Content-Type": {"application/json"}}, body: body}
-		msg, objects := c.objectErrors(ans, bulk, n)
+		msg, objects, unmatched := c.objectErrors(ans, bulk, n)
+		if unmatched && (!bulk || objects != nil) {
+			t.Fatalf("unmatched with bulk %t and objects %+v", bulk, objects)
+		}
 		texts := []string{msg}
 		seen := map[int]bool{}
 		for i, o := range objects {

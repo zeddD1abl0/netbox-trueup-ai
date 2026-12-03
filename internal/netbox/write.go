@@ -129,6 +129,16 @@ type WriteError struct {
 	// Objects are NetBox's errors for each object it refused, by the index
 	// of the object in what was sent.
 	Objects []ObjectError
+	// Unmatched says NetBox gave errors for each object of a bulk create
+	// that can't be matched to the objects sent, as when one names an index
+	// out of range. Objects leaves them all out, rather than blame the
+	// wrong object.
+	Unmatched bool
+	// RequestID is the X-Request-ID NetBox gave its answer, if it gave one
+	// of NetBox's shape. NetBox records it with each change the request
+	// made, so its changelog filtered by it says what an Uncertain write
+	// made (ObjectChange.request_id in netbox/core/models/change_logging.py).
+	RequestID string
 	// Err is what went wrong, such as a *StatusError, a *BranchRefusedError,
 	// a timeout, or the reason a write wasn't sent.
 	Err error
@@ -187,8 +197,14 @@ func (e *WriteError) Error() string {
 		}
 	case Uncertain:
 		fmt.Fprintf(&b, "; NetBox may have made the change to %s, or may still be making it: re-read it rather than write it again", what)
+		if e.RequestID != "" {
+			fmt.Fprintf(&b, "; NetBox's changelog holds what it made with request ID %s", e.RequestID)
+		}
 	}
 	e.writeObjects(&b)
+	if e.Unmatched {
+		b.WriteString("; NetBox's errors for each object can't be matched to the objects sent, so they're left out")
+	}
 	return b.String()
 }
 
@@ -286,6 +302,10 @@ func CheckChangelogMessage(msg string) error {
 // last changed (ETagMixin._get_etag in netbox/netbox/api/viewsets/
 // __init__.py). The client checks them before sending one in If-Match, which
 // NetBox splits at commas.
+// requestIDPattern is the X-Request-ID NetBox gives, a UUID as Python's str
+// writes it (RequestIDMiddleware in netbox/netbox/middleware.py).
+var requestIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 var etagPattern = regexp.MustCompile(`^W/"[\x21\x23-\x2b\x2d-\x7e]{1,64}"$`)
 
 // ETagOf returns the ETag NetBox gives the object raw, as a listing or an
@@ -552,6 +572,9 @@ func (c *Client) write(ctx context.Context, we *WriteError, r call) (answer, err
 	if ans.status != 0 {
 		we.StatusCode = ans.status
 		we.FromNetBox = ans.header.Get("API-Version") != ""
+		if id := ans.header.Get("X-Request-ID"); requestIDPattern.MatchString(id) {
+			we.RequestID = id
+		}
 	}
 	switch {
 	case err != nil && !sent:
@@ -560,6 +583,8 @@ func (c *Client) write(ctx context.Context, we *WriteError, r call) (answer, err
 	case ans.status >= 400 && ans.status <= 499 && we.FromNetBox:
 		c.refusal(we, r, ans, err)
 		return answer{}, we
+	case err != nil && ans.status != 0:
+		return answer{}, we.uncertain(unreadAnswer(ans, err))
 	case err != nil:
 		return answer{}, we.uncertain(err)
 	case ans.status < 200 || ans.status > 299:
@@ -580,7 +605,7 @@ func (c *Client) refusal(we *WriteError, r call, ans answer, bodyErr error) {
 		}
 	}
 	if bodyErr != nil {
-		we.Err = fmt.Errorf("%s %s: NetBox answered %d %s, but its answer can't be read: %w", r.method, r.path, ans.status, http.StatusText(ans.status), bodyErr)
+		we.Err = unreadAnswer(ans, bodyErr)
 		return
 	}
 	if err := c.branchRefusal(r.method, r.path, ans); err != nil {
@@ -589,7 +614,7 @@ func (c *Client) refusal(we *WriteError, r call, ans answer, bodyErr error) {
 	}
 	se := c.statusError(r.method, r.path, ans)
 	we.Err = se
-	we.Message, we.Objects = c.objectErrors(ans, r.body[0] == '[', we.Count)
+	we.Message, we.Objects, we.Unmatched = c.objectErrors(ans, r.body[0] == '[', we.Count)
 	if we.Objects == nil {
 		we.Message = se.Message
 	} else {
@@ -599,16 +624,18 @@ func (c *Client) refusal(we *WriteError, r call, ans answer, bodyErr error) {
 
 // objectErrors reads NetBox's errors for the objects of a write it refused:
 // a bulk create's, by their index, or one object's. It returns NetBox's
-// detail too, and nil objects if the answer holds none it can read.
-func (c *Client) objectErrors(ans answer, bulk bool, n int) (string, []ObjectError) {
+// detail too, and nil objects if the answer holds none it can read, saying
+// whether a bulk create's errors were left out since they can't be matched
+// to the objects sent.
+func (c *Client) objectErrors(ans answer, bulk bool, n int) (string, []ObjectError, bool) {
 	if !isJSON(ans.header.Get("Content-Type")) {
-		return "", nil
+		return "", nil, false
 	}
 	var doc any
 	dec := json.NewDecoder(bytes.NewReader(ans.body))
 	dec.UseNumber()
 	if err := dec.Decode(&doc); err != nil {
-		return "", nil
+		return "", nil, false
 	}
 	if bulk {
 		return c.bulkErrors(doc, n)
@@ -616,16 +643,25 @@ func (c *Client) objectErrors(ans answer, bulk bool, n int) (string, []ObjectErr
 	switch d := doc.(type) {
 	case map[string]any:
 		if detail, ok := d["detail"].(string); ok && len(d) == 1 {
-			return cut(c.redact(detail)), nil
+			return cut(c.redact(detail)), nil, false
 		}
 	case []any:
 	default:
-		return "", nil
+		return "", nil, false
 	}
 	if obj := c.objectError(0, doc); len(obj.Errors) > 0 {
-		return "", []ObjectError{obj}
+		return "", []ObjectError{obj}, false
 	}
-	return "", nil
+	return "", nil, false
+}
+
+// unreadAnswer is err, why the body of an answer couldn't be read, with the
+// answer's status, which says most of what is known.
+func unreadAnswer(ans answer, err error) error {
+	if ans.header.Get("API-Version") == "" {
+		return fmt.Errorf("got %d %s, without NetBox's API-Version, but the answer can't be read: %w", ans.status, http.StatusText(ans.status), err)
+	}
+	return fmt.Errorf("NetBox answered %d %s, but its answer can't be read: %w", ans.status, http.StatusText(ans.status), err)
 }
 
 // bulkErrors reads NetBox's answer refusing a bulk create of n objects:
@@ -633,43 +669,46 @@ func (c *Client) objectErrors(ans answer, bulk bool, n int) (string, []ObjectErr
 // (BulkCreateModelMixin.bulk_create in netbox/netbox/api/viewsets/
 // mixins.py). It returns NetBox's detail, and the errors of each object it
 // names, unless an entry doesn't name exactly one of the objects sent, once:
-// then it returns none, rather than blame the wrong one.
-func (c *Client) bulkErrors(doc any, n int) (string, []ObjectError) {
+// then it returns none, rather than blame the wrong one, and says so.
+func (c *Client) bulkErrors(doc any, n int) (string, []ObjectError, bool) {
 	d, ok := doc.(map[string]any)
 	if !ok {
-		return "", nil
+		return "", nil, false
 	}
 	var detail string
 	if s, ok := d["detail"].(string); ok {
 		detail = cut(c.redact(s))
 	}
+	if d["errors"] == nil {
+		return detail, nil, false
+	}
 	entries, ok := d["errors"].([]any)
 	if !ok {
-		return detail, nil
+		return detail, nil, true
 	}
 	if len(entries) == 0 {
-		return detail, nil
+		return detail, nil, false
 	}
 	seen := make(map[int]bool, len(entries))
 	objects := make([]ObjectError, 0, len(entries))
 	for _, entry := range entries {
 		e, ok := entry.(map[string]any)
 		if !ok {
-			return detail, nil
+			return detail, nil, true
 		}
 		num, ok := e["index"].(json.Number)
 		if !ok {
-			return detail, nil
+			return detail, nil, true
 		}
 		i, err := strconv.Atoi(num.String())
 		if err != nil || i < 0 || i >= n || seen[i] {
-			return detail, nil
+			return detail, nil, true
 		}
 		seen[i] = true
 		objects = append(objects, c.objectError(i, e["errors"]))
 	}
 	slices.SortFunc(objects, func(a, b ObjectError) int { return a.Index - b.Index })
-	return detail, objects
+	return detail, objects, false
 }
 
 // objectError flattens NetBox's errors for the object at index i, REST
