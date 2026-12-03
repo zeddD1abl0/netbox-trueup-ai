@@ -40,6 +40,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
@@ -180,6 +181,9 @@ type Client struct {
 	// branchable is what a client bound to a branch has learnt of the models
 	// netbox-branching branches, shared by its copies; nil on main.
 	branchable *branchable
+	// noETag warns, once for the client and its copies, that NetBox's
+	// answers to writes come without an ETag header.
+	noETag *sync.Once
 
 	// Fixed outside tests.
 	pageSize       int
@@ -301,6 +305,7 @@ func newClient(opts Options) (*Client, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		slots:          make(chan struct{}, opts.MaxRequests),
+		noETag:         &sync.Once{},
 		timeout:        opts.Timeout,
 		retries:        opts.Retries,
 		maxResponse:    opts.MaxResponseSize,

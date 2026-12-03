@@ -1,11 +1,13 @@
 package netbox
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -181,12 +183,20 @@ func TestCheckChangelogMessage(t *testing.T) {
 		{name: "200 characters, each of two bytes", msg: strings.Repeat("é", 200)},
 		{name: "a line separator", msg: "a\u2028b", wantErr: "U+2028"},
 		{name: "a paragraph separator", msg: "a\u2029b", wantErr: "U+2029"},
+		// Bidirectional controls would show a path reversed or disguised.
+		{name: "a right-to-left override", msg: "trueup: device-types/a\u202egpj.yaml", wantErr: "U+202E"},
+		{name: "a left-to-right isolate", msg: "a\u2066b", wantErr: "U+2066"},
+		{name: "a left-to-right mark", msg: "a\u200eb", wantErr: "U+200E"},
+		{name: "an Arabic letter mark", msg: "a\u061cb", wantErr: "U+061C"},
+		// Joiners belong to some scripts and emoji, and stay.
+		{name: "a zero-width non-joiner", msg: "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"},
+		{name: "a zero-width joiner", msg: "a\u200db"},
 		{name: "a no-break space", msg: "a\u00a0b"},
 		{name: "white space around, kept", msg: " trueup "},
 		{name: "empty", msg: "", wantErr: "can't be empty"},
 		{name: "201 characters", msg: strings.Repeat("é", 201), wantErr: "a changelog message of 201 characters is longer than the 200 NetBox stores"},
 		{name: "not UTF-8", msg: "trueup \xff", wantErr: "valid UTF-8"},
-		{name: "NUL", msg: "trueup\x00", wantErr: "control character or a line break, such as U+0000"},
+		{name: "NUL", msg: "trueup\x00", wantErr: "can't hold a control character, a line break or a bidirectional control, such as U+0000"},
 		{name: "a line break", msg: "trueup\napproved", wantErr: "U+000A"},
 		{name: "a tab", msg: "trueup\tplan", wantErr: "U+0009"},
 		{name: "DEL", msg: "trueup\x7f", wantErr: "U+007F"},
@@ -541,6 +551,35 @@ func TestWriteBodyLimit(t *testing.T) {
 	}
 }
 
+// A write whose answer has no ETag header, which something in front of NetBox
+// removed, is made all the same, with the ETag TrueUp makes, and the client
+// warns once that it can't check them.
+func TestWriteWithoutAnETagHeader(t *testing.T) {
+	t.Parallel()
+	f := writingFake(t)
+	f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("API-Version", "4.7")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id": 4, "name": "Netgear", "created": "2026-12-03T10:00:00Z", "last_updated": "2026-12-03T10:00:00Z"}`))
+		return true
+	}
+	var logged bytes.Buffer
+	c := connected(t, f, Options{Writes: true, Logger: slog.New(slog.NewTextHandler(&logged, nil))}, nil)
+	for range 2 {
+		w, err := c.Create(t.Context(), manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage})
+		if err != nil || w.ID != 4 || w.ETag != `W/"2026-12-03T10:00:00+00:00"` {
+			t.Errorf("Create = %+v, %v", w, err)
+		}
+	}
+	if n := strings.Count(logged.String(), "NetBox's answers to writes have no ETag header"); n != 1 {
+		t.Errorf("warned %d times, want once:\n%s", n, logged.String())
+	}
+}
+
 // Whatever becomes of a write, it is sent once, never retried, and the error
 // says whether NetBox may have made the change.
 func TestWriteOutcomes(t *testing.T) {
@@ -657,11 +696,6 @@ func TestWriteOutcomes(t *testing.T) {
 			name:   "201 without times",
 			answer: answer(http.StatusCreated, withETag(netbox, createdETag), `{"id": 4}`),
 			want:   Uncertain, wantStatus: 201, fromNetBox: true, wantErr: "gives no ETag",
-		},
-		{
-			name:   "201 without an ETag",
-			answer: answer(http.StatusCreated, netbox, created),
-			want:   Uncertain, wantStatus: 201, fromNetBox: true, wantErr: `NetBox's ETag "" isn't ` + createdETag,
 		},
 		{
 			name:   "201 with another ETag",

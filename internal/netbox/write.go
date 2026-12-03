@@ -249,9 +249,11 @@ func (e *WriteError) Unwrap() []error {
 // before sending: not empty, since every write says why it was made
 // (docs/adr/0007-provenance-and-changelog-messages.md), valid UTF-8, at most
 // MaxChangelogMessage characters, as NetBox counts them, and without control
-// characters, such as a NUL, which PostgreSQL refuses, or line breaks, the
-// line and paragraph separators U+2028 and U+2029 included. NetBox stores a
-// message as it is sent, without trimming it.
+// characters, such as a NUL, which PostgreSQL refuses, line breaks, the
+// line and paragraph separators U+2028 and U+2029 included, or bidirectional
+// controls, such as U+202E, which would show a file's path, from a source
+// repository, reversed in NetBox's changelog. NetBox stores a message as it
+// is sent, without trimming it.
 func CheckChangelogMessage(msg string) error {
 	switch {
 	case msg == "":
@@ -263,8 +265,8 @@ func CheckChangelogMessage(msg string) error {
 		return fmt.Errorf("a changelog message of %d characters is longer than the %d NetBox stores", n, MaxChangelogMessage)
 	}
 	for _, r := range msg {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp) {
-			return fmt.Errorf("a changelog message can't hold a control character or a line break, such as %U", r)
+		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control) {
+			return fmt.Errorf("a changelog message can't hold a control character, a line break or a bidirectional control, such as %U", r)
 		}
 	}
 	return nil
@@ -729,7 +731,17 @@ func (c *Client) written(we *WriteError, ans answer, want int, id int64) (Writte
 	if id != 0 && w.ID != id {
 		return Written{}, fmt.Errorf("%s: NetBox answered for #%d, not #%d", prefix, w.ID, id)
 	}
-	if header := ans.header.Get("ETag"); header != w.ETag {
+	header := ans.header.Get("ETag")
+	switch {
+	case header == "":
+		// Removed on the way, as Apache's "Header unset ETag" does: no sign
+		// that ETagOf is wrong, and NetBox still refuses an update whose
+		// ETag is.
+		c.noETag.Do(func() {
+			c.log.Warn("NetBox's answers to writes have no ETag header, which something in front of NetBox may remove: " +
+				"TrueUp can't check the ETags it makes for updates against NetBox's, though NetBox still refuses an update whose ETag is wrong")
+		})
+	case header != w.ETag:
 		return Written{}, fmt.Errorf("%s: NetBox's ETag %q isn't %s, which TrueUp makes of the object's last_updated: TrueUp can't check later updates of objects it reads in listings", prefix, cut(c.redact(header)), w.ETag)
 	}
 	return w, nil
