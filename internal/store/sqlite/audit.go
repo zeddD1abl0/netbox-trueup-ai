@@ -76,6 +76,9 @@ func insertEvents(ctx context.Context, q *sqlitedb.Queries, events []audit.Event
 			NetboxBranch:  nullString(e.NetBoxBranch),
 			NetboxID:      nullInt(e.NetBoxID),
 			Details:       string(e.Details),
+			RunID:         nullInt(e.RunID),
+			PlanID:        nullInt(e.PlanID),
+			ChangeRef:     nullString(e.ChangeRef),
 		}); err != nil {
 			return fmt.Errorf("record audit event %s: %w", e.Action, err)
 		}
@@ -123,6 +126,15 @@ func (s *Store) Events(ctx context.Context, f audit.Filter) (audit.Page, error) 
 	if f.Source != "" {
 		params.Source = f.Source
 	}
+	if f.RunID != 0 {
+		params.RunID = f.RunID
+	}
+	if f.PlanID != 0 {
+		params.PlanID = f.PlanID
+	}
+	if f.ChangeRef != "" {
+		params.ChangeRef = f.ChangeRef
+	}
 	if len(f.Actions) > 0 {
 		b, err := json.Marshal(f.Actions)
 		if err != nil {
@@ -162,6 +174,9 @@ func (s *Store) Events(ctx context.Context, f audit.Filter) (audit.Page, error) 
 			NetBoxURL:    r.NetboxUrl.String,
 			NetBoxBranch: r.NetboxBranch.String,
 			NetBoxID:     r.NetboxID.Int64,
+			RunID:        r.RunID.Int64,
+			PlanID:       r.PlanID.Int64,
+			ChangeRef:    r.ChangeRef.String,
 			Details:      json.RawMessage(r.Details),
 		}}
 	}

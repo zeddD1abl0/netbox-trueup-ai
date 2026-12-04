@@ -8,9 +8,10 @@ SELECT kind, url, ref FROM sources WHERE name = ?;
 INSERT INTO audit_events (
     occurred_at, actor_kind, actor, actor_id, host, sudo_user, sudo_user_id,
     through, client_address, action, result, completes, error, source,
-    object_type, object, netbox_url, netbox_branch, netbox_id, details
+    object_type, object, netbox_url, netbox_branch, netbox_id, details,
+    run_id, plan_id, change_ref
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 );
 
 -- name: ListAuditEvents :many
@@ -23,7 +24,8 @@ INSERT INTO audit_events (
 SELECT
     id, occurred_at, actor_kind, actor, actor_id, host, sudo_user,
     sudo_user_id, through, client_address, action, result, completes, error,
-    source, object_type, object, netbox_url, netbox_branch, netbox_id, details
+    source, object_type, object, netbox_url, netbox_branch, netbox_id, details,
+    run_id, plan_id, change_ref
 FROM audit_events
 WHERE
     (sqlc.narg(since) IS NULL OR occurred_at >= sqlc.narg(since))
@@ -36,6 +38,9 @@ WHERE
         OR sudo_user_id = sqlc.narg(actor)
     )
     AND (sqlc.narg(source) IS NULL OR source = sqlc.narg(source))
+    AND (sqlc.narg(run_id) IS NULL OR run_id = sqlc.narg(run_id))
+    AND (sqlc.narg(plan_id) IS NULL OR plan_id = sqlc.narg(plan_id))
+    AND (sqlc.narg(change_ref) IS NULL OR change_ref = sqlc.narg(change_ref))
     AND (
         sqlc.narg(actions) IS NULL
         OR action IN (SELECT value FROM json_each(sqlc.narg(actions)))

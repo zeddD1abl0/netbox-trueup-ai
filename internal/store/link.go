@@ -72,15 +72,81 @@ type followsJSON struct {
 // MarshalJSON gives {"kind": "netbox"}, or {"kind": "definition", "source":
 // ..., "path": ..., "identity": ...}, with path "" and the identity for a
 // definition the format derives, and the identity null for a file's.
+//
+// It escapes no HTML, so that, written by an encoder that doesn't either, the
+// identity's text is as the definition's key holds it, and a name such as
+// AT&T reads back the same.
 func (f Follows) MarshalJSON() ([]byte, error) {
-	if f.NetBox() {
-		return json.Marshal(followsJSON{Kind: "netbox"})
+	j := followsJSON{Kind: "netbox"}
+	if !f.NetBox() {
+		identity := json.RawMessage("null")
+		if f.Identity != "" {
+			identity = json.RawMessage(f.Identity)
+		}
+		j = followsJSON{Kind: "definition", Source: &f.Source, Path: &f.Path, Identity: identity}
 	}
-	identity := json.RawMessage("null")
-	if f.Identity != "" {
-		identity = json.RawMessage(f.Identity)
+	return encodeJSON(j)
+}
+
+// encodeJSON writes v as JSON, escaping no HTML.
+func encodeJSON(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
 	}
-	return json.Marshal(followsJSON{Kind: "definition", Source: &f.Source, Path: &f.Path, Identity: identity})
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+}
+
+// FollowsColumn writes what a link follows as a column holds it: as
+// MarshalJSON writes it, escaping no HTML.
+func FollowsColumn(f Follows) (string, error) {
+	raw, err := encodeJSON(f)
+	if err != nil {
+		return "", fmt.Errorf("write what a link follows: %w", err)
+	}
+	return string(raw), nil
+}
+
+// UnmarshalJSON reads what MarshalJSON writes, and refuses what no link
+// could follow.
+func (f *Follows) UnmarshalJSON(raw []byte) error {
+	var j followsJSON
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&j); err != nil {
+		return fmt.Errorf("read what a link follows: %w", err)
+	}
+	var out Follows
+	switch j.Kind {
+	case "netbox":
+		if j.Source != nil || j.Path != nil || j.Identity != nil {
+			return errors.New("a link that follows NetBox names no source, file or identity")
+		}
+	case "definition":
+		if j.Source == nil || j.Path == nil {
+			return errors.New("a link to a definition names its source and file")
+		}
+		out = Follows{Source: *j.Source, Path: *j.Path}
+		if id := bytes.TrimSpace(j.Identity); len(id) > 0 && !bytes.Equal(id, []byte("null")) {
+			var b bytes.Buffer
+			if err := json.Compact(&b, id); err != nil {
+				return fmt.Errorf("a link's identity: %w", err)
+			}
+			out.Identity = b.String()
+		}
+		if out.NetBox() {
+			return errors.New("a link to a definition names its source")
+		}
+	default:
+		return fmt.Errorf("a link follows no known kind of thing, %q", j.Kind)
+	}
+	if err := out.check(); err != nil {
+		return err
+	}
+	*f = out
+	return nil
 }
 
 // Link is a NetBox object TrueUp manages, or a request for one.

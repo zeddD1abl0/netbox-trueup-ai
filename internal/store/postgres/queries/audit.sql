@@ -14,10 +14,11 @@ ON CONFLICT (name) DO NOTHING;
 INSERT INTO audit_events (
     occurred_at, actor_kind, actor, actor_id, host, sudo_user, sudo_user_id,
     through, client_address, action, result, completes, error, source,
-    object_type, object, netbox_url, netbox_branch, netbox_id, details
+    object_type, object, netbox_url, netbox_branch, netbox_id, details,
+    run_id, plan_id, change_ref
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-    $17, $18, $19, $20
+    $17, $18, $19, $20, $21, $22, $23
 );
 
 -- name: ListAuditEvents :many
@@ -27,7 +28,8 @@ INSERT INTO audit_events (
 SELECT
     id, occurred_at, actor_kind, actor, actor_id, host, sudo_user,
     sudo_user_id, through, client_address, action, result, completes, error,
-    source, object_type, object, netbox_url, netbox_branch, netbox_id, details
+    source, object_type, object, netbox_url, netbox_branch, netbox_id, details,
+    run_id, plan_id, change_ref
 FROM audit_events
 WHERE
     (sqlc.narg(since)::timestamptz IS NULL OR occurred_at >= sqlc.narg(since))
@@ -40,6 +42,9 @@ WHERE
         OR sudo_user_id = sqlc.narg(actor)
     )
     AND (sqlc.narg(source)::text IS NULL OR source = sqlc.narg(source))
+    AND (sqlc.narg(run_id)::bigint IS NULL OR run_id = sqlc.narg(run_id))
+    AND (sqlc.narg(plan_id)::bigint IS NULL OR plan_id = sqlc.narg(plan_id))
+    AND (sqlc.narg(change_ref)::text IS NULL OR change_ref = sqlc.narg(change_ref))
     AND (
         cardinality(sqlc.arg(actions)::text []) = 0
         OR action = any(sqlc.arg(actions)::text [])

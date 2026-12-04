@@ -30,6 +30,9 @@ type AuditEvent struct {
 	NetboxBranch  sql.NullString
 	NetboxID      sql.NullInt64
 	Details       string
+	RunID         sql.NullInt64
+	PlanID        sql.NullInt64
+	ChangeRef     sql.NullString
 }
 
 type Comparison struct {
@@ -103,6 +106,65 @@ type Link struct {
 	Object      string
 	RequestedAt sql.NullString
 	LinkedAt    sql.NullString
+}
+
+type Plan struct {
+	ID            int64
+	RunID         int64
+	State         string
+	ChangeRef     sql.NullString
+	BuiltAt       string
+	NetboxVersion string
+	Release       string
+	Scope         string
+	Counts        string
+	Report        string
+}
+
+type PlanFile struct {
+	PlanID int64
+	Source string
+	Path   string
+	Digest string
+}
+
+type PlanOperation struct {
+	PlanID     int64
+	Seq        int64
+	Kind       string
+	ObjectType string
+	Object     string
+	Path       string
+	NetboxID   sql.NullInt64
+	LinkID     sql.NullInt64
+	NewLink    sql.NullString
+	Etag       sql.NullString
+	EtagFrom   sql.NullInt64
+	Body       sql.NullString
+	Changes    string
+	Source     sql.NullString
+	File       sql.NullString
+}
+
+type PlanSource struct {
+	PlanID      int64
+	Source      string
+	Version     string
+	LoadVersion string
+	Reader      string
+	Settings    string
+	LoadedAt    string
+}
+
+type Run struct {
+	ID             int64
+	NetboxUrl      string
+	BranchSchemaID sql.NullString
+	BranchID       sql.NullInt64
+	BranchName     sql.NullString
+	State          string
+	StartedAt      string
+	EndedAt        sql.NullString
 }
 
 type Snapshot struct {

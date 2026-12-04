@@ -93,6 +93,13 @@ func Run(t *testing.T, open Open) {
 		{"errors changing links record nothing", testLinkChangeErrors},
 		{"invalid changes to links record nothing", testInvalidLinkChanges},
 		{"concurrent changes to links take turns", testConcurrentLinkChanges},
+		{"plans and runs", testPlans},
+		{"runs are kept for each target", testPlansByTarget},
+		{"a plan that starts no run", testPlanWithoutRun},
+		{"plans need the links and loads read", testPlansNeedTheLinksAndLoads},
+		{"invalid plans and ends of runs record nothing", testInvalidPlans},
+		{"a large plan", testLargePlan},
+		{"concurrent plans take turns", testConcurrentPlans},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

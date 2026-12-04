@@ -113,6 +113,9 @@ func insertEvents(ctx context.Context, q *postgresdb.Queries, events []audit.Eve
 			NetboxBranch:  nullText(e.NetBoxBranch),
 			NetboxID:      nullInt8(e.NetBoxID),
 			Details:       string(e.Details),
+			RunID:         nullInt8(e.RunID),
+			PlanID:        nullInt8(e.PlanID),
+			ChangeRef:     nullText(e.ChangeRef),
 		}); err != nil {
 			return fmt.Errorf("record audit event %s: %w", e.Action, err)
 		}
@@ -145,11 +148,14 @@ func (s *Store) Events(ctx context.Context, f audit.Filter) (audit.Page, error) 
 		return audit.Page{}, fmt.Errorf("list audit events: %w", err)
 	}
 	params := postgresdb.ListAuditEventsParams{
-		Since:   pgtype.Timestamptz{Time: f.Since, Valid: !f.Since.IsZero()},
-		Until:   pgtype.Timestamptz{Time: f.Until, Valid: !f.Until.IsZero()},
-		Actor:   nullText(f.Actor),
-		Source:  nullText(f.Source),
-		Actions: make([]string, len(f.Actions)),
+		Since:     pgtype.Timestamptz{Time: f.Since, Valid: !f.Since.IsZero()},
+		Until:     pgtype.Timestamptz{Time: f.Until, Valid: !f.Until.IsZero()},
+		Actor:     nullText(f.Actor),
+		Source:    nullText(f.Source),
+		RunID:     nullInt8(f.RunID),
+		PlanID:    nullInt8(f.PlanID),
+		ChangeRef: nullText(f.ChangeRef),
+		Actions:   make([]string, len(f.Actions)),
 	}
 	for i, a := range f.Actions {
 		params.Actions[i] = string(a)
@@ -189,6 +195,9 @@ func (s *Store) Events(ctx context.Context, f audit.Filter) (audit.Page, error) 
 			NetBoxURL:    r.NetboxUrl.String,
 			NetBoxBranch: r.NetboxBranch.String,
 			NetBoxID:     r.NetboxID.Int64,
+			RunID:        r.RunID.Int64,
+			PlanID:       r.PlanID.Int64,
+			ChangeRef:    r.ChangeRef.String,
 			Details:      json.RawMessage(r.Details),
 		}}
 	}

@@ -240,6 +240,7 @@ func TestMigrations(t *testing.T) {
 	pool := srv.Pool(t, database)
 	want := []string{
 		"audit_events", "comparisons", "definition_loads", "definition_problems", "definitions", "goose_db_version", "links",
+		"plan_files", "plan_operations", "plan_sources", "plans", "runs",
 		"snapshot_files", "snapshot_skipped", "snapshots", "sources",
 	}
 	if got := tables(t, pool, Schema); !slices.Equal(got, want) {
@@ -374,7 +375,7 @@ func TestLinksMigrationKeepsData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := storetest.FillForLinksMigration(t, before)
+	check := storetest.FillForLinksMigration(t, before, sqlOn(before))
 	closeStore(t, before)
 	s, migrated, err := Open(t.Context(), Options{URL: url})
 	if err != nil {
@@ -396,7 +397,43 @@ func TestLinkedOutcomesMigrationKeepsData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := storetest.FillForLinkedOutcomesMigration(t, before)
+	check := storetest.FillForLinkedOutcomesMigration(t, before, sqlOn(before))
+	closeStore(t, before)
+	s, migrated, err := Open(t.Context(), Options{URL: url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	if diff := cmp.Diff(after, migrated.Applied); diff != "" {
+		t.Errorf("applied (-want +got):\n%s", diff)
+	}
+	check(t, s)
+}
+
+func TestPlansSchema(t *testing.T) {
+	t.Parallel()
+	url := config.NewSecret(srv.URL(pgtest.Superuser, pgtest.SuperuserPassword, srv.NewDatabase(t)))
+	s, _, err := Open(t.Context(), Options{URL: url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	storetest.CheckPlansSchema(t, s, func(statement string) error {
+		_, err := s.pool.Exec(t.Context(), statement)
+		return err
+	})
+}
+
+func TestPlansMigrationKeepsData(t *testing.T) {
+	t.Parallel()
+	database := srv.NewDatabase(t)
+	url := config.NewSecret(srv.URL(pgtest.Superuser, pgtest.SuperuserPassword, database))
+	files, after := storetest.MigrationsUpTo(t, migrationFiles, 8)
+	before, _, err := open(t.Context(), Options{URL: url}, files, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := storetest.FillForPlansMigration(t, before, sqlOn(before))
 	closeStore(t, before)
 	s, migrated, err := Open(t.Context(), Options{URL: url})
 	if err != nil {

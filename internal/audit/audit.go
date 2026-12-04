@@ -91,6 +91,14 @@ const (
 	// RequestWithdrawn is a request taken back before its object was
 	// created.
 	RequestWithdrawn Action = "request.withdrawn"
+	// RunStarted, RunFinished and RunAbandoned are a run's: the first plan
+	// of a target starts it, and a person finishes or abandons it
+	// (docs/adr/0040-plan-in-runs-against-main-or-a-branch.md).
+	RunStarted   Action = "run.started"
+	RunFinished  Action = "run.finished"
+	RunAbandoned Action = "run.abandoned"
+	// PlanBuilt is a plan recorded, superseding the run's last.
+	PlanBuilt Action = "plan.built"
 )
 
 // Result is how an action ended. Its values are part of the CLI's JSON
@@ -147,6 +155,11 @@ type Event struct {
 	NetBoxURL    string
 	NetBoxBranch string
 	NetBoxID     int64
+	// The run and plan it is about, or that it is part of, by their IDs, or
+	// 0; and the plan's change reference, or "".
+	RunID     int64
+	PlanID    int64
+	ChangeRef string
 
 	// Details holds the rest, as a JSON object: before and after values,
 	// versions, counts. nil means none.
@@ -181,6 +194,11 @@ type Filter struct {
 	Actor   string
 	Actions []Action
 	Source  string
+	// RunID, PlanID and ChangeRef choose the events about a run, a plan, or
+	// plans of a change reference, where they aren't 0 or "".
+	RunID     int64
+	PlanID    int64
+	ChangeRef string
 	// Limit is the most events to list, the latest that match; 0 lists
 	// them all.
 	Limit int
@@ -206,8 +224,8 @@ func (r Result) Known() bool { return r == Succeeded || r == Failed || r == Star
 // Actions returns the actions this release records, sorted.
 func Actions() []Action {
 	return []Action{
-		LinkAdded, LinkPrimaryChanged, LinkRemoved, RequestAdded, RequestWithdrawn,
-		SourceAdded, SourceNewVersion, SourceReconfigured, SourceRemoved,
+		LinkAdded, LinkPrimaryChanged, LinkRemoved, PlanBuilt, RequestAdded, RequestWithdrawn,
+		RunAbandoned, RunFinished, RunStarted, SourceAdded, SourceNewVersion, SourceReconfigured, SourceRemoved,
 	}
 }
 

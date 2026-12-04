@@ -113,6 +113,25 @@ type Store interface {
 	// wrapped, recording nothing. It returns the changes made, in change's order,
 	// as PrepareLinkChanges returns them, each link added with its ID.
 	ChangeLinks(ctx context.Context, by audit.By, run LinkRun, change func(links []Link) ([]LinkChange, error)) ([]LinkChange, error)
+	// RecordPlan records a plan in its target's open run, or if the target
+	// has none, starts a run where run.Start says to and records nothing
+	// otherwise, superseding the run's ready plan, whose operations and
+	// files it deletes, with the events of the run started and the plan
+	// built, in one transaction. It holds the lock ChangeLinks takes, and
+	// fails, recording nothing, with ErrSnapshotChanged if a source's
+	// latest load isn't the one read, or with ErrLinksChanged if the
+	// NetBox's links and requests aren't those read
+	// (docs/adr/0040-plan-in-runs-against-main-or-a-branch.md).
+	RecordPlan(ctx context.Context, by audit.By, run PlanRun) (PlanRecorded, error)
+	// Runs returns every run, open ones first, then the latest, each with
+	// its plans.
+	Runs(ctx context.Context) ([]Run, error)
+	// Plan returns a plan, with what it holds, or ErrNotFound.
+	Plan(ctx context.Context, id int64) (Plan, error)
+	// EndRun finishes or abandons an open run, closing or abandoning its
+	// ready plan, whose operations and files it deletes, with the event, in
+	// one transaction; or fails with ErrNoOpenRun if none matches.
+	EndRun(ctx context.Context, by audit.By, end RunEnd) (RunEnded, error)
 	// RecordEvents records audit events, all of them or none, for actions
 	// that change nothing else TrueUp records, such as a write to NetBox.
 	// It returns an error, recording nothing, if an event isn't as

@@ -1,11 +1,8 @@
 package postgres
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -42,27 +39,12 @@ func (s *Store) ChangeLinks(ctx context.Context, by audit.By, run store.LinkRun,
 		return nil, fmt.Errorf("change links: %w", err)
 	}
 	var made []store.LinkChange
-	loads := slices.SortedFunc(slices.Values(run.Loads), func(a, b store.SourceLoad) int { return cmp.Compare(a.Source, b.Source) })
 	err = s.inTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(q *postgresdb.Queries) error {
 		if err := q.LockLinks(ctx); err != nil {
 			return fmt.Errorf("lock the links: %w", err)
 		}
-		for _, l := range loads {
-			if _, err := q.LockSource(ctx, l.Source); errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("source %s: %w: it has no record, so it was never fetched, or was removed meanwhile", l.Source, store.ErrSnapshotChanged)
-			} else if err != nil {
-				return fmt.Errorf("source %s: %w", l.Source, err)
-			}
-			// A statement of its own, after the lock: see LockSource.
-			status, err := loadStatus(ctx, q, l.Source)
-			if errors.Is(err, store.ErrNotFound) {
-				return fmt.Errorf("source %s: %w: it has no snapshot", l.Source, store.ErrSnapshotChanged)
-			} else if err != nil {
-				return fmt.Errorf("source %s: %w", l.Source, err)
-			}
-			if err := l.Check(status); err != nil {
-				return fmt.Errorf("source %s: %w", l.Source, err)
-			}
+		if err := lockAndCheckLoads(ctx, q, run.Loads); err != nil {
+			return err
 		}
 		rows, err := q.ListNetBoxLinks(ctx, run.NetBoxURL)
 		if err != nil {
