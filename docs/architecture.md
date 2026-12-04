@@ -351,8 +351,10 @@ erDiagram
     LINK ||--o{ OVERRIDE : "adjusted by"
     SOURCE |o--o{ OVERRIDE : "supplies fields to"
     RUN ||--o{ PLAN : "holds"
-    PLAN ||--|{ OPERATION : "contains"
-    LINK |o--o{ OPERATION : "changed by"
+    PLAN ||--o{ OPERATION : "contains"
+    PLAN ||--|{ PLAN_SOURCE : "read"
+    PLAN ||--o{ PLAN_FILE : "used"
+    LINK |o--o{ OPERATION : "acted for by"
 ```
 
 | Data | Purpose | Milestone |
@@ -361,8 +363,8 @@ erDiagram
 | Definitions | Each source's definitions as its format read them from the latest version loaded, with their internal IDs, their unique values, and what they are searched and shown by, the problems with its files, and its loads: what the latest read and why it failed, and what the latest that succeeded read | M1 (exists) |
 | Comparisons | The latest comparison of each definition with NetBox, alone, by its ID, by its link's NetBox ID where a link claims its object, with the outcomes linked and missing too ([ADR 0038](adr/0038-compare-linked-objects-by-id.md)), in main or in each branch compared, by the branch's schema ID, with its name and ID: when, against which source version and NetBox, and the result, as `compare --output json` prints an object of that definition alone. An object across sources is built by merging its definitions' comparisons ([ADR 0032](adr/0032-compare-definitions-across-sources-as-objects.md)). A run of what NetBox has, or of everything, replaces all of a source's in its own target; a selection only those it compared; a load removes those of the definitions it removes, in every target ([ADR 0036](adr/0036-read-netbox-through-a-branch-named-on-the-command-line.md)) | M1, branches M2 (exists) |
 | Links and requests | Provenance: for each managed NetBox object, by its NetBox's URL, type and ID, what it follows, its primary definition's file (source and path, or a derived definition's identity) or NetBox, and when it was linked; and the requests, links without a NetBox object, for definitions a person asked to import that NetBox doesn't have yet, which become links in place. No foreign key ties a link to a source or definition, so links outlive both, as orphaned ([ADR 0037](adr/0037-link-each-netbox-object-once-for-every-target.md)). Who linked each is in the audit log; the source version and time of its last sync come with applying | M2 (links exist; syncs come with step 23) |
-| Runs, plans and operations | Sync history: each run, its target (main or a branch) and how it ended; each plan, its change reference, who approved and applied it, and each write with before and after values | M2 |
-| Audit events | Every action that changes what TrueUp manages, what NetBox holds or what sources it reads: who, what, when, through what, about what, and the result, recorded in the change's own transaction. Append-only: triggers refuse to change or delete one ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)) | M2 (sources' changes exist), with UI actions from M3 |
+| Runs, plans and operations | Sync history: each run, its NetBox and target (main, or a branch by schema ID, with its ID and name), its state and times, one open per target; each plan, its state, change reference, NetBox version and TrueUp release, scope, counts and report of what it did for each object, the sources and loads it read, the digest of each file it used, and its operations in order, each with its body, its changes before and after, its ETag or the earlier operation that gives it, and the link it acts for or adds. A plan superseded, closed or abandoned keeps its row but loses its operations and files ([ADR 0040](adr/0040-plan-in-runs-against-main-or-a-branch.md)). Who started and ended each run, and built each plan, is in the audit log; who approved and applied each plan, and each write's result, come with applying | M2 (runs and plans exist; applying comes with step 23) |
+| Audit events | Every action that changes what TrueUp manages, what NetBox holds or what sources it reads: who, what, when, through what, about what, with the run, plan and change reference it belongs to, and the result, recorded in the change's own transaction. Append-only: triggers refuse to change or delete one ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)) | M2 (sources', links' and runs' changes exist), with UI actions from M3 |
 | Users and sessions | Local accounts, single sign-on identities, users and groups provisioned through SCIM, and sessions shared across replicas | M3, M4 |
 | Permissions and approval policies | Role grants on scopes, approval policies, and each approval or rejection | M3, M4 |
 | Runtime settings | Settings edited in the UI | M3 |
@@ -410,7 +412,7 @@ The loader (`internal/config`) reads each layer into its own koanf instance and 
 - One link serves main and every branch: an object keeps its ID in all of them, since netbox-branching shares main's ID sequences and merges each create with its ID. So `import` compares with main, also while `netbox.protect_main` is on, since it changes what TrueUp manages rather than what NetBox holds. The only links a branch holds alone are those to objects a run creates there (step 23), until the branch is merged.
 - `import` compares again, live, and decides each object from the links as they are when it records them, checking that every source compared still has the load it read:
   - a candidate is linked to the matching NetBox object, and the next plan updates that object;
-  - an absent object is requested: a request is a link without its NetBox object, which the next plan creates, and which becomes a link in place once the create succeeds. If a matching object has appeared by the time a plan is built, or `import` runs again, TrueUp links to it instead of creating a duplicate;
+  - an absent object is requested: a request is a link without its NetBox object, which the next plan creates, and which becomes a link in place once the create succeeds. If a matching object has appeared by the time a plan is built, the plan links to it when it is applied, instead of creating a duplicate, and `import` run again links it at once;
   - a conflict, or an object several sources define, is refused: a person resolves the clash in NetBox first, or names the source to import from;
   - an object already linked or requested is left as it is.
 
@@ -420,14 +422,17 @@ Once linked, the object is addressed by its NetBox ID: the planner puts the ID i
 
 `compare` compares each linked object with its NetBox object by ID, by the same rule for which link claims which object, so that it shows what a plan would do: a rename upstream as a difference, and linked objects whose primary has gone as orphaned, or whose NetBox object has gone as missing ([ADR 0038](adr/0038-compare-linked-objects-by-id.md)).
 
-Prerequisites, such as the manufacturer a device type refers to, are looked up by natural key. An existing one is referred to, and left alone unless it was imported itself. A missing one is imported in the same plan from a source that defines it, so the reviewer sees it, and approving the plan links it like any other import. If no source defines it, the plan reports the objects that need it as blocked.
+Prerequisites, such as the manufacturer a device type refers to, are looked up by natural key. An existing one is referred to, and left alone unless it was imported itself. A missing one is created in the same plan, so the reviewer sees it: from its request, if it has one, or else from the definition of the needing object's own source, or of the only source that defines it, and linked to that definition when the plan is applied, like any other import. If no source defines it, several do and the needing object's source isn't one of them, a link to it names an object NetBox no longer has, or it is a conflict, the plan reports the objects that need it as blocked ([ADR 0040](adr/0040-plan-in-runs-against-main-or-a-branch.md)).
 
-**Planning.** The planner takes the import requests and links, their desired and observed objects, and the comparison results, and builds a plan ([ADR 0010](adr/0010-write-through-reviewed-plans.md)):
+**Planning.** `plan` compares the objects the links and requests claim, in the run's target, as `compare` does, and the planner (`sync.Plan`, with no I/O) builds a plan from them, their links and the ETags NetBox's listings gave ([ADR 0010](adr/0010-write-through-reviewed-plans.md), [ADR 0040](adr/0040-plan-in-runs-against-main-or-a-branch.md)):
 
-- Operations run in dependency order, worked out from the references the specs declare: manufacturers, then device types, then component templates, each after the templates it refers to. Rear ports come before the front ports mapped to them, power ports before the power outlets that refer to them, and an interface after its parent and bridge interfaces. A front port's mappings are written with it, in its `rear_ports`, which replaces the front port's set: the mappings only NetBox has are sent back with the definition's, so TrueUp leaves them as they are.
-- Creates send the fields the definition sets. Updates `PATCH` only the fields that differ.
-- Deletes appear only when a person selects an orphaned object or component for removal.
-- The plan records its run, and so its target, the version of each source it used, the digest of every file it used, the load that read them, and the ETag of every NetBox object it changes.
+- A plan goes in its target's open run, which `plan` starts if the target has none. A target, a NetBox's main or one of its branches, has one open run at a time, and a run one plan ready to apply: each new plan supersedes it. `run finish` and `run abandon` end a run, and its unapplied plan with it.
+- Its operations are `create`, `update`, and `link`, for a request whose object NetBox has now, linked when the plan is applied. They run in dependency order, worked out from the references the specs declare: manufacturers, then device types, each object's own create or update before its templates, and each template after the templates it refers to. Rear ports come before the front ports mapped to them, power ports before the power outlets that refer to them, and an interface after its parent and bridge interfaces.
+- A front port's mappings are written with it, in its `rear_ports`, which replaces the front port's set: the mappings only NetBox has are sent with the definition's, so TrueUp leaves them as they are. NetBox refuses a set that holds a mapping it already has, so a front port with mappings is updated twice: cleared with `{"rear_ports": []}`, then set, with the ETag the first update's answer gives. Its rear ports' updates come between, so that a rear port's positions can shrink while nothing maps to them.
+- Creates send the fields the definition sets, and each one it leaves out whose import default differs from the API's, such as `is_full_depth`. Updates `PATCH` only the managed fields that differ. A reference to an object the plan creates is a placeholder, `{"$operation": N}`, which the executor replaces with the ID the create gave. Every value is checked as NetBox would check it first, and an object NetBox would refuse is blocked, with its reasons, as is each object that needs it.
+- M2's plans delete nothing. Later, deletes appear only when a person selects an orphaned object or component for removal.
+- The plan records its run, and so its target, the version of each source it used, the digest of every file it used, the load that read them, the link each operation acts for, the ETag of every NetBox object it updates, the mappings of every front port it changes, whose ETag can't show a change made from the rear port's side, and the release that built it. It is recorded only if the loads and the NetBox's links are still those it read.
+- `plan --change` records a change reference with the plan, and each plan has only its own. A plan superseded, closed or abandoned can't be applied, so its operations are deleted, and its row keeps what it did for each object.
 
 Plans are stored, and nothing reaches NetBox until the plan is approved. With approval policies off, the default, the person who applies a plan is its approver; for a branch, the person who merges it in NetBox confirms it again. With policies on, the plan needs the approvals its policy asks for ([Change management](#change-management)).
 
@@ -458,7 +463,7 @@ flowchart LR
     merge --> record["TrueUp records the merge"]
 ```
 
-**Change references (M2).** A plan can carry a change reference: the ticket for the change in the organization's own process, by URL or by ticket number. It is recorded with the plan, in every audit event and outbound event about it, in the changelog message of each write, and in the description of a branch TrueUp creates for the plan's run. An approval policy can require one, and can require it to match a pattern, such as a URL on the organization's ticketing system or `CHG` followed by digits.
+**Change references (M2).** A plan can carry a change reference, given with `plan --change`: the ticket for the change in the organization's own process, by URL or by ticket number, of at most 100 characters, with no control characters, line breaks or bidirectional controls. Each plan has only its own, never an earlier plan's of its run. It is recorded with the plan, in every audit event and outbound event about it, in the changelog message of each write, and in the description of a branch TrueUp creates for the plan's run. An approval policy can require one, and can require it to match a pattern, such as a URL on the organization's ticketing system or `CHG` followed by digits.
 
 **Approval policies (M4).** Off by default. When an administrator turns them on:
 
@@ -508,11 +513,11 @@ Sign-in and provisioning ([ADR 0015](adr/0015-sign-in-and-provisioning.md)):
 **Audit log.** Every action that changes what TrueUp manages, what NetBox holds, or what sources TrueUp reads records an audit event, in the same transaction as the change ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)):
 
 - who: the actor, and how they were identified;
-- what: the action, the objects and plan involved, and before and after values where they matter;
+- what: the action, the objects, run and plan involved, the plan's change reference, and before and after values where they matter;
 - when, and through what: UI, CLI, schedule or webhook, with the client address for UI requests and webhooks;
 - the result: success, or the error.
 
-This covers sign-ins and failed sign-ins; changes to users, roles and settings; sources added, reconfigured, moved to a new version and removed; imports, primary and override choices; runs, plans and approvals; and every write to NetBox. Fetches that change nothing, loads, comparisons and lists refresh TrueUp's copies of sources and NetBox, and aren't audited. Audit events are append-only: TrueUp never changes or deletes them, and triggers on both engines refuse to, apart from pruning after a configured retention period, which comes with schedules or sinks, and is itself audited. `audit` lists the latest events, filtered by time, person, action or source; the UI shows the audit log filtered by person, object or time, and each object's page shows its own.
+This covers sign-ins and failed sign-ins; changes to users, roles and settings; sources added, reconfigured, moved to a new version and removed; imports, primary and override choices; runs, plans and approvals; and every write to NetBox. Fetches that change nothing, loads, comparisons and lists refresh TrueUp's copies of sources and NetBox, and aren't audited. Audit events are append-only: TrueUp never changes or deletes them, and triggers on both engines refuse to, apart from pruning after a configured retention period, which comes with schedules or sinks, and is itself audited. `audit` lists the latest events, filtered by time, person, action, source, run, plan or change reference, so that a ticket's whole trail is one filter away; the UI shows the audit log filtered by person, object or time, and each object's page shows its own.
 
 **In NetBox.** NetBox records every write as made by TrueUp's service account, so each write's changelog message names the plan and the person who approved it ([ADR 0007](adr/0007-provenance-and-changelog-messages.md)).
 
@@ -689,7 +694,7 @@ internal/
   source/git/             Git source kind (exists; HTTP and file kinds join in M9)
   format/                 definitions, problems, the YAML reader and JSON Schema validation (exists)
   format/devicetypelib/   devicetype-library format adapter (device types exist)
-  model/                  generic objects, values and specs (exists)
+  model/                  generic objects, values and specs, read from and written as NetBox's API takes them (exists)
   model/openapi/          reads NetBox's OpenAPI schema, for checking and generating specs (exists)
   model/spectest/         the tests every spec package runs (exists)
   model/dcim/             specs for dcim object types (manufacturers and device types exist)
@@ -700,7 +705,7 @@ internal/
   store/engine/           chooses the engine from database.url (exists)
   store/sqlite/           SQLite migrations, queries and store (exists)
   store/postgres/         PostgreSQL migrations, queries and store (exists)
-  sync/                   what import, follow and unlink do to links (exists); planner, executor (M2)
+  sync/                   what import, follow and unlink do to links, and the planner (exist); executor (M2)
   audit/                  audit events: actors, actions, times (exists)
   auth/                   sign-in, sessions, SCIM provisioning (M3, M4)
   policy/                 permissions and approval policies (M3, M4)

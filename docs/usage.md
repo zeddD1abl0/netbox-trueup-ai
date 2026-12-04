@@ -2,7 +2,7 @@
 
 This guide takes you from a configuration file to a comparison of [devicetype-library](https://github.com/netbox-community/devicetype-library) with your NetBox: which of the library's manufacturers and device types NetBox already has, which it lacks, and how those it has differ, field by field and component by component.
 
-So far TrueUp only reads NetBox. It fetches the library, reads its device types as NetBox's own YAML import would, and compares them with what NetBox holds; importing chooses which of them TrueUp is to manage. Nothing writes to NetBox yet: plans and syncing come later in milestone 2 ([roadmap](roadmap.md)). Of a device type's component templates, its console ports, console server ports, power ports, power outlets, interfaces, rear ports, front ports with their mappings to rear ports, module bays and device bays are compared. Inventory items aren't: NetBox has deprecated them in favour of modules, and `list` and `compare` warn about a file that has any, or refuse it if they aren't a list of mappings, as NetBox's import does ([ADR 0028](adr/0028-no-inventory-item-templates.md)).
+So far TrueUp only reads NetBox. It fetches the library, reads its device types as NetBox's own YAML import would, and compares them with what NetBox holds; importing chooses which of them TrueUp is to manage, and planning works out what to write to bring them in step, for a person to review. Nothing writes to NetBox yet: applying plans comes later in milestone 2 ([roadmap](roadmap.md)). Of a device type's component templates, its console ports, console server ports, power ports, power outlets, interfaces, rear ports, front ports with their mappings to rear ports, module bays and device bays are compared. Inventory items aren't: NetBox has deprecated them in favour of modules, and `list` and `compare` warn about a file that has any, or refuse it if they aren't a list of mappings, as NetBox's import does ([ADR 0028](adr/0028-no-inventory-item-templates.md)).
 
 Every setting mentioned here is described in [configuration.md](configuration.md), and every command's `--help` lists its flags and exit codes.
 
@@ -278,7 +278,7 @@ netbox-trueup-ai compare --branch lab-device-types
 
 ## Import and link
 
-TrueUp manages only the NetBox objects you import ([ADR 0006](adr/0006-manage-only-linked-objects.md)). Importing an object NetBox has links it: TrueUp manages that NetBox object from then on, following its definition. Importing one NetBox hasn't got requests it, for a plan to create. Nothing is written to NetBox yet: plans, which a person approves, do that.
+TrueUp manages only the NetBox objects you import ([ADR 0006](adr/0006-manage-only-linked-objects.md)). Importing an object NetBox has links it: TrueUp manages that NetBox object from then on, following its definition. Importing one NetBox hasn't got requests it, for a plan to create. Nothing is written to NetBox yet: plans, which a person reviews, will do that ([Plan](#plan)).
 
 ```sh
 netbox-trueup-ai import --manufacturer Netgear
@@ -334,9 +334,66 @@ netbox-trueup-ai links
 
 `unlink` stops managing the objects chosen, leaving each in NetBox as it is, and withdraws requests. It chooses by the object each link recorded and, with source names, by the source it follows, configured or not, without reading NetBox, so links whose file or source has gone can be unlinked too. It exits with 4 when a name or source matches nothing. `links` lists the links and requests of the NetBox `netbox.url` names, and counts those of any other NetBox, such as one `netbox.url` named before, which TrueUp leaves alone. Links are recorded by `netbox.url` with its scheme and host in lower case, and without a default port or trailing slash, so `https://NetBox.example.com:443/` and `https://netbox.example.com` share them. `--output json` prints `links`, each with `id`, `type`, `identity`, `state`, `netbox_id`, `follows`, `requested_at` and `linked_at`, `counts`, and `other_netboxes`.
 
+## Plan
+
+A plan says what to write to NetBox, in main or in a branch, to bring every object TrueUp manages in step with the definition its link follows. Nothing is written: a plan is for a person to review, and to apply later ([ADR 0040](adr/0040-plan-in-runs-against-main-or-a-branch.md)).
+
+```sh
+netbox-trueup-ai plan --change CHG0012345
+```
+
+```text
+Plan 12 in run 3: main of https://netbox.example.com (NetBox 4.7.2), change CHG0012345
+It starts run 3.
+Sources: devicetype-library 9c41e07a52bd1f0e8d7c6b5a4f3e2d1c0b9a8f7e
+
+create   manufacturer Huawei  devicetype-library, derived from 1 file; linked when applied
+create   device type Huawei / NE8000-X8  devicetype-library device-types/Huawei/NE8000-X8.yaml
+           with 18 module bay templates created
+update   device type Generic / Wall box, 1 UTP plug #12  devicetype-library device-types/Generic/wall-box-1-utp-plug.yaml
+           u_height  1 → 0
+           front_ports["Port 1"].rear_ports  cleared first, then set again: [{"position":1,"rear_port":{"id":300},"rear_port_position":2}] → []
+           rear_ports["Port 1"].positions  2 → 1
+           front_ports["Port 1"].rear_ports[1].rear_port_position  2 → 1
+blocked  device type NETGEAR / GS510TLP  needs dcim.manufacturer["NETGEAR"], which is a conflict
+
+2 objects to create, 1 to update (24 operations); 1 blocked; 30 in step.
+Review it again with 'netbox-trueup-ai run show'.
+```
+
+`plan` compares what links and requests claim, as `compare` does, in main or in the branch `--branch` names, and plans for each object:
+
+| Action | What the plan does |
+| --- | --- |
+| `create` | creates a request's object, with every field its definition sets and its templates; and an object those need that NetBox hasn't got, such as a device type's manufacturer, from the needing object's source, or else the only source that defines it, linked when the plan is applied |
+| `update` | changes the managed fields of a linked object that differ, and those of its templates, and creates the templates only its definition has |
+| `link` | links a request whose object NetBox has now when the plan is applied, and updates it as a linked object |
+| `blocked` | leaves out an object NetBox would refuse to take as planned, with the reasons, and each object that needs it |
+
+- **Nothing is deleted.** Orphaned, missing and conflicting objects, and links that follow NetBox, are reported as `compare` reports them. Templates only NetBox has are left as they are.
+- **Front port mappings.** NetBox refuses a front port's set of mappings if it holds one the port already has, so a front port whose mappings change, and has some, is updated twice: cleared, then set, with its rear ports' changes between.
+- **Runs.** A plan goes in its target's open run, which `plan` starts if there is none: each target, main or a branch, has one open run at a time. The run's newest plan is the one to apply, and supersedes the one before. A plan with nothing to do starts no run, and is printed but not recorded, unless a run is open.
+- **Change references.** `--change` records a ticket's number or URL with the plan, and in its audit events: at most 100 characters, without control characters, line breaks or bidirectional controls. Each plan has only its own: a plan without `--change` has none, whatever the plan before it had.
+- **Choosing what to plan.** Source names, `--manufacturer` and `--model` narrow what is planned, as they narrow `compare`. A source that can't be read stops the plan.
+- **Branches.** With `netbox.branching` on, `--branch NAME` plans in that branch, which must be ready. While `netbox.protect_main` is on, main can't be planned in: name a branch. Links serve main and every branch alike.
+- **Exit codes.** 0 when the plan was built, and recorded unless it was empty with no run open; 2 for `--branch` with `netbox.branching` off, main protected with no branch named, or a `--change` that isn't a change reference; 4 when nothing was recorded: a source couldn't be read, a name matched nothing, nothing chosen is linked or requested, or a source was loaded, or the links changed, while the plan was built; 5 when the plan was recorded but some objects are blocked, orphaned, missing or in conflict.
+- **JSON.** `--output json` prints `ok`, `recorded`, `run`, `started`, `superseded`, `warnings` and `plan`: its `id`, `state`, `change`, `built_at`, `release`, `netbox`, `scope`, `sources` with their loads, `counts` by action and of operations, `objects`, each with `type`, `identity`, `name`, `action`, `netbox_id`, `link`, `definition`, `prerequisite`, `reasons` and the numbers of its `operations`, and `operations`, in the order to apply, each with `seq`, `kind`, `object_type`, `object`, `path`, `netbox_id`, `link_id`, `new_link`, `etag` or `etag_from`, `body`, exactly as it will be sent, and `changes`, each with `path`, `before` and `after`. A body refers to an object the plan creates as `{"$operation": N}`, which applying replaces with the ID that create gives.
+
+### Review, finish and abandon runs
+
+```sh
+netbox-trueup-ai run list
+netbox-trueup-ai run show
+netbox-trueup-ai run show --branch lab --plan 11
+netbox-trueup-ai run finish
+netbox-trueup-ai run abandon 3
+```
+
+`run list` lists the runs, open ones first, each with its target, state, times, who started it and its plans. `run show` prints a plan again from the database, as `plan` printed it, without reading NetBox: the plan ready to apply in main's open run, or in the run given by its ID, or in the open run of the branch `--branch` names; `--plan N` chooses another of its plans. A plan superseded, or closed or abandoned with its run, keeps what it did for each object, but not its operations. `run finish` ends a run and closes its plan unapplied; `run abandon` abandons both. Neither reads or writes NetBox, so either works when NetBox or the branch has gone, and the next plan of the target starts a new run. Each exits with 4 when no run, or no plan, matches.
+
 ## See who changed what
 
-Every action that changes what TrueUp manages, what NetBox holds, or what sources TrueUp reads is recorded in an audit log in the database, never changed or deleted ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)). So far that is what fetching changes, with `source fetch`, or with `list` or `compare` and `--fetch`: a source added, its kind, URL or ref changed, a new version fetched, and a source no longer configured removed; and what importing, following and unlinking change: an object linked (`link.added`) or requested (`request.added`), what one follows switched (`link.primary_changed`), and one unlinked (`link.removed`) or a request withdrawn (`request.withdrawn`). Fetching a version TrueUp holds, loading, listing and comparing change nothing that is audited, and nor does importing an object already managed, or one refused. A command that can't tell who runs it fetches and imports nothing. Planning and applying will be recorded as they arrive.
+Every action that changes what TrueUp manages, what NetBox holds, or what sources TrueUp reads is recorded in an audit log in the database, never changed or deleted ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)). So far that is what fetching changes, with `source fetch`, or with `list` or `compare` and `--fetch`: a source added, its kind, URL or ref changed, a new version fetched, and a source no longer configured removed; and what importing, following and unlinking change: an object linked (`link.added`) or requested (`request.added`), what one follows switched (`link.primary_changed`), and one unlinked (`link.removed`) or a request withdrawn (`request.withdrawn`). Fetching a version TrueUp holds, loading, listing and comparing change nothing that is audited, and nor does importing an object already managed, or one refused. A command that can't tell who runs it fetches and imports nothing. Planning is recorded too: a run started (`run.started`), a plan built (`plan.built`), and a run finished (`run.finished`) or abandoned (`run.abandoned`). Applying will be recorded as it arrives.
 
 ```sh
 netbox-trueup-ai audit
@@ -353,7 +410,7 @@ lists the latest 100 events, oldest first, each with who acted, when, and what c
     ref: master
 ```
 
-At the command line, who acted is the operating system user running the command, found by its user ID, never from `$USER`; a user ID the system's user database lacks, as in some containers or for users from a directory such as LDAP, is shown alone. A command that can't read the user database, or the host's name, stops before it changes anything, saying why. A command run through sudo records the user who ran sudo too, by name and user ID, from the variables sudo sets; whoever runs a command could set those themselves, so the actor, found by user ID, is the one to trust. Narrow the list with `--since` and `--until`, each an RFC 3339 time or a duration back from now (`90m`, `24h`, `7d`), with `--since` before `--until`, `--actor NAME`, which matches a user ID too, and the name or ID of the user who ran sudo (so it also finds commands whose sudo variables name that user), `--action ACTION`, repeatable, and `--source NAME`; `--limit N` lists more or fewer of the latest, and `--limit 0` all of them. `--output json` prints `{"events": [...], "more": ...}`, each event with its `actor` as an object, and `more` true when `--limit` left older ones out.
+At the command line, who acted is the operating system user running the command, found by its user ID, never from `$USER`; a user ID the system's user database lacks, as in some containers or for users from a directory such as LDAP, is shown alone. A command that can't read the user database, or the host's name, stops before it changes anything, saying why. A command run through sudo records the user who ran sudo too, by name and user ID, from the variables sudo sets; whoever runs a command could set those themselves, so the actor, found by user ID, is the one to trust. Narrow the list with `--since` and `--until`, each an RFC 3339 time or a duration back from now (`90m`, `24h`, `7d`), with `--since` before `--until`, `--actor NAME`, which matches a user ID too, and the name or ID of the user who ran sudo (so it also finds commands whose sudo variables name that user), `--action ACTION`, repeatable, `--source NAME`, `--run N` and `--plan N`, and `--change REF`, the events of every plan recorded with that change reference, exactly; `--limit N` lists more or fewer of the latest, and `--limit 0` all of them. `--output json` prints `{"events": [...], "more": ...}`, each event with its `actor` as an object, and `more` true when `--limit` left older ones out.
 
 ## Reading the JSON
 
