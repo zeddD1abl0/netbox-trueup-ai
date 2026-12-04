@@ -574,3 +574,155 @@ func TestValidationAgainstNetBox(t *testing.T) {
 		}
 	}
 }
+
+// TestEncodeAPIAgainstNetBox creates an object of each type from what
+// EncodeAPI writes, with every field that can be written, most of them not
+// their defaults, and checks that NetBox gives back each value written, as
+// DecodeAPI reads it: what a plan sends is what NetBox stores.
+func TestEncodeAPIAgainstNetBox(t *testing.T) {
+	t.Parallel()
+	specs := Specs()
+	maker, dt := newManufacturer(t), newDeviceType(t)
+	text := "a <b> & \"c\" é ✓"
+	decimal := func(s string) model.Value {
+		d, err := model.ParseDecimal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	endOfLife, err := model.ParseDate("2031-12-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := func(typ string, id int64) model.Value { return model.Reference{Type: typ, ID: id} }
+	// An interface template for another to bridge to.
+	bridge := createID(t, "/api/dcim/interface-templates/", map[string]any{"device_type": dt, "name": unique("bridge"), "type": "1000base-t"})
+	// The IDs of what the loop creates, for later types to refer to.
+	made := map[string]int64{}
+	template := func(fields map[string]model.Value) map[string]model.Value {
+		out := map[string]model.Value{
+			"device_type": ref("dcim.devicetype", dt), "name": model.String(unique("encoded")),
+			"label": model.String("Label <1>"), "description": model.String(text),
+		}
+		maps.Copy(out, fields)
+		return out
+	}
+	values := func(typ string) map[string]model.Value {
+		name := unique("encoded")
+		switch typ {
+		case "dcim.manufacturer":
+			return map[string]model.Value{
+				"name": model.String(name), "slug": model.String(name), "description": model.String(text), "comments": model.String("**md** & <x>\nline 2"),
+			}
+		case "dcim.devicetype":
+			return map[string]model.Value{
+				"manufacturer": ref("dcim.manufacturer", maker), "model": model.String(name), "slug": model.String(name),
+				"part_number": model.String("PN-<&>"), "u_height": decimal("2.5"), "exclude_from_utilization": model.Boolean(true),
+				"is_full_depth": model.Boolean(false), "subdevice_role": model.Choice("parent"), "airflow": model.Choice("rear-to-front"),
+				"cooling_method": model.Choice("liquid"), "weight": decimal("12.34"), "weight_unit": model.Choice("lb"),
+				"end_of_life": endOfLife, "description": model.String(text), "comments": model.String("**md** & <x>\nline 2"),
+			}
+		case "dcim.consoleporttemplate", "dcim.consoleserverporttemplate":
+			return template(map[string]model.Value{"type": model.Choice("rj-45")})
+		case "dcim.powerporttemplate":
+			return template(map[string]model.Value{
+				"type": model.Choice("iec-60320-c14"), "maximum_draw": model.Integer(500), "allocated_draw": model.Integer(250),
+			})
+		case "dcim.poweroutlettemplate":
+			return template(map[string]model.Value{
+				"type": model.Choice("iec-60320-c13"), "color": model.String("aa1409"),
+				"power_port": ref("dcim.powerporttemplate", made["dcim.powerporttemplate"]), "feed_leg": model.Choice("B"),
+			})
+		case "dcim.interfacetemplate":
+			return template(map[string]model.Value{
+				"type": model.Choice("1000base-t"), "enabled": model.Boolean(false), "mgmt_only": model.Boolean(true),
+				"bridge": ref("dcim.interfacetemplate", bridge), "poe_mode": model.Choice("pse"), "poe_type": model.Choice("type1-ieee802.3af"),
+			})
+		case "dcim.rearporttemplate":
+			return template(map[string]model.Value{"type": model.Choice("lc"), "color": model.String("00ff00"), "positions": model.Integer(4)})
+		case "dcim.frontporttemplate":
+			rear := ref("dcim.rearporttemplate", made["dcim.rearporttemplate"])
+			mapping := func(position, rearPosition int64) model.Object {
+				return model.Object{Type: "dcim.porttemplatemapping", Fields: map[string]model.Value{
+					"position": model.Integer(position), "rear_port": rear, "rear_port_position": model.Integer(rearPosition),
+				}}
+			}
+			return template(map[string]model.Value{
+				"type": model.Choice("lc"), "positions": model.Integer(2), "rear_ports": model.Children{mapping(1, 3), mapping(2, 4)},
+			})
+		case "dcim.modulebaytemplate":
+			return template(map[string]model.Value{"position": model.String("slot <2>"), "enabled": model.Boolean(false)})
+		case "dcim.devicebaytemplate":
+			return template(map[string]model.Value{"enabled": model.Boolean(false)})
+		}
+		return nil
+	}
+	for _, spec := range specs {
+		if spec.Endpoint == "" {
+			// Its parent carries it, as the front port template carries
+			// its mappings.
+			continue
+		}
+		fields := values(spec.Type)
+		if fields == nil {
+			t.Errorf("%s: TestEncodeAPIAgainstNetBox has no values for it; add them", spec.Type)
+			continue
+		}
+		// Every other field that can be written, as its default.
+		for i := range spec.Fields {
+			f := &spec.Fields[i]
+			if _, set := fields[f.Name]; !set && !f.ReadOnly && !f.Required && f.Default != nil {
+				fields[f.Name] = f.Default
+			}
+		}
+		body, err := spec.EncodeAPI(specs, fields, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", spec.Type, err)
+		}
+		var answer json.RawMessage
+		if err := nb.Post(t.Context(), spec.Endpoint, body, &answer); err != nil {
+			t.Fatalf("%s: NetBox refuses %s: %v", spec.Type, body, err)
+		}
+		id, got, err := spec.DecodeAPI(specs, answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		made[spec.Type] = id
+		for name, want := range fields {
+			if f := spec.Field(name); f != nil {
+				if !sameEncoded(f, want, got.Fields[name]) {
+					t.Errorf("%s.%s: wrote %s, NetBox gives %s", spec.Type, name, want, got.Fields[name])
+				}
+				continue
+			}
+			// A nested collection: its children in order, each field
+			// alike.
+			wantKids, _ := want.(model.Children)
+			gotKids, _ := got.Fields[name].(model.Children)
+			if len(wantKids) != len(gotKids) {
+				t.Errorf("%s.%s: wrote %d, NetBox gives %d", spec.Type, name, len(wantKids), len(gotKids))
+				continue
+			}
+			for i, kid := range wantKids {
+				kidSpec := model.SpecOf(specs, kid.Type)
+				for field, v := range kid.Fields {
+					if !sameEncoded(kidSpec.Field(field), v, gotKids[i].Fields[field]) {
+						t.Errorf("%s.%s[%d].%s: wrote %s, NetBox gives %s", spec.Type, name, i, field, v, gotKids[i].Fields[field])
+					}
+				}
+			}
+		}
+	}
+}
+
+// sameEncoded says whether NetBox gives back a value written: the same
+// object for a reference, by its ID, and the same value, normalized, for
+// the rest.
+func sameEncoded(f *model.Field, written, got model.Value) bool {
+	if r, ok := written.(model.Reference); ok {
+		g, ok := got.(model.Reference)
+		return ok && g.Type == r.Type && g.ID == r.ID
+	}
+	return model.Equal(f.Normalize(written), f.Normalize(got))
+}
