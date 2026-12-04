@@ -502,7 +502,7 @@ func (a *app) runCompare(ctx context.Context, cfg *config.Config, sources []conf
 func (a *app) compareSources(ctx context.Context, cfg *config.Config, db store.Store, c *netbox.Client, sources []config.Source,
 	fetchErrors map[string]string, sel compareSelection, forText bool,
 ) (compareJSON, error) {
-	found, err := a.compareObjects(ctx, cfg, db, c, sources, fetchErrors, sel, true)
+	found, err := a.compareObjects(ctx, cfg, db, c, sources, fetchErrors, sel, true, nil)
 	if err != nil {
 		return compareJSON{}, err
 	}
@@ -600,6 +600,44 @@ type objectsFound struct {
 	links    [][]store.Link
 	// orphaned says why each link compared that is orphaned is, by its ID.
 	orphaned map[int64]string
+	// observed are the NetBox objects read, children included, when the
+	// caller collects their ETags.
+	observed []compare.Observed
+	// netboxLinks are the NetBox's links and requests, as they were read,
+	// when links were compared.
+	netboxLinks []store.Link
+}
+
+// etagsRead collects, for plan, the ETag of each NetBox object read, as
+// netbox.ETagOf takes it from the answer the object was read in. A nil
+// etagsRead collects nothing.
+type etagsRead struct {
+	mu sync.Mutex
+	// of gives them by type, then ID.
+	of map[string]map[int64]string
+}
+
+// add takes the ETag of NetBox's object of type typ and ID id from the
+// answer it was read in. An object whose ETag can't be taken fails the
+// reading, as one that can't be decoded does.
+func (e *etagsRead) add(typ string, id int64, raw json.RawMessage) error {
+	if e == nil {
+		return nil
+	}
+	etag, err := netbox.ETagOf(raw)
+	if err != nil {
+		return fmt.Errorf("NetBox's answer can't be read: %s #%d: %w", typ, id, err)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.of == nil {
+		e.of = map[string]map[int64]string{}
+	}
+	if e.of[typ] == nil {
+		e.of[typ] = map[int64]string{}
+	}
+	e.of[typ][id] = etag
+	return nil
 }
 
 // compareObjects reads each source's last fetched version, chooses the
@@ -616,7 +654,7 @@ type objectsFound struct {
 // has it or not, and the links that claim nothing compared and are orphaned,
 // or follow NetBox, are shown alone. import and follow compare without.
 func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.Store, c *netbox.Client, sources []config.Source,
-	fetchErrors map[string]string, sel compareSelection, links bool,
+	fetchErrors map[string]string, sel compareSelection, links bool, etags *etagsRead,
 ) (objectsFound, error) {
 	specs := dcim.Specs()
 	scope := sel.scope()
@@ -664,6 +702,7 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 	// The NetBox's links and requests, and where each one's primary
 	// definition is among the sources read.
 	var lc linksCompared
+	var netboxLinks []store.Link
 	if links {
 		all, others, err := readLinks(ctx, db, c.Info().URL)
 		if err != nil {
@@ -679,7 +718,7 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 			a.logger.Warn("links recorded for other NetBox URLs aren't compared", "links", others)
 			result.Warnings = append(result.Warnings, warningJSON{Message: msg})
 		}
-		lc = locateLinks(all, cfg.Settings.Sources, !sel.named, compared)
+		lc, netboxLinks = locateLinks(all, cfg.Settings.Sources, !sel.named, compared), all
 		// With no links, nothing is claimed: compare as without.
 		links = len(all) > 0
 	}
@@ -743,7 +782,7 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 	var observed []compare.Observed
 	if len(first) > 0 {
 		var err error
-		if observed, err = readStandalone(ctx, c, specs, first); err != nil {
+		if observed, err = readStandalone(ctx, c, specs, first, etags); err != nil {
 			return objectsFound{}, err
 		}
 	}
@@ -792,7 +831,7 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 		// IDs: those of other manufacturers than the definitions name, and
 		// those of links shown alone.
 		listed := map[string]bool{"dcim.manufacturer": len(first) > 0}
-		if observed, err = readLinked(ctx, c, specs, claims.linkedIDs(), listed, observed); err != nil {
+		if observed, err = readLinked(ctx, c, specs, claims.linkedIDs(), listed, observed, etags); err != nil {
 			return objectsFound{}, err
 		}
 	}
@@ -838,11 +877,12 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 	}
 	var results []compare.Result
 	if len(defs) > 0 {
-		children, childrenRead, err := readChildrenOf(ctx, c, specs, defs, observed)
+		children, childrenRead, err := readChildrenOf(ctx, c, specs, defs, observed, etags)
 		if err != nil {
 			return objectsFound{}, err
 		}
-		if results, err = compare.Compare(specs, defs, append(observed, children...)); err != nil {
+		observed = append(observed, children...)
+		if results, err = compare.Compare(specs, defs, observed); err != nil {
 			return objectsFound{}, fmt.Errorf("compare with NetBox: %w", err)
 		}
 		// An object whose children weren't read would show every one of
@@ -867,7 +907,11 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 	if err != nil {
 		return objectsFound{}, fmt.Errorf("compare with NetBox: %w; please report it", err)
 	}
-	found := objectsFound{result: result, compared: compared, results: results, objects: objects}
+	found := objectsFound{result: result, compared: compared, results: results, objects: objects, netboxLinks: netboxLinks}
+	if etags != nil {
+		// What plan plans from: every object read, and its ETag.
+		found.observed = observed
+	}
 	if links {
 		if err := found.addLinks(specs, groups, claims, lc, observed); err != nil {
 			return objectsFound{}, err
@@ -1554,7 +1598,7 @@ func recordComparisons(ctx context.Context, db store.Store, sc sourceCompared, s
 // manufacturer. The definitions may be cut down to their unique values.
 // Each object is read through its spec, and one that can't be is an error,
 // since leaving it out would make what it is show as absent.
-func readStandalone(ctx context.Context, c *netbox.Client, specs []*model.Spec, defs []compare.Definition) ([]compare.Observed, error) {
+func readStandalone(ctx context.Context, c *netbox.Client, specs []*model.Spec, defs []compare.Definition, etags *etagsRead) ([]compare.Observed, error) {
 	manufacturer, deviceType := model.SpecOf(specs, "dcim.manufacturer"), model.SpecOf(specs, "dcim.devicetype")
 	if manufacturer == nil || deviceType == nil {
 		return nil, errors.New("TrueUp has no spec of manufacturers or device types")
@@ -1565,6 +1609,9 @@ func readStandalone(ctx context.Context, c *netbox.Client, specs []*model.Spec, 
 			id, obj, err := s.DecodeAPI(specs, raw)
 			if err != nil {
 				return fmt.Errorf("NetBox's answer can't be read: %w", err)
+			}
+			if err := etags.add(s.Type, id, raw); err != nil {
+				return err
 			}
 			observed = append(observed, compare.Observed{ID: id, Object: obj})
 			return nil
@@ -1592,7 +1639,7 @@ func readStandalone(ctx context.Context, c *netbox.Client, specs []*model.Spec, 
 // the objects observed, that the definitions match, as the comparison will
 // match them; of no others, which nothing compares. It returns them, and
 // which device types' templates were read.
-func readChildrenOf(ctx context.Context, c *netbox.Client, specs []*model.Spec, defs []compare.Definition, observed []compare.Observed) ([]compare.Observed, map[string]map[int64]bool, error) {
+func readChildrenOf(ctx context.Context, c *netbox.Client, specs []*model.Spec, defs []compare.Definition, observed []compare.Observed, etags *etagsRead) ([]compare.Observed, map[string]map[int64]bool, error) {
 	deviceType := model.SpecOf(specs, "dcim.devicetype")
 	if deviceType == nil {
 		return nil, nil, errors.New("TrueUp has no spec of device types")
@@ -1608,7 +1655,7 @@ func readChildrenOf(ctx context.Context, c *netbox.Client, specs []*model.Spec, 
 	if len(matched) == 0 {
 		return nil, childrenRead, nil
 	}
-	children, err := readChildren(ctx, c, specs, deviceType, matched)
+	children, err := readChildren(ctx, c, specs, deviceType, matched, etags)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1620,7 +1667,7 @@ func readChildrenOf(ctx context.Context, c *netbox.Client, specs []*model.Spec, 
 // requests; the client's cap on requests in flight still holds. The first
 // listing that fails stops the others, and is the error returned. The
 // children come in the collections' order.
-func readChildren(ctx context.Context, c *netbox.Client, specs []*model.Spec, parent *model.Spec, ids []int64) ([]compare.Observed, error) {
+func readChildren(ctx context.Context, c *netbox.Client, specs []*model.Spec, parent *model.Spec, ids []int64, etags *etagsRead) ([]compare.Observed, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Every collection's spec, before any listing starts.
@@ -1646,6 +1693,9 @@ func readChildren(ctx context.Context, c *netbox.Client, specs []*model.Spec, pa
 				if err != nil {
 					return fmt.Errorf("NetBox's answer can't be read: %w", err)
 				}
+				if err := etags.add(s.Type, id, raw); err != nil {
+					return err
+				}
 				read[i] = append(read[i], compare.Observed{ID: id, Object: obj})
 				return nil
 			})
@@ -1668,11 +1718,12 @@ func readChildren(ctx context.Context, c *netbox.Client, specs []*model.Spec, pa
 
 // fieldsQuery asks NetBox for an object's ID, the fields its spec
 // describes and its nested collections, such as a front port template's
-// mappings, and nothing else. NetBox leaves out a name it doesn't know,
-// which DecodeAPI then reports, and gives a nested collection's children
-// whole, which DecodeAPI reads as the children's spec says.
+// mappings, and when it was last updated and created, which its ETag is made
+// of (netbox.ETagOf), and nothing else. NetBox leaves out a name it doesn't
+// know, which DecodeAPI then reports, and gives a nested collection's
+// children whole, which DecodeAPI reads as the children's spec says.
 func fieldsQuery(s *model.Spec) url.Values {
-	names := []string{"id"}
+	names := []string{"id", "last_updated", "created"}
 	for _, f := range s.Fields {
 		if f.Ref != nil && f.Ref.Shape == model.ShapeTypeAndID {
 			names = append(names, f.Ref.TypeField, f.Ref.IDField)
