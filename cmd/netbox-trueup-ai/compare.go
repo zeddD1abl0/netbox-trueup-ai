@@ -1932,34 +1932,15 @@ func writeCompareText(w io.Writer, r compareJSON) error {
 		b.WriteString("\nOnly in NetBox, which TrueUp leaves as they are:\n" + strings.Join(onlyNetBox, "\n") + "\n")
 	}
 
-	var warnings []string
-	for _, w := range r.Warnings {
-		warnings = append(warnings, "  "+cell(w.Message))
-	}
-	for _, s := range r.Sources {
-		for _, p := range s.Problems {
-			if p.Severity == string(format.Warning) {
-				warnings = append(warnings, "  "+s.Name+": "+cell(problemText(p)))
-			}
-		}
-	}
-	if len(warnings) > 0 {
-		b.WriteString("\nWarnings:\n" + strings.Join(warnings, "\n") + "\n")
-	}
-	var invalid, errs []string
-	for _, s := range r.Sources {
-		for _, p := range s.Problems {
-			if p.Severity == string(format.Error) {
-				invalid = append(invalid, "  "+s.Name+": "+cell(problemText(p)))
-			}
-		}
+	sources := make([]sourceProblems, len(r.Sources))
+	var errs []string
+	for k, s := range r.Sources {
+		sources[k] = sourceProblems{name: s.Name, problems: s.Problems}
 		if s.Error != nil {
 			errs = append(errs, "  "+s.Name+": "+cell(*s.Error))
 		}
 	}
-	if len(invalid) > 0 {
-		b.WriteString("\nInvalid files:\n" + strings.Join(invalid, "\n") + "\n")
-	}
+	writeProblems(&b, r.Warnings, sources)
 	if len(errs) > 0 {
 		b.WriteString("\nErrors:\n" + strings.Join(errs, "\n") + "\n")
 	}
@@ -2381,4 +2362,37 @@ func writeCompareJSON(w io.Writer, r compareJSON) error {
 		return fmt.Errorf("write output: %w", err)
 	}
 	return nil
+}
+
+// sourceProblems are a source's problems.
+type sourceProblems struct {
+	name     string
+	problems []problemJSON
+}
+
+// writeProblems writes the warnings, with the sources', then the sources'
+// invalid files, as compare and plan print them, and says whether it wrote
+// any.
+func writeProblems(b *strings.Builder, warnings []warningJSON, sources []sourceProblems) bool {
+	var warned, invalid []string
+	for _, w := range warnings {
+		warned = append(warned, "  "+cell(w.Message))
+	}
+	for _, s := range sources {
+		for _, p := range s.problems {
+			line := "  " + s.name + ": " + cell(problemText(p))
+			if p.Severity == string(format.Warning) {
+				warned = append(warned, line)
+			} else if p.Severity == string(format.Error) {
+				invalid = append(invalid, line)
+			}
+		}
+	}
+	if len(warned) > 0 {
+		b.WriteString("\nWarnings:\n" + strings.Join(warned, "\n") + "\n")
+	}
+	if len(invalid) > 0 {
+		b.WriteString("\nInvalid files:\n" + strings.Join(invalid, "\n") + "\n")
+	}
+	return len(warned)+len(invalid) > 0
 }

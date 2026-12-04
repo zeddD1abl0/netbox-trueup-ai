@@ -77,12 +77,21 @@ func planScopeOf(sources []config.Source, sel compareSelection) planScopeJSON {
 	return s
 }
 
-// planSourceJSON is a source a plan read: its snapshot's version, and its
-// load.
+// planSourceJSON is a source a plan read: its snapshot's version, its
+// load, and its files and their problems, as compare gives them.
 type planSourceJSON struct {
 	Name    string       `json:"name"`
 	Version string       `json:"version"`
 	Load    planLoadJSON `json:"load"`
+	planSourceFilesJSON
+}
+
+// planSourceFilesJSON is what a plan records of a source's files: how many
+// it read, how many were invalid, and their problems.
+type planSourceFilesJSON struct {
+	Files        int           `json:"files"`
+	InvalidFiles int           `json:"invalid_files"`
+	Problems     []problemJSON `json:"problems"`
 }
 
 type planLoadJSON struct {
@@ -92,10 +101,13 @@ type planLoadJSON struct {
 	LoadedAt time.Time `json:"loaded_at"`
 }
 
-func planSourceOf(s store.PlanSource) planSourceJSON {
+func planSourceOf(s store.PlanSource, files planSourceFilesJSON) planSourceJSON {
+	if files.Problems == nil {
+		files.Problems = []problemJSON{}
+	}
 	return planSourceJSON{Name: s.Source, Version: s.Version, Load: planLoadJSON{
 		Version: s.Loaded.Version, Reader: s.Loaded.Reader, Settings: s.Loaded.Settings, LoadedAt: s.LoadedAt.UTC(),
-	}}
+	}, planSourceFilesJSON: files}
 }
 
 // planCountsJSON counts a plan's objects by what it does for them, and its
@@ -139,9 +151,12 @@ func (c *planCountsJSON) add(action sync.PlanAction) {
 	}
 }
 
-// planReportJSON is what a plan records of its objects.
+// planReportJSON is what a plan records of its objects, of its sources'
+// files, by source, and its warnings.
 type planReportJSON struct {
-	Objects []planObjectJSON `json:"objects"`
+	Objects  []planObjectJSON               `json:"objects"`
+	Sources  map[string]planSourceFilesJSON `json:"sources"`
+	Warnings []warningJSON                  `json:"warnings"`
 }
 
 // planObjectJSON is what a plan does for one object.
@@ -160,6 +175,8 @@ type planObjectJSON struct {
 	// it, and links it when it is applied.
 	Prerequisite bool             `json:"prerequisite"`
 	Reasons      []planReasonJSON `json:"reasons"`
+	// Orphaned is why its link is orphaned, as compare says, or null.
+	Orphaned *string `json:"orphaned"`
 	// Operations are its operations' numbers.
 	Operations []int `json:"operations"`
 }
@@ -192,7 +209,7 @@ type planNeedsJSON struct {
 }
 
 // planObjectsOf writes what a plan does for each object, and counts them.
-func planObjectsOf(planned sync.PlanResult) ([]planObjectJSON, planCountsJSON, error) {
+func planObjectsOf(planned sync.PlanResult, subjects []sync.Subject) ([]planObjectJSON, planCountsJSON, error) {
 	specs := dcim.Specs()
 	counts := planCountsJSON{Operations: len(planned.Operations)}
 	out := make([]planObjectJSON, len(planned.Objects))
@@ -205,6 +222,9 @@ func planObjectsOf(planned sync.PlanResult) ([]planObjectJSON, planCountsJSON, e
 			Type: o.Type, Identity: identity, Name: auditName(o.Type, o.Identity), Action: string(o.Action),
 			NetBoxID: optionalID(o.NetBoxID), Link: json.RawMessage("null"), Prerequisite: o.Prerequisite,
 			Reasons: []planReasonJSON{}, Operations: []int{},
+		}
+		if o.Action == sync.PlanOrphaned {
+			j.Orphaned = optional(subjects[o.Subject].Object.Orphaned)
 		}
 		if o.Link != nil {
 			linked, err := linkIdentity(specs, *o.Link)
@@ -349,7 +369,15 @@ func writePlanText(w io.Writer, r planResultJSON) error {
 	fmt.Fprintf(&b, "Sources: %s\n", strings.Join(sources, ", "))
 	writePlanObjects(&b, p)
 	b.WriteString("\n" + planCountsText(p.Counts) + "\n")
+	sourced := make([]sourceProblems, len(p.Sources))
+	for k, s := range p.Sources {
+		sourced[k] = sourceProblems{name: s.Name, problems: s.Problems}
+	}
+	wrote := writeProblems(&b, r.Warnings, sourced)
 	if r.built && r.Recorded && p.State == store.PlanReady {
+		if wrote {
+			b.WriteString("\n")
+		}
 		b.WriteString("Review it again with 'netbox-trueup-ai run show'.\n")
 	}
 	return writeText(w, b.String())
@@ -413,6 +441,14 @@ func objectNote(o planObjectJSON) string {
 			return cell(o.Reasons[0].Message)
 		}
 	case sync.PlanOrphaned:
+		if o.Orphaned != nil {
+			switch *o.Orphaned {
+			case orphanFileInvalid:
+				return "its link follows a file that doesn't read: fix it, as Invalid files says"
+			case orphanSourceNotConfigured:
+				return "its link follows a source that isn't configured now: configure it again, or unlink it"
+			}
+		}
 		return "its link follows a definition that has gone: unlink it, or follow another"
 	case sync.PlanMissing:
 		return "NetBox hasn't got its linked object any more"

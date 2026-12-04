@@ -312,7 +312,7 @@ func findRunToEnd(ctx context.Context, q *postgresdb.Queries, end store.RunEnd) 
 	case len(rs) == 0:
 		return postgresdb.Run{}, fmt.Errorf("%w: no run of a branch named %s is open", store.ErrNoOpenRun, end.BranchName)
 	case len(rs) > 1:
-		return postgresdb.Run{}, fmt.Errorf("%d open runs are of branches named %s: name one by its ID", len(rs), end.BranchName)
+		return postgresdb.Run{}, fmt.Errorf("%w: %d open runs are of branches named %s: name one by its ID", store.ErrSeveralOpenRuns, len(rs), end.BranchName)
 	}
 	return rs[0], nil
 }

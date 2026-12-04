@@ -100,7 +100,8 @@ type Operation struct {
 	Path   compare.Path
 	// NetBoxID is the object updated or linked, or 0 for a create.
 	NetBoxID int64
-	// LinkID is the link or request the operation acts for, or 0 for a
+	// LinkID is the link or request the operation acts for, that of the
+	// object it writes, its templates' writes included, or 0 for a
 	// prerequisite no link or request claims, whose create carries the
 	// link NewLink to record when it is applied.
 	LinkID  int64
@@ -948,9 +949,13 @@ func (o *objectPlan) build() ([]Operation, []Reason, error) {
 		if !sets[c] || len(o.netboxNested(c)) == 0 {
 			continue
 		}
+		body, err := o.clearBody(c)
+		if err != nil {
+			return nil, nil, err
+		}
 		clears[c] = o.add(Operation{
 			Kind: OpUpdate, Type: c.spec.Type, Path: c.path, NetBoxID: c.presence.NetBoxID, ETag: o.etag(c.spec.Type, c.presence.NetBoxID),
-			Body: o.clearBody(c), Changes: o.clearChanges(c),
+			Body: body, Changes: o.clearChanges(c),
 		})
 	}
 
@@ -1024,6 +1029,9 @@ func (o *objectPlan) build() ([]Operation, []Reason, error) {
 	}
 	for k := range o.ops {
 		o.ops[k].Object = o.index
+		if o.d.link != nil {
+			o.ops[k].LinkID = o.d.link.ID
+		}
 	}
 	return o.ops, nil, nil
 }
@@ -1036,14 +1044,10 @@ func (o *objectPlan) own() error {
 		if err != nil {
 			return err
 		}
-		op := Operation{Kind: OpCreate, Type: o.spec.Type, Body: body, NewLink: o.d.newLink}
-		if o.d.link != nil {
-			op.LinkID = o.d.link.ID
-		}
-		o.add(op)
+		o.add(Operation{Kind: OpCreate, Type: o.spec.Type, Body: body, NewLink: o.d.newLink})
 	case PlanLink:
 		o.add(Operation{
-			Kind: OpLink, Type: o.spec.Type, NetBoxID: o.netboxID, LinkID: o.d.link.ID, ETag: o.etag(o.spec.Type, o.netboxID),
+			Kind: OpLink, Type: o.spec.Type, NetBoxID: o.netboxID, ETag: o.etag(o.spec.Type, o.netboxID),
 		})
 		fallthrough
 	case PlanUpdate:
@@ -1057,14 +1061,10 @@ func (o *objectPlan) own() error {
 		if body == nil {
 			return nil
 		}
-		op := Operation{
+		o.add(Operation{
 			Kind: OpUpdate, Type: o.spec.Type, NetBoxID: o.netboxID, ETag: o.etag(o.spec.Type, o.netboxID),
 			Body: body, Changes: changes,
-		}
-		if o.d.link != nil {
-			op.LinkID = o.d.link.ID
-		}
-		o.add(op)
+		})
 	default:
 		// Only creates, links and updates have operations.
 	}
@@ -1163,7 +1163,7 @@ func (o *objectPlan) netboxNested(n *node) map[string]model.Children {
 }
 
 // clearBody is the PATCH that clears a template's nested children.
-func (o *objectPlan) clearBody(n *node) json.RawMessage {
+func (o *objectPlan) clearBody(n *node) (json.RawMessage, error) {
 	fields := map[string]model.Value{}
 	for _, col := range n.spec.Children {
 		if col.Nested {
@@ -1172,10 +1172,10 @@ func (o *objectPlan) clearBody(n *node) json.RawMessage {
 	}
 	body, err := n.spec.EncodeAPI(o.p.in.Specs, fields, nil)
 	if err != nil {
-		// Empty children always encode.
-		return json.RawMessage(`{}`)
+		// Empty children encode for every spec tree accepts.
+		return nil, fmt.Errorf("clear %s: %w; please report it", n.path, err)
 	}
-	return body
+	return body, nil
 }
 
 // clearChanges records what a clear removes: NetBox's nested children, as
@@ -1476,6 +1476,12 @@ func (o *objectPlan) updateBody(n *node, set bool) (json.RawMessage, []Change, e
 				return nil, nil, err
 			}
 			fields[col.Name] = whole
+			if len(theirs[col.Name]) == 0 {
+				// No clear comes first, as NetBox has none: the set
+				// records that, as a clear would.
+				path := append(slices.Clone(n.path), compare.Step{Field: col.Name})
+				changes = append(changes, Change{Path: path, Before: model.Children{}, After: whole})
+			}
 			changes = append(changes, ch...)
 		}
 	}

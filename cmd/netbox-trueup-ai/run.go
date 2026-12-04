@@ -321,7 +321,7 @@ func chooseRun(runs []store.Run, choice store.RunEnd) (*store.Run, error) {
 	case len(found) == 1:
 		return found[0], nil
 	case len(found) > 1:
-		return nil, fmt.Errorf("%d open runs are of branches named %s: name one by its ID", len(found), cell(choice.BranchName))
+		return nil, usageError{fmt.Errorf("%d open runs are of branches named %s: name one by its ID", len(found), cell(choice.BranchName))}
 	case choice.ID != 0:
 		return nil, outcomeError{code: exitNoOpenRun, err: fmt.Errorf("run %d of %s isn't recorded", choice.ID, cell(choice.NetBoxURL))}
 	case choice.BranchName != "":
@@ -353,7 +353,7 @@ func planResultOf(run store.Run, p store.Plan) (planResultJSON, error) {
 		j.Objects = []planObjectJSON{}
 	}
 	for _, s := range p.Sources {
-		j.Sources = append(j.Sources, planSourceOf(s))
+		j.Sources = append(j.Sources, planSourceOf(s, report.Sources[s.Source]))
 	}
 	if p.State == store.PlanReady {
 		j.Operations = []planOperationJSON{}
@@ -361,7 +361,10 @@ func planResultOf(run store.Run, p store.Plan) (planResultJSON, error) {
 			j.Operations = append(j.Operations, planOperationOf(op))
 		}
 	}
-	return planResultJSON{OK: true, Recorded: true, Run: &r, Plan: j, Warnings: []warningJSON{}}, nil
+	if report.Warnings == nil {
+		report.Warnings = []warningJSON{}
+	}
+	return planResultJSON{OK: true, Recorded: true, Run: &r, Plan: j, Warnings: report.Warnings}, nil
 }
 
 func newRunEndCommand(a *app, state string) *cobra.Command {
@@ -455,6 +458,9 @@ func (a *app) endRun(ctx context.Context, cfg *config.Config, end store.RunEnd) 
 	ended, err := db.EndRun(ctx, by, end)
 	if errors.Is(err, store.ErrNoOpenRun) {
 		return runEndedJSON{}, outcomeError{code: exitNoOpenRun, err: err}
+	}
+	if errors.Is(err, store.ErrSeveralOpenRuns) {
+		return runEndedJSON{}, usageError{err}
 	}
 	if err != nil {
 		return runEndedJSON{}, err

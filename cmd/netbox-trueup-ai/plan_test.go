@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -183,6 +184,10 @@ update   device type Huawei / NE8000-X8 #11  lib device-types/Huawei/NE8000-X8.y
            u_height  15.5 → 16
 
 1 object to update (2 operations); 3 in step.
+
+Warnings:
+  lib: manufacturers "NETGEAR" and "Netgear" would both get the slug "netgear", which NetBox gives to one manufacturer only: create one of them in NetBox with another slug, or spell them alike in the source
+
 Review it again with 'netbox-trueup-ai run show'.
 `
 	if diff := cmp.Diff(want, r.stdout); r.code != exitOK || r.stderr != "" || diff != "" {
@@ -191,7 +196,7 @@ Review it again with 'netbox-trueup-ai run show'.
 	// run show prints it as plan did, but for what plan did then.
 	r = runCLIApp(t, nil, configure, env, "run", "show")
 	want = strings.Replace(want, "It starts run 1.\n", "", 1)
-	want = strings.TrimSuffix(want, "Review it again with 'netbox-trueup-ai run show'.\n")
+	want = strings.TrimSuffix(want, "\nReview it again with 'netbox-trueup-ai run show'.\n")
 	if diff := cmp.Diff(want, r.stdout); r.code != exitOK || r.stderr != "" || diff != "" {
 		t.Errorf("run show: exit code %d, stderr %q (-want +got):\n%s", r.code, r.stderr, diff)
 	}
@@ -228,6 +233,10 @@ func TestPlanJSON(t *testing.T) {
 	if len(p.Sources) != 1 || p.Sources[0].Name != "lib" || p.Sources[0].Version != commit || p.Sources[0].Load.Version != commit {
 		t.Errorf("sources = %+v", p.Sources)
 	}
+	// Its files' problems, as compare gives them.
+	if s := p.Sources[0]; s.Files != 3 || s.InvalidFiles != 0 || len(s.Problems) != 1 || s.Problems[0].Severity != "warning" || !strings.Contains(s.Problems[0].Reason, `"NETGEAR" and "Netgear"`) {
+		t.Errorf("source files = %+v", s.planSourceFilesJSON)
+	}
 	if diff := cmp.Diff(planCountsJSON{Update: 1, InStep: 3, Operations: 2}, p.Counts); diff != "" {
 		t.Errorf("counts (-want +got):\n%s", diff)
 	}
@@ -242,14 +251,14 @@ func TestPlanJSON(t *testing.T) {
 	// The ETag NetBox gives the device type, from its last_updated.
 	if diff := cmp.Diff([]string{
 		`1 update dcim.devicetype  #11 link=3 etag=W/"2026-11-20T10:00:11.000001+00:00" {"u_height":16}`,
-		`2 create dcim.modulebaytemplate module_bays["LPU 8"] {"device_type":11,"name":"LPU 8","position":"8"}`,
+		`2 create dcim.modulebaytemplate module_bays["LPU 8"] link=3 {"device_type":11,"name":"LPU 8","position":"8"}`,
 	}, planOps(p)); diff != "" {
 		t.Errorf("operations (-want +got):\n%s", diff)
 	}
 	// Each field, as scripts read it.
 	for _, want := range []string{
 		`{"seq":1,"kind":"update","object_type":"dcim.devicetype","object":{"manufacturer":{"name":"Huawei"},"model":"NE8000-X8"},"path":"","netbox_id":11,"link_id":3,"new_link":null,"etag":"W/\"2026-11-20T10:00:11.000001+00:00\"","etag_from":null,"body":{"u_height":16},"changes":[{"path":"u_height","before":15.5,"after":16}],"source":"lib","file":"device-types/Huawei/NE8000-X8.yaml"}`,
-		`"definition":{"source":"lib","path":null,"derived_from":["device-types/Huawei/NE8000-X8.yaml"],"follows":{"kind":"definition","source":"lib","path":"","identity":{"name":"Huawei"}}},"prerequisite":false,"reasons":[],"operations":[]}`,
+		`"definition":{"source":"lib","path":null,"derived_from":["device-types/Huawei/NE8000-X8.yaml"],"follows":{"kind":"definition","source":"lib","path":"","identity":{"name":"Huawei"}}},"prerequisite":false,"reasons":[],"orphaned":null,"operations":[]}`,
 	} {
 		if !strings.Contains(compactJSON(t, r.stdout), want) {
 			t.Errorf("plan -o json printed\n%s\nwant it to hold\n%s", r.stdout, want)
@@ -354,6 +363,9 @@ func TestPlanWithNothingToDo(t *testing.T) {
 Sources: lib ` + commit + `
 
 Nothing to do; 1 in step.
+
+Warnings:
+  lib: manufacturers "NETGEAR" and "Netgear" would both get the slug "netgear", which NetBox gives to one manufacturer only: create one of them in NetBox with another slug, or spell them alike in the source
 `
 	if diff := cmp.Diff(want, r.stdout); r.code != exitOK || r.stderr != "" || diff != "" {
 		t.Errorf("plan: exit code %d, stderr %q (-want +got):\n%s", r.code, r.stderr, diff)
@@ -442,7 +454,7 @@ func TestPlanCreatesWhatARequestNeeds(t *testing.T) {
 	if diff := cmp.Diff([]string{
 		`1 create dcim.manufacturer  new_link={"kind":"definition","source":"lib","path":"","identity":{"name":"Huawei"}} {"name":"Huawei","slug":"huawei"}`,
 		`2 create dcim.devicetype  link=1 {"manufacturer":{"$operation":1},"model":"NE8000-X8","slug":"huawei-ne8000-x8","part_number":"02351930","u_height":16,"is_full_depth":true,"airflow":"front-to-rear","weight":94,"weight_unit":"kg","comments":"[Huawei NE8000 X8](https://e.huawei.com/en/products/routers/ne8000)"}`,
-		`3 create dcim.modulebaytemplate module_bays["LPU 1"] {"device_type":{"$operation":2},"name":"LPU 1","position":"1"}`,
+		`3 create dcim.modulebaytemplate module_bays["LPU 1"] link=1 {"device_type":{"$operation":2},"name":"LPU 1","position":"1"}`,
 	}, ops[:3]); diff != "" {
 		t.Errorf("operations (-want +got):\n%s", diff)
 	}
@@ -490,6 +502,94 @@ func TestPlanRecordsTheFilesOfWhatItDerives(t *testing.T) {
 	}
 }
 
+func TestPlanReportsInvalidFiles(t *testing.T) {
+	t.Parallel()
+	nb := libraryNetBox(t)
+	repo, pool, commit := libraryRepo(t, map[string]string{"device-types/Netgear/Bad.yaml": "manufacturer: Netgear\nmodel: [\n"})
+	lib := `{"name":"lib","kind":"git","url":"` + repo + `","format":"devicetype-library"}`
+	env, dataDir := sourcesEnv(t, `[`+lib+`,{"name":"old","kind":"git","url":"`+repo+`","format":"devicetype-library"}]`)
+	fetched(t, pool, env)
+	// The file NetBox's GS105 follows doesn't read, and the source its
+	// Netgear follows isn't configured now, so both are orphaned, and the
+	// plan says why, with the file's problems.
+	recordLinks(t, dataDir, nb, deviceTypeLink(10, "device-types/Netgear/Bad.yaml", "GS105"),
+		store.Link{ObjectType: "dcim.manufacturer", NetBoxID: 1, Follows: store.Follows{Source: "old", Identity: `{"name":"Netgear"}`}, Object: `{"name":"Netgear"}`})
+	env[1] = "TRUEUP_SOURCES=[" + lib + "]"
+	// A link of another NetBox is left out, with a warning, which the plan
+	// records.
+	recordLinks(t, dataDir, newCompareNetBox(t, nil, nil),
+		store.Link{ObjectType: "dcim.manufacturer", NetBoxID: 1, Follows: store.Follows{Source: "lib", Identity: `{"name":"Netgear"}`}, Object: `{"name":"Netgear"}`})
+	env, configure := append(env, checkEnv(t, nb.srv, checkToken)...), trust(pool)
+	// import says so too, but imports what it can.
+	runLinks(t, configure, env, exitLinksProblems, "import", "--model", "NE8000-X8")
+	r := runCLIApp(t, nil, configure, env, "plan")
+	want := `Plan 1 in run 1: main of ` + nb.srv.URL + ` (NetBox 4.7.2)
+It starts run 1.
+Sources: lib ` + commit + `
+
+orphaned manufacturer Netgear #1  its link follows a source that isn't configured now: configure it again, or unlink it
+update   device type Huawei / NE8000-X8 #11  lib device-types/Huawei/NE8000-X8.yaml
+           with 1 module bay template created
+           u_height  15.5 → 16
+orphaned device type Netgear / GS105 #10  its link follows a file that doesn't read: fix it, as Invalid files says
+
+1 object to update (2 operations); 2 orphaned.
+
+Warnings:
+  1 link or request is recorded for another NetBox URL than ` + nb.srv.URL + `, and isn't compared: 'netbox-trueup-ai links' counts it
+  lib: manufacturers "NETGEAR" and "Netgear" would both get the slug "netgear", which NetBox gives to one manufacturer only: create one of them in NetBox with another slug, or spell them alike in the source
+
+Invalid files:
+  lib: device-types/Netgear/Bad.yaml:2: isn't valid YAML: did not find expected node content
+
+Review it again with 'netbox-trueup-ai run show'.
+`
+	if diff := cmp.Diff(want, r.stdout); r.code != exitPlanProblems || !strings.Contains(r.stderr, "Error: 2 objects are blocked, orphaned, missing or in conflict; 1 file is invalid\n") || diff != "" {
+		t.Errorf("plan: exit code %d\nstderr: %s\nstdout (-want +got):\n%s", r.code, r.stderr, diff)
+	}
+	// run show prints them as plan did.
+	r = runCLIApp(t, nil, configure, env, "run", "show")
+	want = strings.Replace(want, "It starts run 1.\n", "", 1)
+	want = strings.TrimSuffix(want, "\nReview it again with 'netbox-trueup-ai run show'.\n")
+	if diff := cmp.Diff(want, r.stdout); r.code != exitOK || diff != "" {
+		t.Errorf("run show: exit code %d\nstderr: %s\nstdout (-want +got):\n%s", r.code, r.stderr, diff)
+	}
+	shown := runPlanJSON(t, configure, env, exitOK, "run", "show")
+	if s := shown.Plan.Sources; len(s) != 1 || s[0].Files != 4 || s[0].InvalidFiles != 1 || len(s[0].Problems) != 2 {
+		t.Errorf("sources = %+v", s)
+	}
+	orphaned := map[string]string{}
+	for _, o := range shown.Plan.Objects {
+		if o.Orphaned != nil {
+			orphaned[o.Name] = *o.Orphaned
+		}
+	}
+	if diff := cmp.Diff(map[string]string{"Netgear / GS105": orphanFileInvalid, "Netgear": orphanSourceNotConfigured}, orphaned); diff != "" {
+		t.Errorf("orphaned (-want +got):\n%s", diff)
+	}
+	if len(shown.Warnings) != 1 || !strings.Contains(shown.Warnings[0].Message, "1 link or request is recorded for another NetBox URL") {
+		t.Errorf("warnings = %+v", shown.Warnings)
+	}
+}
+
+func TestPlanSaysInvalidFilesBeforeReview(t *testing.T) {
+	t.Parallel()
+	nb := libraryNetBox(t)
+	repo, pool, _ := libraryRepo(t, map[string]string{"device-types/Netgear/Bad.yaml": "manufacturer: Netgear\nmodel: [\n"})
+	// Without GS510TLP, whose NETGEAR makes a warning, only the invalid
+	// file is reported.
+	env, _ := sourcesEnv(t, `[{"name":"lib","kind":"git","url":"`+repo+`","format":"devicetype-library","exclude":["device-types/Netgear/GS510TLP.yml"]}]`)
+	fetched(t, pool, env)
+	env, configure := append(env, checkEnv(t, nb.srv, checkToken)...), trust(pool)
+	runLinks(t, configure, env, exitLinksProblems, "import", "--model", "NE8000-X8")
+	r := runCLIApp(t, nil, configure, env, "plan")
+	want := "1 object to update (2 operations).\n\nInvalid files:\n  lib: device-types/Netgear/Bad.yaml:2: isn't valid YAML: did not find expected node content\n\n" +
+		"Review it again with 'netbox-trueup-ai run show'.\n"
+	if r.code != exitPlanProblems || !strings.HasSuffix(r.stdout, want) || strings.Contains(r.stdout, "Warnings:") {
+		t.Errorf("plan: exit code %d\nstderr: %s\nstdout:\n%s", r.code, r.stderr, r.stdout)
+	}
+}
+
 func TestPlanClearsThenSetsMappings(t *testing.T) {
 	t.Parallel()
 	const wallBox = "device-types/Generic/wall-box-1-utp-plug.yaml"
@@ -522,9 +622,9 @@ func TestPlanClearsThenSetsMappings(t *testing.T) {
 	// Cleared, then the rear port's positions cut, then set, with the
 	// ETag the clearing gives.
 	if diff := cmp.Diff([]string{
-		`1 update dcim.frontporttemplate front_ports["Port 1"] #400 etag=W/"2026-11-20T10:06:40.000001+00:00" {"rear_ports":[]}`,
-		`2 update dcim.rearporttemplate rear_ports["Port 1"] #300 etag=W/"2026-11-20T10:05:00.000001+00:00" {"positions":1}`,
-		`3 update dcim.frontporttemplate front_ports["Port 1"] #400 etag_from=1 {"rear_ports":[{"position":1,"rear_port":300,"rear_port_position":1}]}`,
+		`1 update dcim.frontporttemplate front_ports["Port 1"] #400 link=2 etag=W/"2026-11-20T10:06:40.000001+00:00" {"rear_ports":[]}`,
+		`2 update dcim.rearporttemplate rear_ports["Port 1"] #300 link=2 etag=W/"2026-11-20T10:05:00.000001+00:00" {"positions":1}`,
+		`3 update dcim.frontporttemplate front_ports["Port 1"] #400 link=2 etag_from=1 {"rear_ports":[{"position":1,"rear_port":300,"rear_port_position":1}]}`,
 	}, planOps(out.Plan)); diff != "" {
 		t.Errorf("operations (-want +got):\n%s", diff)
 	}
@@ -715,6 +815,93 @@ func TestPlanRecordsNothingWhenTheSourceIsLoadedAgain(t *testing.T) {
 	}
 }
 
+func TestPlanRecordsNothingWhenASourceChangesLater(t *testing.T) {
+	t.Parallel()
+	t.Run("loaded while prerequisites are compared", func(t *testing.T) {
+		t.Parallel()
+		const ne8000 = "device-types/Huawei/NE8000-X8.yaml"
+		data, err := os.ReadFile(filepath.Join("../../internal/format/devicetypelib/testdata/library", filepath.FromSlash(ne8000)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// NetBox hasn't got Huawei, which the plan compares once it has
+		// compared what is claimed.
+		nb := newCompareNetBox(t, []map[string]any{nbManufacturer(1, "Netgear", "netgear")}, nil)
+		repo, pool, _ := libraryRepo(t, map[string]string{ne8000: string(data)})
+		env, dataDir := sourcesEnv(t, `[{"name":"lib","kind":"git","url":"`+repo+`","format":"devicetype-library"}]`)
+		fetched(t, pool, env)
+		env, configure := append(env, checkEnv(t, nb.srv, checkToken)...), trust(pool)
+		runLinks(t, configure, env, exitOK, "import", "--model", "NE8000-X8")
+		var calls atomic.Int32
+		nb.onManufacturers = func() {
+			if calls.Add(1) == 2 {
+				loaded := storedDefinitions(t, dataDir)
+				recordLoadIn(t, dataDir, store.Load{
+					Source: "lib", Version: loaded.Loaded.Version, Reader: loaded.Loaded.Reader, Settings: loaded.Loaded.Settings, StartedAt: time.Now(),
+					Files: loaded.Files, InvalidFiles: loaded.InvalidFiles, Definitions: loaded.Definitions,
+				})
+			}
+		}
+		r := runCLIApp(t, nil, configure, env, "plan")
+		if r.code != exitPlanNothing || r.stdout != "Nothing was planned.\n" ||
+			!strings.Contains(r.stderr, "Error: nothing was recorded: source lib was fetched or loaded again while the plan was built: ") {
+			t.Errorf("plan: exit code %d, stdout %q\nstderr: %s", r.code, r.stdout, r.stderr)
+		}
+		if runs := storedRuns(t, dataDir); len(runs) != 0 || calls.Load() != 2 {
+			t.Errorf("runs = %+v, after %d listings of manufacturers", runs, calls.Load())
+		}
+	})
+	t.Run("fetched before its files are read", func(t *testing.T) {
+		t.Parallel()
+		nb := libraryNetBox(t)
+		env, dataDir, _, configure := compareEnv(t, nb)
+		runLinks(t, configure, env, exitLinksRefused, "import", "--existing")
+		var once sync.Once
+		nb.onManufacturers = func() {
+			once.Do(func() {
+				if err := recordFetchErr(t, dataDir, "lib", time.Now()); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		out := runPlanJSON(t, configure, env, exitPlanNothing, "plan")
+		if out.OK || out.Recorded || len(out.Warnings) != 1 ||
+			!strings.Contains(out.Warnings[0].Message, "nothing was recorded: source lib was fetched again while the plan was built: ") {
+			t.Errorf("plan = %+v", out)
+		}
+		if runs := storedRuns(t, dataDir); len(runs) != 0 {
+			t.Errorf("runs = %+v", runs)
+		}
+	})
+}
+
+func TestRunShowPrintsNamesAsPlanDid(t *testing.T) {
+	t.Parallel()
+	att := nbManufacturer(1, "AT&T", "att")
+	nb := newCompareNetBox(t, []map[string]any{att}, []map[string]any{
+		nbDeviceType(10, att, "R&D <1>", "att-rd-1", map[string]any{"u_height": 2, "is_full_depth": false}),
+	})
+	repo, pool, _ := libraryRepo(t, map[string]string{
+		"device-types/AT&T/R&D-1.yaml": "manufacturer: AT&T\nmodel: R&D <1>\nslug: att-rd-1\nu_height: 1\nis_full_depth: false\n",
+	})
+	env, _ := sourcesEnv(t, `[{"name":"lib","kind":"git","url":"`+repo+`","format":"devicetype-library"}]`)
+	fetched(t, pool, env)
+	env, configure := append(env, checkEnv(t, nb.srv, checkToken)...), trust(pool)
+	runLinks(t, configure, env, exitOK, "import", "--existing")
+	r := runCLIApp(t, nil, configure, env, "plan", "-o", "json")
+	if r.code != exitOK {
+		t.Fatalf("plan: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+	planned := rawField(t, r.stdout, "plan")
+	if !strings.Contains(planned, `"AT&T / R&D <1>"`) {
+		t.Errorf("plan printed\n%s", planned)
+	}
+	r = runCLIApp(t, nil, configure, env, "run", "show", "-o", "json")
+	if diff := cmp.Diff(planned, rawField(t, r.stdout, "plan")); r.code != exitOK || diff != "" {
+		t.Errorf("run show: exit code %d, plan (-plan +run show):\n%s", r.code, diff)
+	}
+}
+
 func TestPlanInABranch(t *testing.T) {
 	t.Parallel()
 	nb := libraryNetBox(t)
@@ -781,6 +968,19 @@ func TestPlanInABranch(t *testing.T) {
 	page := auditLog(t, env, "--action", "run.finished")
 	if len(page.Events) != 1 || page.Events[0].NetBoxBranch == nil || *page.Events[0].NetBoxBranch != "abcd1234" || *page.Events[0].PlanID != 3 {
 		t.Errorf("run.finished events = %+v", page.Events)
+	}
+
+	// Two open runs of branches named alike are named by their IDs.
+	runPlanJSON(t, configure, env, exitOK, "plan", "--branch", "lab")
+	nb.mu.Lock()
+	nb.branches[0]["name"] = "old"
+	nb.branches = append(nb.branches, nbBranch(9, "lab", "wxyz0000", "ready"))
+	nb.mu.Unlock()
+	runPlanJSON(t, configure, env, exitOK, "plan", "--branch", "lab")
+	for _, args := range [][]string{{"run", "show", "--branch", "lab"}, {"run", "abandon", "--branch", "lab"}} {
+		if r := runCLIApp(t, nil, configure, env, args...); r.code != exitUsage || !strings.Contains(r.stderr, "2 open runs are of branches named lab: name one by its ID") {
+			t.Errorf("%q: exit code %d\nstderr: %s", args, r.code, r.stderr)
+		}
 	}
 }
 

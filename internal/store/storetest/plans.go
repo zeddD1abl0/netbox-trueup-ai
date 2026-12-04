@@ -326,7 +326,7 @@ func testPlansByTarget(t *testing.T, s store.Store) {
 	b3 := store.Target{NetBoxURL: netboxURL, BranchSchemaID: "lab00003", BranchID: 9, BranchName: "lab-2"}
 	r2 := recordPlan(t, s, planRun(b2, nil, planOf("", lib)))
 	r3 := recordPlan(t, s, planRun(b3, nil, planOf("", lib)))
-	if _, err := s.EndRun(t.Context(), By, store.RunEnd{NetBoxURL: netboxURL, BranchName: "lab-2", State: store.RunAbandoned}); err == nil || errors.Is(err, store.ErrNoOpenRun) {
+	if _, err := s.EndRun(t.Context(), By, store.RunEnd{NetBoxURL: netboxURL, BranchName: "lab-2", State: store.RunAbandoned}); !errors.Is(err, store.ErrSeveralOpenRuns) {
 		t.Errorf("EndRun of two runs named alike = %v, want an error naming them", err)
 	}
 	endRun(t, s, store.RunEnd{ID: r3.Run.ID, State: store.RunAbandoned})

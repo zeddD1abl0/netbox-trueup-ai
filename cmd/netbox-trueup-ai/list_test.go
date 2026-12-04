@@ -561,5 +561,10 @@ func TestSummariesSayWhyASourceIsntOK(t *testing.T) {
 		if got := compared.summary(); got != tt.want {
 			t.Errorf("%s: compare's summary = %q, want %q", tt.name, got, tt.want)
 		}
+		files := planSourceFilesJSON{InvalidFiles: tt.invalid, Problems: tt.problems}
+		planned := planResultJSON{Plan: planJSON{Sources: []planSourceJSON{{Name: "lib", planSourceFilesJSON: files}}}}
+		if got := planned.summary(); got != tt.want {
+			t.Errorf("%s: plan's summary = %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }

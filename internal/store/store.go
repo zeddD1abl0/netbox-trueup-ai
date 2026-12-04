@@ -130,7 +130,8 @@ type Store interface {
 	Plan(ctx context.Context, id int64) (Plan, error)
 	// EndRun finishes or abandons an open run, closing or abandoning its
 	// ready plan, whose operations and files it deletes, with the event, in
-	// one transaction; or fails with ErrNoOpenRun if none matches.
+	// one transaction; or fails with ErrNoOpenRun if none matches, or with
+	// ErrSeveralOpenRuns if a branch name matches several.
 	EndRun(ctx context.Context, by audit.By, end RunEnd) (RunEnded, error)
 	// RecordEvents records audit events, all of them or none, for actions
 	// that change nothing else TrueUp records, such as a write to NetBox.

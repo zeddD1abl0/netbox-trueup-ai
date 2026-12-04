@@ -29,7 +29,7 @@ const (
 	// something changed while the plan was built.
 	exitPlanNothing = 4
 	// exitPlanProblems: plan built its plan, but some objects are blocked,
-	// orphaned, missing or in conflict.
+	// orphaned, missing or in conflict, or some files are invalid.
 	exitPlanProblems = 5
 	// exitNoOpenRun: run finish, abandon and show found no run.
 	exitNoOpenRun = 4
@@ -216,10 +216,22 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 			Scope:  planScopeOf(sources, sel), Sources: []planSourceJSON{}, Objects: []planObjectJSON{}, Operations: []planOperationJSON{},
 		},
 	}
-	nothing := func(msg string) (planResultJSON, error) {
+	nothing := func(msg string) planResultJSON {
 		result.OK = false
 		result.problems = append(result.problems, msg)
-		return result, nil
+		return result
+	}
+	// stale says nothing was recorded since a source or the links changed
+	// while the plan was built.
+	stale := func(err error) planResultJSON {
+		// No quote before the error, which can hold JSON (CodeQL's
+		// go/unsafe-quoting).
+		msg := fmt.Sprintf("nothing was recorded: %v; plan again, or if a source was fetched meanwhile, run 'netbox-trueup-ai source fetch' first", err)
+		result.Warnings = append(result.Warnings, warningJSON{Message: msg})
+		return nothing(msg)
+	}
+	isStale := func(err error) bool {
+		return errors.Is(err, store.ErrSnapshotChanged) || errors.Is(err, store.ErrLinksChanged)
 	}
 	// Every source chosen read, every name known, or nothing is planned.
 	var unread []string
@@ -233,7 +245,7 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 		if len(found.compared) > len(unread) {
 			msg += ", or leave it out by naming the sources to plan from"
 		}
-		return nothing(msg)
+		return nothing(msg), nil
 	}
 	if len(found.result.unknown) > 0 {
 		for _, u := range found.result.unknown {
@@ -248,7 +260,7 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 		claimed = claimed || o.Claimed || k < len(found.links) && len(found.links[k]) > 0
 	}
 	if !claimed {
-		return nothing("nothing chosen is linked or requested: 'netbox-trueup-ai import' imports it first")
+		return nothing("nothing chosen is linked or requested: 'netbox-trueup-ai import' imports it first"), nil
 	}
 
 	specs := dcim.Specs()
@@ -283,7 +295,9 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 	// and that weren't compared, compared now, for the plan to create them
 	// if it can.
 	needed, err := a.comparePrerequisites(ctx, cfg, db, c, sources, sel, found, keys)
-	if err != nil {
+	if isStale(err) {
+		return stale(err), nil
+	} else if err != nil {
 		return planResultJSON{}, err
 	}
 	in.Subjects = append(in.Subjects, needed...)
@@ -298,15 +312,18 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 		load := store.SourceLoad{Source: sc.row.Name, Loaded: sc.status.Loaded, LoadedAt: sc.status.LoadedAt}
 		run.Loads = append(run.Loads, load)
 		p.Sources = append(p.Sources, store.PlanSource{SourceLoad: load, Version: *sc.row.Version})
-		result.Plan.Sources = append(result.Plan.Sources, planSourceOf(p.Sources[len(p.Sources)-1]))
+		files := planSourceFilesJSON{Files: sc.row.Files, InvalidFiles: sc.row.InvalidFiles, Problems: sc.row.Problems}
+		result.Plan.Sources = append(result.Plan.Sources, planSourceOf(p.Sources[len(p.Sources)-1], files))
 	}
-	if result.Plan.Objects, result.Plan.Counts, err = planObjectsOf(planned); err != nil {
+	if result.Plan.Objects, result.Plan.Counts, err = planObjectsOf(planned, in.Subjects); err != nil {
 		return planResultJSON{}, err
 	}
 	if p.Operations, err = planOperationsOf(planned); err != nil {
 		return planResultJSON{}, err
 	}
-	if p.Files, err = planFiles(ctx, db, found, planned); err != nil {
+	if p.Files, err = planFiles(ctx, db, found, planned); isStale(err) {
+		return stale(err), nil
+	} else if err != nil {
 		return planResultJSON{}, err
 	}
 	for _, op := range p.Operations {
@@ -318,18 +335,18 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 	if p.Counts, err = json.Marshal(result.Plan.Counts); err != nil {
 		return planResultJSON{}, fmt.Errorf("write the plan's counts: %w", err)
 	}
-	if p.Report, err = json.Marshal(planReportJSON{Objects: result.Plan.Objects}); err != nil {
+	report := planReportJSON{Objects: result.Plan.Objects, Sources: map[string]planSourceFilesJSON{}, Warnings: result.Warnings}
+	for _, s := range result.Plan.Sources {
+		report.Sources[s.Name] = s.planSourceFilesJSON
+	}
+	if p.Report, err = json.Marshal(report); err != nil {
 		return planResultJSON{}, fmt.Errorf("write the plan's report: %w", err)
 	}
 
 	run.Plan = p
 	recorded, err := db.RecordPlan(ctx, by, run)
-	if errors.Is(err, store.ErrSnapshotChanged) || errors.Is(err, store.ErrLinksChanged) {
-		// No quote before the error, which can hold JSON (CodeQL's
-		// go/unsafe-quoting).
-		msg := fmt.Sprintf("nothing was recorded: %v; plan again, or if a source was fetched meanwhile, run 'netbox-trueup-ai source fetch' first", err)
-		result.Warnings = append(result.Warnings, warningJSON{Message: msg})
-		return nothing(msg)
+	if isStale(err) {
+		return stale(err), nil
 	}
 	if err != nil {
 		return planResultJSON{}, err
@@ -417,7 +434,7 @@ func (a *app) comparePrerequisites(ctx context.Context, cfg *config.Config, db s
 		first := found.compared[j]
 		if sc.row.Name != first.row.Name || sc.row.Version == nil || *sc.row.Version != *first.row.Version ||
 			sc.status.Loaded != first.status.Loaded || !sc.status.LoadedAt.Equal(first.status.LoadedAt) {
-			return nil, fmt.Errorf("source %s was fetched or loaded again while the plan was built: plan again", first.row.Name)
+			return nil, fmt.Errorf("source %s was fetched or loaded again while the plan was built: %w", first.row.Name, store.ErrSnapshotChanged)
 		}
 	}
 	follows, err := followsOf(more)
@@ -519,7 +536,7 @@ func planFiles(ctx context.Context, db store.Store, found objectsFound, planned 
 				return nil, fmt.Errorf("read source %s's snapshot: %w", d.Source, err)
 			}
 			if snap.Version != versions[d.Source] {
-				return nil, fmt.Errorf("source %s was fetched again while the plan was built: plan again", d.Source)
+				return nil, fmt.Errorf("source %s was fetched again while the plan was built: %w", d.Source, store.ErrSnapshotChanged)
 			}
 			digests[d.Source] = map[string]string{}
 			for _, f := range snap.Files {
@@ -564,12 +581,30 @@ func finishPlan(cmd *cobra.Command, out output, r planResultJSON, err error) err
 		return err
 	case !r.OK:
 		return outcomeError{code: exitPlanNothing, err: errors.New(strings.Join(r.problems, "; "))}
-	case r.Plan.Counts.problems() == 1:
-		return outcomeError{code: exitPlanProblems, err: errors.New("1 object is blocked, orphaned, missing or in conflict")}
-	case r.Plan.Counts.problems() > 1:
-		return outcomeError{code: exitPlanProblems, err: fmt.Errorf("%d objects are blocked, orphaned, missing or in conflict", r.Plan.Counts.problems())}
+	}
+	if summary := r.summary(); summary != "" {
+		return outcomeError{code: exitPlanProblems, err: errors.New(summary)}
 	}
 	return nil
+}
+
+// summary says what needs attention in a plan built, for the error after
+// it, or is empty.
+func (r planResultJSON) summary() string {
+	var parts []string
+	switch n := r.Plan.Counts.problems(); {
+	case n == 1:
+		parts = append(parts, "1 object is blocked, orphaned, missing or in conflict")
+	case n > 1:
+		parts = append(parts, fmt.Sprintf("%d objects are blocked, orphaned, missing or in conflict", n))
+	}
+	// A file that is invalid leaves out what it defines, as compare says.
+	invalid, fileless := 0, 0
+	for _, s := range r.Plan.Sources {
+		invalid += s.InvalidFiles
+		fileless += filelessErrors(s.Problems)
+	}
+	return strings.Join(append(parts, problemSummary(invalid, fileless)...), "; ")
 }
 
 func writePlanResult(cmd *cobra.Command, out output, r planResultJSON) error {

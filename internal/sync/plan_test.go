@@ -1,6 +1,7 @@
 package sync_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -69,10 +70,10 @@ func TestPlanCreatesARequest(t *testing.T) {
 	p := w.plan(t)
 	check(t, p, []string{
 		`1 create dcim.devicetype  link=1 {"manufacturer":1,"model":"R670","slug":"r670","part_number":"R670-A","u_height":1,"is_full_depth":false}`,
-		`2 create dcim.powerporttemplate power_ports["PSU1"] {"device_type":{"$operation":1},"name":"PSU1","type":"iec-60320-c14"}`,
-		`3 create dcim.poweroutlettemplate power_outlets["O1"] {"device_type":{"$operation":1},"name":"O1","type":"iec-60320-c13","power_port":{"$operation":2}}`,
-		`4 create dcim.rearporttemplate rear_ports["RP1"] {"device_type":{"$operation":1},"name":"RP1","type":"lc","positions":2}`,
-		`5 create dcim.frontporttemplate front_ports["FP1"] {"device_type":{"$operation":1},"name":"FP1","type":"lc","positions":1,"rear_ports":[{"position":1,"rear_port":{"$operation":4},"rear_port_position":2}]}`,
+		`2 create dcim.powerporttemplate power_ports["PSU1"] link=1 {"device_type":{"$operation":1},"name":"PSU1","type":"iec-60320-c14"}`,
+		`3 create dcim.poweroutlettemplate power_outlets["O1"] link=1 {"device_type":{"$operation":1},"name":"O1","type":"iec-60320-c13","power_port":{"$operation":2}}`,
+		`4 create dcim.rearporttemplate rear_ports["RP1"] link=1 {"device_type":{"$operation":1},"name":"RP1","type":"lc","positions":2}`,
+		`5 create dcim.frontporttemplate front_ports["FP1"] link=1 {"device_type":{"$operation":1},"name":"FP1","type":"lc","positions":1,"rear_ports":[{"position":1,"rear_port":{"$operation":4},"rear_port_position":2}]}`,
 	}, []string{
 		`dcim.devicetype map[manufacturer:dcim.manufacturer name="Dell" model:"R670"]: create`,
 	})
@@ -140,8 +141,8 @@ func TestPlanUpdatesALinkedObject(t *testing.T) {
 	p := w.plan(t)
 	check(t, p, []string{
 		`1 update dcim.devicetype  #10 link=1 {"part_number":"R670-A"}`,
-		`2 create dcim.interfacetemplate interfaces["eth1"] {"device_type":10,"name":"eth1","type":"10gbase-x-sfpp"}`,
-		`3 update dcim.interfacetemplate interfaces["eth0"] #20 {"mgmt_only":true}`,
+		`2 create dcim.interfacetemplate interfaces["eth1"] link=1 {"device_type":10,"name":"eth1","type":"10gbase-x-sfpp"}`,
+		`3 update dcim.interfacetemplate interfaces["eth0"] #20 link=1 {"mgmt_only":true}`,
 	}, []string{
 		`dcim.devicetype map[manufacturer:dcim.manufacturer name="Dell" model:"R670"]: update`,
 	})
@@ -189,13 +190,46 @@ func TestPlanClearsThenSetsMappings(t *testing.T) {
 	w.link(f, "dcim.devicetype", dt("Dell", "R670"), 10)
 	p := w.plan(t)
 	check(t, p, []string{
-		`1 update dcim.frontporttemplate front_ports["FP1"] #40 {"rear_ports":[]}`,
-		`2 update dcim.frontporttemplate front_ports["FP1"] #40 etag_from=1 {"positions":2,"rear_ports":[{"position":1,"rear_port":30,"rear_port_position":2},{"position":2,"rear_port":30,"rear_port_position":3}]}`,
-		`3 update dcim.frontporttemplate front_ports["FP2"] #41 {"rear_ports":[{"position":1,"rear_port":31,"rear_port_position":1}]}`,
+		`1 update dcim.frontporttemplate front_ports["FP1"] #40 link=1 {"rear_ports":[]}`,
+		`2 update dcim.frontporttemplate front_ports["FP1"] #40 etag_from=1 link=1 {"positions":2,"rear_ports":[{"position":1,"rear_port":30,"rear_port_position":2},{"position":2,"rear_port":30,"rear_port_position":3}]}`,
+		`3 update dcim.frontporttemplate front_ports["FP2"] #41 link=1 {"rear_ports":[{"position":1,"rear_port":31,"rear_port_position":1}]}`,
 	}, []string{
 		`dcim.devicetype map[manufacturer:dcim.manufacturer name="Dell" model:"R670"]: update`,
 	})
+	// The clear records what NetBox had, and so does a set with no clear
+	// before it, which NetBox had none for.
+	for k, want := range map[int][]string{
+		0: {`front_ports["FP1"].rear_ports: [{"position":1,"rear_port":{"id":30},"rear_port_position":1},{"position":2,"rear_port":{"id":30},"rear_port_position":3}] → []`},
+		// The set after a clear records only what changes.
+		1: {`front_ports["FP1"].positions: 4 → 2`, `front_ports["FP1"].rear_ports[1].rear_port_position: 1 → 2`},
+		2: {
+			`front_ports["FP2"].rear_ports: [] → [{"position":1,"rear_port":{"name":"RP2"},"rear_port_position":1}]`,
+			`front_ports["FP2"].rear_ports[1]: false → true`,
+		},
+	} {
+		if diff := cmp.Diff(want, changesText(t, p.Operations[k])); diff != "" {
+			t.Errorf("operation %d's changes (-want +got):\n%s", k+1, diff)
+		}
+	}
 	w.settled(t, p)
+}
+
+// changesText writes an operation's changes, one to a line.
+func changesText(t *testing.T, op sync.Operation) []string {
+	t.Helper()
+	var out []string
+	for _, c := range op.Changes {
+		before, err := json.Marshal(c.Before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err := json.Marshal(c.After)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, fmt.Sprintf("%s: %s → %s", c.Path, before, after))
+	}
+	return out
 }
 
 func TestPlanLinksARequestWhoseObjectAppeared(t *testing.T) {
@@ -552,8 +586,8 @@ func TestPlanOrdersTemplatesByTheirReferences(t *testing.T) {
 		p := w.plan(t)
 		check(t, p, []string{
 			`1 create dcim.devicetype  link=1 {"manufacturer":1,"model":"R670","slug":"r670","u_height":1,"is_full_depth":false}`,
-			`2 create dcim.interfacetemplate interfaces["b0"] {"device_type":{"$operation":1},"name":"b0","type":"1000base-t"}`,
-			`3 create dcim.interfacetemplate interfaces["a1"] {"device_type":{"$operation":1},"name":"a1","type":"1000base-t","parent":{"$operation":2}}`,
+			`2 create dcim.interfacetemplate interfaces["b0"] link=1 {"device_type":{"$operation":1},"name":"b0","type":"1000base-t"}`,
+			`3 create dcim.interfacetemplate interfaces["a1"] link=1 {"device_type":{"$operation":1},"name":"a1","type":"1000base-t","parent":{"$operation":2}}`,
 		}, []string{`dcim.devicetype map[manufacturer:dcim.manufacturer name="Dell" model:"R670"]: create`})
 	})
 	t.Run("none, where they refer to each other", func(t *testing.T) {
@@ -686,8 +720,8 @@ func TestPlanSendsBackTheFieldsAMappingLeavesOut(t *testing.T) {
 	w.link(f, "dcim.devicetype", dt("Dell", "R670"), 10)
 	p := w.plan(t)
 	check(t, p, []string{
-		`1 update dcim.frontporttemplate front_ports["FP1"] #40 {"rear_ports":[]}`,
-		`2 update dcim.frontporttemplate front_ports["FP1"] #40 etag_from=1 {"rear_ports":[{"position":1,"rear_port":31,"rear_port_position":2}]}`,
+		`1 update dcim.frontporttemplate front_ports["FP1"] #40 link=1 {"rear_ports":[]}`,
+		`2 update dcim.frontporttemplate front_ports["FP1"] #40 etag_from=1 link=1 {"rear_ports":[{"position":1,"rear_port":31,"rear_port_position":2}]}`,
 	}, []string{`dcim.devicetype map[manufacturer:dcim.manufacturer name="Dell" model:"R670"]: update`})
 	w.settled(t, p)
 }

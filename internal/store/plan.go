@@ -43,6 +43,10 @@ var ErrLinksChanged = errors.New("the links or requests changed while the plan w
 // ErrNoOpenRun says that no open run matches.
 var ErrNoOpenRun = errors.New("no open run matches")
 
+// ErrSeveralOpenRuns says that a branch name matches several open runs,
+// of branches of that name, so the run must be named by its ID.
+var ErrSeveralOpenRuns = errors.New("several open runs match")
+
 // Target is what a run trues up: a NetBox's main, or one of its branches.
 type Target struct {
 	NetBoxURL string
@@ -408,7 +412,7 @@ func targetDetails(t Target) map[string]any {
 	return map[string]any{"branch": map[string]any{"schema_id": t.BranchSchemaID, "id": t.BranchID, "name": t.BranchName}}
 }
 
-// CheckRunEnd checks how a run to end is chosen.
+// Check checks how a run to end is chosen.
 func (e RunEnd) Check() error {
 	switch {
 	case e.State != RunFinished && e.State != RunAbandoned:
