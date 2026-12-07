@@ -172,7 +172,9 @@ func TestPlanNeedsETags(t *testing.T) {
 func TestPlanBlocksWritesToObjectsWithoutETags(t *testing.T) {
 	t.Parallel()
 	const object = `dcim.devicetype map[manufacturer:dcim.manufacturer name="Dell" model:"R670"]: `
-	const why = `: NetBox gives it no ETag, since it has neither last_updated nor created, so a change made to it since it was read couldn't be told; editing it in NetBox gives it one]`
+	why := func(what string) string {
+		return `: NetBox gives ` + what + ` no ETag, since it has neither last_updated nor created, so a change made to it since it was read couldn't be told; editing it in NetBox gives it one]`
+	}
 	lc := func(n int64) map[string]model.Value {
 		return map[string]model.Value{"type": model.Choice("lc"), "positions": model.Integer(n)}
 	}
@@ -191,14 +193,20 @@ func TestPlanBlocksWritesToObjectsWithoutETags(t *testing.T) {
 		def:  map[string]model.Value{"part_number": model.String("R670-A")},
 		id:   10,
 		none: sync.NetBoxObject{Type: "dcim.devicetype", ID: 10},
-		want: object + `blocked [no_etag ` + why,
+		want: object + `blocked [no_etag ` + why("it"),
 	}, {
 		// Blocked by the link, the update isn't encoded, nor its ETag
 		// asked for.
 		name: "a link and its update, said once",
 		def:  map[string]model.Value{"part_number": model.String("R670-A")},
 		none: sync.NetBoxObject{Type: "dcim.devicetype", ID: 10},
-		want: object + `blocked [no_etag ` + why,
+		want: object + `blocked [no_etag ` + why("it"),
+	}, {
+		// Linking writes nothing to NetBox, but the link's ETag is how
+		// applying it tells that the object reviewed is still the same.
+		name: "a link alone",
+		none: sync.NetBoxObject{Type: "dcim.devicetype", ID: 10},
+		want: object + `blocked [no_etag ` + why("it"),
 	}, {
 		name: "a template's update",
 		nb: func(nb *fakeNetBox) {
@@ -209,7 +217,7 @@ func TestPlanBlocksWritesToObjectsWithoutETags(t *testing.T) {
 		}},
 		id:   10,
 		none: sync.NetBoxObject{Type: "dcim.interfacetemplate", ID: 20},
-		want: object + `blocked [no_etag interfaces["eth0"]` + why,
+		want: object + `blocked [no_etag interfaces["eth0"]` + why(`interfaces["eth0"] (#20)`),
 	}, {
 		name: "a front port's clear, before its set",
 		nb: func(nb *fakeNetBox) {
@@ -224,7 +232,7 @@ func TestPlanBlocksWritesToObjectsWithoutETags(t *testing.T) {
 		},
 		id:   10,
 		none: sync.NetBoxObject{Type: "dcim.frontporttemplate", ID: 40},
-		want: object + `blocked [no_etag front_ports["FP1"]` + why,
+		want: object + `blocked [no_etag front_ports["FP1"]` + why(`front_ports["FP1"] (#40)`),
 	}, {
 		name: "nothing it doesn't write",
 		nb: func(nb *fakeNetBox) {
@@ -367,7 +375,7 @@ func TestPlanBlocksMappingsNetBoxWouldRefuse(t *testing.T) {
 			"rear_ports":  model.Children{rearPort("RP1", 1)},
 			"front_ports": model.Children{frontPort("FP2", 1, mapping(1, "RP1", 1))},
 		},
-		want: `blocked [mappings front_ports["FP2"].rear_ports[1]: it maps a rear port position that front_ports["FP1"] maps too, which NetBox refuses]`,
+		want: `blocked [mappings front_ports["FP2"].rear_ports[1]: front_ports["FP2"].rear_ports[1] maps a rear port position that front_ports["FP1"] maps too, which NetBox refuses]`,
 	}, {
 		name: "a rear port shrinking below the mappings it keeps",
 		nb: func(nb *fakeNetBox) {
@@ -376,7 +384,7 @@ func TestPlanBlocksMappingsNetBoxWouldRefuse(t *testing.T) {
 			nb.tmpl(40, 10, "frontport", "FP1", fp)
 		},
 		def:  map[string]model.Value{"rear_ports": model.Children{rearPort("RP1", 1)}},
-		want: `blocked [mappings rear_ports["RP1"]: its positions would drop to 1, below the 2 mappings of it that stay]`,
+		want: `blocked [mappings rear_ports["RP1"]: the positions of rear_ports["RP1"] would drop to 1, below the 2 mappings of it that stay]`,
 	}, {
 		name: "a rear port shrinking below the mappings of a port created",
 		nb:   func(*fakeNetBox) {},
@@ -384,7 +392,7 @@ func TestPlanBlocksMappingsNetBoxWouldRefuse(t *testing.T) {
 			"rear_ports":  model.Children{rearPort("RP1", 1)},
 			"front_ports": model.Children{frontPort("FP1", 2, mapping(1, "RP1", 1), mapping(2, "RP1", 2))},
 		},
-		want: `blocked [mappings rear_ports["RP1"]: its positions would drop to 1, below the 2 mappings of it that stay]`,
+		want: `blocked [mappings rear_ports["RP1"]: the positions of rear_ports["RP1"] would drop to 1, below the 2 mappings of it that stay]`,
 	}, {
 		name: "a front port shrinking below the mappings it keeps",
 		nb: func(nb *fakeNetBox) {
@@ -394,7 +402,7 @@ func TestPlanBlocksMappingsNetBoxWouldRefuse(t *testing.T) {
 		},
 		// Its mappings left to NetBox.
 		def:  map[string]model.Value{"front_ports": model.Children{tmpl("frontport", "FP1", lc(1))}},
-		want: `blocked [mappings front_ports["FP1"]: its positions would drop to 1, below the 2 mappings it keeps]`,
+		want: `blocked [mappings front_ports["FP1"]: the positions of front_ports["FP1"] would drop to 1, below the 2 mappings it keeps]`,
 	}, {
 		name: "a rear position a set sends back twice",
 		nb: func(nb *fakeNetBox) {
@@ -408,7 +416,7 @@ func TestPlanBlocksMappingsNetBoxWouldRefuse(t *testing.T) {
 			"rear_ports":  model.Children{rearPort("RP1", 2)},
 			"front_ports": model.Children{frontPort("FP1", 2, mapping(2, "RP1", 1))},
 		},
-		want: `blocked [mappings front_ports["FP1"]: it maps a rear port position that front_ports["FP1"].rear_ports[2] maps too, which NetBox refuses]`,
+		want: `blocked [mappings front_ports["FP1"]: front_ports["FP1"] maps a rear port position that front_ports["FP1"].rear_ports[2] maps too, which NetBox refuses]`,
 	}, {
 		name: "a rear position a set takes from NetBox",
 		nb: func(nb *fakeNetBox) {
@@ -428,7 +436,7 @@ func TestPlanBlocksMappingsNetBoxWouldRefuse(t *testing.T) {
 				"position": model.Integer(1), "rear_port": ref("dcim.rearporttemplate", "RP2"),
 			}})},
 		},
-		want: `blocked [mappings front_ports["FP1"].rear_ports[1]: it maps a rear port position that front_ports["FP2"] maps too, which NetBox refuses]`,
+		want: `blocked [mappings front_ports["FP1"].rear_ports[1]: front_ports["FP1"].rear_ports[1] maps a rear port position that front_ports["FP2"] maps too, which NetBox refuses]`,
 	}} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -634,6 +642,15 @@ func TestPlanBlocksWhatNeedsWhatItCantCreate(t *testing.T) {
 		},
 		want: []string{blocked + `needs dcim.manufacturer["Acme"], which request #1 claims, but this plan doesn't cover: plan it too]`},
 	}, {
+		// The source read defines it too, but a request following another
+		// claims it: creating it would link it twice.
+		name: "a manufacturer a source read defines, which a link the plan doesn't cover claims",
+		setUp: func(w *world) {
+			w.define(maker("Acme", "acme"))
+			w.link(store.Follows{Source: "other", Path: "acme.yaml"}, "dcim.manufacturer", map[string]model.Value{"name": model.String("Acme")}, 0)
+		},
+		want: []string{blocked + `needs dcim.manufacturer["Acme"], which request #1 claims, but this plan doesn't cover: plan it too]`},
+	}, {
 		name: "a manufacturer that is blocked itself",
 		setUp: func(w *world) {
 			w.define(maker("Acme", "acme!"))
@@ -755,7 +772,7 @@ func TestPlanOrdersTemplatesByTheirReferences(t *testing.T) {
 		f := w.define(devType("Dell", "R670", map[string]model.Value{"interfaces": model.Children{iface("a1", "b0"), iface("b0", "a1")}}))
 		w.link(f, "dcim.devicetype", dt("Dell", "R670"), 0)
 		check(t, w.plan(t), nil, []string{
-			`dcim.devicetype map[manufacturer:dcim.manufacturer name="Dell" model:"R670"]: blocked [cycle interfaces["a1"]: its references to other templates run in a cycle, so none of them can be created first]`,
+			`dcim.devicetype map[manufacturer:dcim.manufacturer name="Dell" model:"R670"]: blocked [cycle interfaces["a1"]: interfaces["a1"] refers to templates that refer back to it, in a cycle, so none of them can be created first]`,
 		})
 	})
 }
@@ -802,7 +819,7 @@ func TestPlanBlocksWhatNetBoxWouldRefuse(t *testing.T) {
 		name: "a field NetBox requires, left out",
 		def:  map[string]model.Value{"interfaces": model.Children{tmpl("interface", "eth1", nil)}},
 		id:   10,
-		want: `blocked [required interfaces["eth1"]: it leaves out type, which NetBox requires]`,
+		want: `blocked [required interfaces["eth1"]: interfaces["eth1"] leaves out type, which NetBox requires]`,
 	}, {
 		name: "a value NetBox refuses, to create",
 		def:  map[string]model.Value{"part_number": model.String(strings.Repeat("p", 51))},

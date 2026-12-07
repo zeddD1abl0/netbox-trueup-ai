@@ -359,6 +359,9 @@ func planResultOf(run store.Run, p store.Plan) (planResultJSON, error) {
 			return planResultJSON{}, fmt.Errorf("read plan %d's %s: %w", p.ID, part.name, err)
 		}
 	}
+	if report.Branch != nil {
+		j.NetBox.Branch = report.Branch
+	}
 	j.Objects = report.Objects
 	if j.Objects == nil {
 		j.Objects = []planObjectJSON{}

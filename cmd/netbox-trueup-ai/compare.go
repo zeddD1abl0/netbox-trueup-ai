@@ -621,8 +621,8 @@ type etagsRead struct {
 // add takes the ETag of NetBox's object of type typ and ID id from the
 // answer it was read in. An object NetBox gives no ETag, having neither
 // last_updated nor created, is recorded as such, and the plan blocks a write
-// to it; any other object whose ETag can't be taken fails the reading, as
-// one that can't be decoded does.
+// to it or a link of it; any other object whose ETag can't be taken fails
+// the reading, as one that can't be decoded does.
 func (e *etagsRead) add(typ string, id int64, raw json.RawMessage) error {
 	if e == nil {
 		return nil

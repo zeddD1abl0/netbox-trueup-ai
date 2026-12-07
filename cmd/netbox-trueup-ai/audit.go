@@ -17,6 +17,7 @@ import (
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/model"
 )
 
 // defaultAuditLimit is how many events audit lists unless --limit says.
@@ -71,7 +72,8 @@ now, such as 90m, 24h or 7d: events recorded at --since or later, and before
 the user who ran sudo, exactly, case included: a user whose name the system's
 user database lacks, as in some containers, is recorded by ID alone. --run
 and --plan list the events about a run or a plan, and --change those of
-the plans recorded with a change reference, exactly.
+the plans recorded with a change reference, exactly, once trimmed of white
+space as plan trims it.
 
 The database is created and migrated first if needed. Reading the log isn't
 audited.
@@ -187,12 +189,17 @@ func auditFilter(now time.Time, since, until, actor, sourceName string, actions 
 }
 
 // runFilter adds --run, --plan and --change to a filter: 0 and "" filter
-// nothing.
+// nothing. A change reference is trimmed, as plan trims it before it is
+// recorded.
 func runFilter(f audit.Filter, run, plan int64, change string) (audit.Filter, error) {
 	if !utf8.ValidString(change) || strings.ContainsRune(change, 0) {
 		return audit.Filter{}, fmt.Errorf("--change %s isn't UTF-8 text", strconv.Quote(change))
 	}
-	f.RunID, f.PlanID, f.ChangeRef = run, plan, change
+	trimmed := model.StripSpace(change)
+	if change != "" && trimmed == "" {
+		return audit.Filter{}, errors.New("--change needs a change reference, not white space alone")
+	}
+	f.RunID, f.PlanID, f.ChangeRef = run, plan, trimmed
 	return f, nil
 }
 

@@ -154,6 +154,9 @@ func (c *planCountsJSON) add(action sync.PlanAction) {
 // planReportJSON is what a plan records of its objects, of its sources'
 // files, by source, and its warnings.
 type planReportJSON struct {
+	// Branch is the branch as the plan read it, since its run takes the
+	// name a later plan reads.
+	Branch   *branchRefJSON                 `json:"branch,omitempty"`
 	Objects  []planObjectJSON               `json:"objects"`
 	Sources  map[string]planSourceFilesJSON `json:"sources"`
 	Warnings []warningJSON                  `json:"warnings"`
@@ -556,7 +559,11 @@ func planCountsText(c planCountsJSON) string {
 	}
 	text := "Nothing to do"
 	if len(parts) > 0 {
-		text = strings.Join(parts, ", ") + fmt.Sprintf(" (%d operations)", c.Operations)
+		ops := "operations"
+		if c.Operations == 1 {
+			ops = "operation"
+		}
+		text = strings.Join(parts, ", ") + fmt.Sprintf(" (%d %s)", c.Operations, ops)
 	}
 	for _, n := range []struct {
 		count int

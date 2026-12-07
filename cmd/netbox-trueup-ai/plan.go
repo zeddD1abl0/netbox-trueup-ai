@@ -107,7 +107,8 @@ Exit codes:
      nothing, nothing chosen is linked or requested, or a source was loaded,
      or the links changed, while the plan was built.
   5  The plan was built, but some objects are blocked, orphaned, missing or
-     in conflict.`,
+     in conflict, or some files are invalid, which leaves out what they
+     define.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := sel.check(dcim.Specs()); err != nil {
 				return usageError{err}
@@ -341,7 +342,7 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 	if p.Counts, err = json.Marshal(result.Plan.Counts); err != nil {
 		return planResultJSON{}, fmt.Errorf("write the plan's counts: %w", err)
 	}
-	report := planReportJSON{Objects: result.Plan.Objects, Sources: map[string]planSourceFilesJSON{}, Warnings: result.Warnings}
+	report := planReportJSON{Branch: result.Plan.NetBox.Branch, Objects: result.Plan.Objects, Sources: map[string]planSourceFilesJSON{}, Warnings: result.Warnings}
 	for _, s := range result.Plan.Sources {
 		report.Sources[s.Name] = s.planSourceFilesJSON
 	}

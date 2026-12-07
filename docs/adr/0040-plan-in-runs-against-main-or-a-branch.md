@@ -74,13 +74,13 @@ Chosen options: one open run per target, clear then set, link operations applied
   - is created as any request is, when a request claims it;
   - blocks the needing object when a link to it names an object NetBox no longer has, when it is a conflict, or when it is blocked itself;
   - otherwise, is created from the definition of the needing object's own source, if that source defines it, or else of the only source that does. Several sources, or two needing objects whose sources define it differently, block it, with "import it from one". Its operation carries the link to add when it is applied, following that definition, by its identity for a derived manufacturer ([ADR 0006](0006-manage-only-linked-objects.md)).
-- **Blocked objects** are left out of the plan with their reasons, and so are the objects that need them. Reasons are: a prerequisite, as above; a value NetBox would refuse, or a required field left unset; a mapping set NetBox would refuse, such as one rear position twice, or a rear port's positions below the mappings it keeps; a cycle of references; and a write to an object NetBox gives no ETag, having neither `last_updated` nor `created`, since NetBox then checks no `If-Match` (`ETagMixin._validate_etag`), and a change made to it since it was read couldn't be told. Any other object whose ETag can't be taken fails the plan, as an answer that can't be read does. The plan is recorded for the rest.
+- **Blocked objects** are left out of the plan with their reasons, and so are the objects that need them. Reasons are: a prerequisite, as above; a value NetBox would refuse, or a required field left unset; a mapping set NetBox would refuse, such as one rear position twice, or a rear port's positions below the mappings it keeps; a cycle of references; and a write to, or link of, an object NetBox gives no ETag, having neither `last_updated` nor `created`, since NetBox then checks no `If-Match` (`ETagMixin._validate_etag`), and a change made to it since it was read couldn't be told. Any other object whose ETag can't be taken fails the plan, as an answer that can't be read does. The plan is recorded for the rest.
 - **What a plan records for staleness.** The plan holds what step 23 checks before it writes anything:
   - for each source read, its snapshot's version and its load;
   - for each file a definition came from, its digest, and for a derived definition, the digests of the files it is derived from;
   - for each operation, the link or request it acts for;
   - NetBox's URL, version and target;
-  - for each update, the object's ETag, from the listing it was read in, made as NetBox makes it ([ADR 0039](0039-write-to-netbox-once.md)), so `compare`'s listings ask for `last_updated` and `created`;
+  - for each update and link, the object's ETag, from the listing it was read in, made as NetBox makes it ([ADR 0039](0039-write-to-netbox-once.md)), so `compare`'s listings ask for `last_updated` and `created`;
   - for each front port it changes, the mappings NetBox had, in the update's changes, since the port's ETag can't see a change made from the rear port's side;
   - the release of TrueUp that built it.
 

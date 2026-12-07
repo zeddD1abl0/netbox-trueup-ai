@@ -187,7 +187,8 @@ const (
 	ReasonNeeds ReasonKind = "needs"
 	// ReasonInvalid: NetBox would refuse one of its values.
 	ReasonInvalid ReasonKind = "invalid"
-	// ReasonRequired: it leaves out a field NetBox requires.
+	// ReasonRequired: it or a template leaves out a field NetBox
+	// requires.
 	ReasonRequired ReasonKind = "required"
 	// ReasonCreateOnly: it differs in a field NetBox can't change once the
 	// object is created.
@@ -198,8 +199,8 @@ const (
 	// ReasonCycle: its templates refer to each other in a cycle, so none of
 	// them can be created first.
 	ReasonCycle ReasonKind = "cycle"
-	// ReasonNoETag: NetBox gives no ETag for an object it would update, so
-	// a change made to it meanwhile couldn't be told.
+	// ReasonNoETag: NetBox gives no ETag for an object it would update or
+	// link, so a change made to it meanwhile couldn't be told.
 	ReasonNoETag ReasonKind = "no_etag"
 )
 
@@ -248,10 +249,12 @@ type PlanResult struct {
 // Objects come in the order of their types' dependencies (Spec.DependsOn),
 // then of the subjects. An object's operations come in the order NetBox
 // takes them (findings 1 to 6 of ADR 0040): its own; then the first PATCH of
-// each front port whose mappings change, which clears them; then its
-// templates' creates, each after the templates it refers to; then its
-// templates' updates, rear ports first, then the front ports' mappings, then
-// the rest.
+// each front port whose mappings change, which clears them; then the
+// updates of its rear ports, so that a front port created next can map a
+// position one adds, unless one refers to a template the plan creates; then
+// its templates' creates, each after the templates it refers to; then its
+// other templates' updates: such rear ports, then the front ports' mappings,
+// then the rest.
 //
 // An object the plan can't write as NetBox would take it is blocked, with
 // its reasons, and so is each object that needs it. Orphaned, missing and
@@ -537,12 +540,17 @@ func (p *planner) prerequisites() error {
 	for _, k := range order {
 		n := needs[k]
 		what := objectText(n.needed.Type, n.needed.Identity)
-		if n.subject < 0 {
+		// No link the plan covers claims it, but one it doesn't may, such
+		// as a request following a source not read: creating it would link
+		// it twice.
+		if n.subject < 0 || !p.in.Subjects[n.subject].claimed() {
 			if l, ok := p.claimedOutside(n.needed); ok {
 				n.blocked = &Reason{Message: fmt.Sprintf("needs %s, which %s claims, but this plan doesn't cover: plan it too", what, linkText(l)), NeedsLink: l.ID}
-			} else {
-				n.blocked = &Reason{Message: fmt.Sprintf("needs %s, which NetBox hasn't got and no source read defines", what)}
+				continue
 			}
+		}
+		if n.subject < 0 {
+			n.blocked = &Reason{Message: fmt.Sprintf("needs %s, which NetBox hasn't got and no source read defines", what)}
 			continue
 		}
 		s := &p.in.Subjects[n.subject]
@@ -1007,7 +1015,7 @@ func (o *objectPlan) build() ([]Operation, []Reason, error) {
 	// 4. The creates, each after what it refers to.
 	ordered, cycle := o.createOrder(creates)
 	if cycle != nil {
-		o.block(ReasonCycle, cycle.path, "its references to other templates run in a cycle, so none of them can be created first")
+		o.block(ReasonCycle, cycle.path, fmt.Sprintf("%s refers to templates that refer back to it, in a cycle, so none of them can be created first", named(cycle.path)))
 		return nil, o.reasons, nil
 	}
 	for _, c := range ordered {
@@ -1106,12 +1114,26 @@ func (o *objectPlan) block(kind ReasonKind, path compare.Path, msg string) {
 	o.reasons = append(o.reasons, Reason{Kind: kind, Path: path, Message: msg})
 }
 
+// named is how a reason names what it is about, since a plan's text gives
+// its message alone, beside the object's name: "it", for the object, or a
+// template's path.
+func named(path compare.Path) string {
+	if len(path) == 0 {
+		return "it"
+	}
+	return path.String()
+}
+
 // etag is the ETag of NetBox's object, which the operation at path writes,
 // or blocks the object if NetBox gives the object none.
 func (o *objectPlan) etag(typ string, id int64, path compare.Path) string {
 	k := NetBoxObject{typ, id}
 	if o.p.in.NoETags[k] {
-		o.block(ReasonNoETag, path, "NetBox gives it no ETag, since it has neither last_updated nor created, so a change made to it since it was read couldn't be told; editing it in NetBox gives it one")
+		what := named(path)
+		if len(path) > 0 {
+			what = fmt.Sprintf("%s (#%d)", path, id)
+		}
+		o.block(ReasonNoETag, path, fmt.Sprintf("NetBox gives %s no ETag, since it has neither last_updated nor created, so a change made to it since it was read couldn't be told; editing it in NetBox gives it one", what))
 		return ""
 	}
 	return o.p.in.ETags[k]
@@ -1390,7 +1412,7 @@ func (o *objectPlan) createBody(n *node) (json.RawMessage, error) {
 	importDefaults(n.spec, fields)
 	for _, f := range n.spec.Fields {
 		if _, set := fields[f.Name]; !set && f.Required && !f.ReadOnly {
-			o.block(ReasonRequired, n.path, fmt.Sprintf("it leaves out %s, which NetBox requires", f.Name))
+			o.block(ReasonRequired, n.path, fmt.Sprintf("%s leaves out %s, which NetBox requires", named(n.path), f.Name))
 		}
 	}
 	return o.encode(n, fields)
@@ -1634,8 +1656,13 @@ func (o *objectPlan) checkMappings(creates []*node, sets map[*node]bool) {
 		creating[c] = true
 	}
 	held := map[pair]compare.Path{}
-	// Mappings stored when a rear port is updated: those of ports neither
-	// cleared nor set, and of those created before.
+	// The mappings each rear port holds once the plan is applied: those of
+	// ports neither cleared nor set, and of those created. A rear port's
+	// update may come before the creates, when NetBox checks its positions
+	// against fewer (RearPortTemplate.clean), but since no two mappings
+	// share a rear position, these outnumber its positions only if one maps
+	// a position beyond them, which NetBox's UI and import refuse anyway
+	// (PortMappingBase.clean): counting them is stricter, never looser.
 	stored := map[string]int{}
 	var ports []*node
 	for _, written := range []bool{false, true} {
@@ -1705,7 +1732,7 @@ func (o *objectPlan) checkMappings(creates []*node, sets map[*node]bool) {
 					continue
 				}
 				if at, dup := held[pr]; dup {
-					o.block(ReasonMappings, paths[k], fmt.Sprintf("it maps a rear port position that %s maps too, which NetBox refuses", at))
+					o.block(ReasonMappings, paths[k], fmt.Sprintf("%s maps a rear port position that %s maps too, which NetBox refuses", named(paths[k]), at))
 					continue
 				}
 				held[pr] = paths[k]
@@ -1716,7 +1743,7 @@ func (o *objectPlan) checkMappings(creates []*node, sets map[*node]bool) {
 			// A front port whose positions drop, but whose mappings stay.
 			if kept && c.netbox() {
 				if positions, ok := o.newPositions(c); ok && int64(len(mappings)) > positions {
-					o.block(ReasonMappings, c.path, fmt.Sprintf("its positions would drop to %d, below the %d mappings it keeps", positions, len(mappings)))
+					o.block(ReasonMappings, c.path, fmt.Sprintf("the positions of %s would drop to %d, below the %d mappings it keeps", named(c.path), positions, len(mappings)))
 				}
 			}
 		}
@@ -1731,7 +1758,7 @@ func (o *objectPlan) checkMappings(creates []*node, sets map[*node]bool) {
 			continue
 		}
 		if n := stored[idPort(c.presence.NetBoxID)]; int64(n) > positions {
-			o.block(ReasonMappings, c.path, fmt.Sprintf("its positions would drop to %d, below the %d mappings of it that stay", positions, n))
+			o.block(ReasonMappings, c.path, fmt.Sprintf("the positions of %s would drop to %d, below the %d mappings of it that stay", named(c.path), positions, n))
 		}
 	}
 }

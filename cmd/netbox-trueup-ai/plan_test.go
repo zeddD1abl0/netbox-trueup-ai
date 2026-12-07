@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -340,6 +341,8 @@ func TestPlanSupersedesAndKeepsEachChange(t *testing.T) {
 			"plan.built run=1 plan=1 change=CHG-1", "plan.built run=1 plan=2",
 			"plan.built run=1 plan=3 change=https://tickets.example.com/browse/CHG-2?a=1&b=<2>",
 		}},
+		// Trimmed, as plan trims it.
+		{[]string{"--change", " CHG-1\t"}, []string{"run.started run=1 plan=1 change=CHG-1", "plan.built run=1 plan=1 change=CHG-1"}},
 		{[]string{"--change", "CHG"}, nil},
 		{[]string{"--run", "2"}, nil},
 	} {
@@ -1031,6 +1034,14 @@ func TestPlanInABranch(t *testing.T) {
 			t.Errorf("%q: exit code %d\nstderr: %s", args, r.code, r.stderr)
 		}
 	}
+
+	// A plan keeps the name its branch had when it was built; its run
+	// takes the name the latest plan read.
+	renamed := runPlanJSON(t, configure, env, exitOK, "plan", "--branch", "old")
+	older := runPlanJSON(t, configure, env, exitOK, "run", "show", "--plan", strconv.FormatInt(*renamed.Superseded, 10))
+	if older.Run.NetBox.Branch.Name != "old" || !cmp.Equal(older.Plan.NetBox.Branch, lab) || renamed.Plan.NetBox.Branch.Name != "old" {
+		t.Errorf("run show --plan %d = %+v, %+v", *renamed.Superseded, older.Run, older.Plan.NetBox)
+	}
 }
 
 func TestRunCommands(t *testing.T) {
@@ -1062,6 +1073,7 @@ func TestRunCommands(t *testing.T) {
 		{[]string{"audit", "--run", "0"}, exitUsage, "--run takes a run's ID, a whole number above 0, not 0"},
 		{[]string{"audit", "--plan", "-3"}, exitUsage, "--plan takes a plan's ID, a whole number above 0, not -3"},
 		{[]string{"audit", "--change", ""}, exitUsage, "--change needs a change reference"},
+		{[]string{"audit", "--change", " \t"}, exitUsage, "--change needs a change reference, not white space alone"},
 	} {
 		r := run(tt.args...)
 		if r.code != tt.code || !strings.Contains(r.stderr, tt.want) || r.stdout != "" {
@@ -1174,6 +1186,22 @@ func TestWhoActed(t *testing.T) {
 	} {
 		if got := whoActed(tt.actor); got != tt.want {
 			t.Errorf("whoActed(%+v) = %q, want %q", tt.actor, got, tt.want)
+		}
+	}
+}
+
+func TestPlanCountsText(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		counts planCountsJSON
+		want   string
+	}{
+		{planCountsJSON{Update: 1, Operations: 1}, "1 object to update (1 operation)."},
+		{planCountsJSON{Create: 2, Update: 1, Link: 1, Operations: 9, Blocked: 1, InStep: 3}, "2 objects to create, 1 to update, 1 to link (9 operations); 1 blocked; 3 in step."},
+		{planCountsJSON{InStep: 1}, "Nothing to do; 1 in step."},
+	} {
+		if got := planCountsText(tt.counts); got != tt.want {
+			t.Errorf("planCountsText(%+v) = %q, want %q", tt.counts, got, tt.want)
 		}
 	}
 }
