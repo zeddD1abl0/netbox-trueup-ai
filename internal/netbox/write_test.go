@@ -114,6 +114,8 @@ func TestETagOf(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name, raw, want, wantErr string
+		// noETag is whether the error is ErrNoETag.
+		noETag bool
 	}{
 		{name: "microseconds", raw: `{"last_updated": "2026-12-03T00:07:14.779269Z"}`, want: `W/"2026-12-03T00:07:14.779269+00:00"`},
 		{name: "no fraction", raw: `{"last_updated": "2026-12-03T00:07:14Z"}`, want: `W/"2026-12-03T00:07:14+00:00"`},
@@ -135,7 +137,8 @@ func TestETagOf(t *testing.T) {
 			want: `W/"2026-12-02T08:00:00+00:00"`,
 		},
 		{name: "neither", raw: `{"id": 3}`, wantErr: "the object has no last_updated"},
-		{name: "both null", raw: `{"created": null, "last_updated": null}`, wantErr: "neither last_updated nor created"},
+		// NetBox gives it no ETag, as it can't.
+		{name: "both null", raw: `{"created": null, "last_updated": null}`, wantErr: "neither last_updated nor created", noETag: true},
 		{name: "not text", raw: `{"last_updated": 1764720434}`, wantErr: "last_updated isn't text"},
 		{name: "not a time", raw: `{"last_updated": "yesterday"}`, wantErr: "last_updated isn't an RFC 3339 time"},
 		{name: "no zone", raw: `{"last_updated": "2026-12-03T00:07:14"}`, wantErr: "isn't an RFC 3339 time"},
@@ -150,6 +153,9 @@ func TestETagOf(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			got, err := ETagOf(json.RawMessage(tt.raw))
+			if errors.Is(err, ErrNoETag) != tt.noETag {
+				t.Errorf("ETagOf(%s) error = %v; is ErrNoETag: %v, want %v", tt.raw, err, !tt.noETag, tt.noETag)
+			}
 			switch {
 			case tt.wantErr != "":
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {

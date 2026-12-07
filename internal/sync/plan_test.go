@@ -166,6 +166,103 @@ func TestPlanNeedsETags(t *testing.T) {
 	}
 }
 
+// An object NetBox gives no ETag, having neither last_updated nor created,
+// can't be written safely, since NetBox checks no If-Match for it: the plan
+// blocks what would write it, and plans the rest.
+func TestPlanBlocksWritesToObjectsWithoutETags(t *testing.T) {
+	t.Parallel()
+	const object = `dcim.devicetype map[manufacturer:dcim.manufacturer name="Dell" model:"R670"]: `
+	const why = `: NetBox gives it no ETag, since it has neither last_updated nor created, so a change made to it since it was read couldn't be told; editing it in NetBox gives it one]`
+	lc := func(n int64) map[string]model.Value {
+		return map[string]model.Value{"type": model.Choice("lc"), "positions": model.Integer(n)}
+	}
+	for _, tt := range []struct {
+		name string
+		nb   func(nb *fakeNetBox)
+		def  map[string]model.Value
+		// id is the NetBox object linked, or 0 for a request.
+		id int64
+		// none is the object NetBox gives no ETag.
+		none    sync.NetBoxObject
+		wantOps []string
+		want    string
+	}{{
+		name: "its own update",
+		def:  map[string]model.Value{"part_number": model.String("R670-A")},
+		id:   10,
+		none: sync.NetBoxObject{Type: "dcim.devicetype", ID: 10},
+		want: object + `blocked [no_etag ` + why,
+	}, {
+		// Blocked by the link, the update isn't encoded, nor its ETag
+		// asked for.
+		name: "a link and its update, said once",
+		def:  map[string]model.Value{"part_number": model.String("R670-A")},
+		none: sync.NetBoxObject{Type: "dcim.devicetype", ID: 10},
+		want: object + `blocked [no_etag ` + why,
+	}, {
+		name: "a template's update",
+		nb: func(nb *fakeNetBox) {
+			nb.tmpl(20, 10, "interface", "eth0", map[string]model.Value{"type": model.Choice("1000base-t")})
+		},
+		def: map[string]model.Value{"interfaces": model.Children{
+			tmpl("interface", "eth0", map[string]model.Value{"type": model.Choice("1000base-t"), "mgmt_only": model.Boolean(true)}),
+		}},
+		id:   10,
+		none: sync.NetBoxObject{Type: "dcim.interfacetemplate", ID: 20},
+		want: object + `blocked [no_etag interfaces["eth0"]` + why,
+	}, {
+		name: "a front port's clear, before its set",
+		nb: func(nb *fakeNetBox) {
+			nb.tmpl(30, 10, "rearport", "RP1", lc(4))
+			fp := lc(1)
+			fp["rear_ports"] = model.Children{nbMapping(1, 30, 1)}
+			nb.tmpl(40, 10, "frontport", "FP1", fp)
+		},
+		def: map[string]model.Value{
+			"rear_ports":  model.Children{rearPort("RP1", 4)},
+			"front_ports": model.Children{frontPort("FP1", 1, mapping(1, "RP1", 2))},
+		},
+		id:   10,
+		none: sync.NetBoxObject{Type: "dcim.frontporttemplate", ID: 40},
+		want: object + `blocked [no_etag front_ports["FP1"]` + why,
+	}, {
+		name: "nothing it doesn't write",
+		nb: func(nb *fakeNetBox) {
+			nb.tmpl(20, 10, "interface", "eth0", map[string]model.Value{"type": model.Choice("1000base-t")})
+		},
+		def: map[string]model.Value{"interfaces": model.Children{
+			tmpl("interface", "eth0", map[string]model.Value{"type": model.Choice("1000base-t")}),
+			tmpl("interface", "eth1", map[string]model.Value{"type": model.Choice("1000base-t")}),
+		}},
+		id: 10,
+		// Neither the device type, a template's parent, nor its other
+		// template is written.
+		none:    sync.NetBoxObject{Type: "dcim.devicetype", ID: 10},
+		wantOps: []string{`1 create dcim.interfacetemplate interfaces["eth1"] link=1 {"device_type":10,"name":"eth1","type":"1000base-t"}`},
+		want:    object + `update`,
+	}} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld()
+			w.nb.dell()
+			w.nb.devType(10, "R670")
+			if tt.nb != nil {
+				tt.nb(w.nb)
+			}
+			f := w.define(devType("Dell", "R670", tt.def))
+			w.link(f, "dcim.devicetype", dt("Dell", "R670"), tt.id)
+			in := w.input(t)
+			delete(in.ETags, tt.none)
+			in.NoETags = map[sync.NetBoxObject]bool{tt.none: true}
+			p, err := sync.Plan(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, p, tt.wantOps, []string{tt.want})
+		})
+	}
+}
+
 func TestPlanClearsThenSetsMappings(t *testing.T) {
 	t.Parallel()
 	w := newWorld()
@@ -589,6 +686,67 @@ func TestPlanOrdersTemplatesByTheirReferences(t *testing.T) {
 			`2 create dcim.interfacetemplate interfaces["b0"] link=1 {"device_type":{"$operation":1},"name":"b0","type":"1000base-t"}`,
 			`3 create dcim.interfacetemplate interfaces["a1"] link=1 {"device_type":{"$operation":1},"name":"a1","type":"1000base-t","parent":{"$operation":2}}`,
 		}, []string{`dcim.devicetype map[manufacturer:dcim.manufacturer name="Dell" model:"R670"]: create`})
+	})
+	t.Run("a new front port after the rear port positions it maps are added to", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld()
+		w.nb.dell()
+		w.nb.devType(10, "R670")
+		w.nb.tmpl(30, 10, "rearport", "RP1", map[string]model.Value{"type": model.Choice("lc"), "positions": model.Integer(2)})
+		f := w.define(devType("Dell", "R670", map[string]model.Value{
+			"rear_ports":  model.Children{rearPort("RP1", 4)},
+			"front_ports": model.Children{frontPort("FP1", 1, mapping(1, "RP1", 3))},
+		}))
+		w.link(f, "dcim.devicetype", dt("Dell", "R670"), 10)
+		p := w.plan(t)
+		// PortMappingBase.clean, which NetBox's UI and import run, refuses
+		// a mapping beyond its rear port's positions.
+		check(t, p, []string{
+			`1 update dcim.rearporttemplate rear_ports["RP1"] #30 link=1 {"positions":4}`,
+			`2 create dcim.frontporttemplate front_ports["FP1"] link=1 {"device_type":10,"name":"FP1","type":"lc","positions":1,"rear_ports":[{"position":1,"rear_port":30,"rear_port_position":3}]}`,
+		}, []string{`dcim.devicetype map[manufacturer:dcim.manufacturer name="Dell" model:"R670"]: update`})
+		w.settled(t, p)
+	})
+	t.Run("a rear port's update after a template it refers to", func(t *testing.T) {
+		t.Parallel()
+		// No rear port refers to another template in NetBox 4.7, but one
+		// that did would wait for it to be created, though a front port
+		// created first could then map a position it adds.
+		specs := dcim.Specs()
+		outlet := model.SpecOf(specs, "dcim.poweroutlettemplate")
+		for i, s := range specs {
+			if s.Type == "dcim.rearporttemplate" {
+				c := *s
+				c.Fields = append(slices.Clone(s.Fields), *outlet.Field("power_port"))
+				specs[i] = &c
+			}
+		}
+		w := newWorld()
+		w.specs, w.nb = specs, newFakeNetBox(specs)
+		w.nb.dell()
+		w.nb.devType(10, "R670")
+		w.nb.tmpl(30, 10, "rearport", "RP1", map[string]model.Value{"type": model.Choice("lc"), "positions": model.Integer(2)})
+		w.nb.tmpl(41, 10, "frontport", "FP2", map[string]model.Value{
+			"type": model.Choice("lc"), "positions": model.Integer(1), "rear_ports": model.Children{nbMapping(1, 30, 2)},
+		})
+		rp := rearPort("RP1", 4)
+		rp.Fields["power_port"] = ref("dcim.powerporttemplate", "PSU1")
+		f := w.define(devType("Dell", "R670", map[string]model.Value{
+			"power_ports": model.Children{tmpl("powerport", "PSU1", map[string]model.Value{"type": model.Choice("iec-60320-c14")})},
+			"rear_ports":  model.Children{rp},
+			"front_ports": model.Children{frontPort("FP1", 1, mapping(1, "RP1", 1)), frontPort("FP2", 1, mapping(1, "RP1", 4))},
+		}))
+		w.link(f, "dcim.devicetype", dt("Dell", "R670"), 10)
+		p := w.plan(t)
+		// Still before the sets of mappings, which may need what it adds.
+		check(t, p, []string{
+			`1 update dcim.frontporttemplate front_ports["FP2"] #41 link=1 {"rear_ports":[]}`,
+			`2 create dcim.powerporttemplate power_ports["PSU1"] link=1 {"device_type":10,"name":"PSU1","type":"iec-60320-c14"}`,
+			`3 create dcim.frontporttemplate front_ports["FP1"] link=1 {"device_type":10,"name":"FP1","type":"lc","positions":1,"rear_ports":[{"position":1,"rear_port":30,"rear_port_position":1}]}`,
+			`4 update dcim.rearporttemplate rear_ports["RP1"] #30 link=1 {"positions":4,"power_port":{"$operation":2}}`,
+			`5 update dcim.frontporttemplate front_ports["FP2"] #41 etag_from=1 link=1 {"rear_ports":[{"position":1,"rear_port":30,"rear_port_position":4}]}`,
+		}, []string{`dcim.devicetype map[manufacturer:dcim.manufacturer name="Dell" model:"R670"]: update`})
+		w.settled(t, p)
 	})
 	t.Run("none, where they refer to each other", func(t *testing.T) {
 		t.Parallel()

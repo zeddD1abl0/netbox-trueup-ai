@@ -421,7 +421,10 @@ func defaults(s *model.Spec) map[string]model.Value {
 // check refuses what NetBox would of an object written: a name its
 // uniqueness rules hold taken, and of a front port, mappings whose rear
 // position is stored already (finding 1) or given twice, and positions
-// fewer than the mappings stored (finding 2).
+// fewer than the mappings stored (finding 2). Like NetBox 4.7.2's API, it
+// takes a mapping beyond its rear port's positions: reconcile_port_mappings
+// creates mappings without PortMappingBase.clean, which its UI and import
+// run.
 func (nb *fakeNetBox) check(s *model.Spec, id int64, fields, old map[string]model.Value, nested bool) error {
 	for _, u := range s.Unique {
 		for _, k := range nb.order {

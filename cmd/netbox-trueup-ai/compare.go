@@ -613,23 +613,36 @@ type objectsFound struct {
 // etagsRead collects nothing.
 type etagsRead struct {
 	mu sync.Mutex
-	// of gives them by type, then ID.
-	of map[string]map[int64]string
+	// of gives them by type, then ID; none, those NetBox gives no ETag.
+	of   map[string]map[int64]string
+	none map[string]map[int64]bool
 }
 
 // add takes the ETag of NetBox's object of type typ and ID id from the
-// answer it was read in. An object whose ETag can't be taken fails the
-// reading, as one that can't be decoded does.
+// answer it was read in. An object NetBox gives no ETag, having neither
+// last_updated nor created, is recorded as such, and the plan blocks a write
+// to it; any other object whose ETag can't be taken fails the reading, as
+// one that can't be decoded does.
 func (e *etagsRead) add(typ string, id int64, raw json.RawMessage) error {
 	if e == nil {
 		return nil
 	}
 	etag, err := netbox.ETagOf(raw)
-	if err != nil {
+	if err != nil && !errors.Is(err, netbox.ErrNoETag) {
 		return fmt.Errorf("NetBox's answer can't be read: %s #%d: %w", typ, id, err)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err != nil {
+		if e.none == nil {
+			e.none = map[string]map[int64]bool{}
+		}
+		if e.none[typ] == nil {
+			e.none[typ] = map[int64]bool{}
+		}
+		e.none[typ][id] = true
+		return nil
+	}
 	if e.of == nil {
 		e.of = map[string]map[int64]string{}
 	}

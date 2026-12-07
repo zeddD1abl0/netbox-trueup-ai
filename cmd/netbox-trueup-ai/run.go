@@ -94,13 +94,23 @@ Exit codes:
 	return cmd
 }
 
+// whoActed names the user who acted, or where the system had no name for
+// them, as in a container without their entry, gives their ID.
+func whoActed(a audit.Actor) string {
+	if a.Name != "" {
+		return a.Name
+	}
+	return describeID(a.ID)
+}
+
 // runListJSON is what run list gives.
 type runListJSON struct {
 	Runs []runEntryJSON `json:"runs"`
 }
 
-// runEntryJSON is a run, with who started it, or null if the audit log
-// doesn't say, and its plans, oldest first.
+// runEntryJSON is a run, with who started it, by name, or by ID where the
+// system had no name for them, or null if the audit log doesn't say, and its
+// plans, oldest first.
 type runEntryJSON struct {
 	runJSON
 	StartedBy *string           `json:"started_by"`
@@ -134,7 +144,7 @@ func (a *app) listRuns(ctx context.Context, cfg *config.Config) (_ runListJSON, 
 	}
 	startedBy := map[int64]string{}
 	for _, e := range page.Events {
-		startedBy[e.RunID] = e.Actor.Name
+		startedBy[e.RunID] = whoActed(e.Actor)
 	}
 	result := runListJSON{Runs: []runEntryJSON{}}
 	for _, r := range runs {
@@ -200,8 +210,9 @@ keeps what it did for each object, but not its operations.
 Exit codes:
   0  The plan was shown.
   1  The database can't be opened or read.
-  2  A run's or plan's ID isn't a whole number above 0, or a run is chosen
-     both by its ID and by --branch.
+  2  A run's or plan's ID isn't a whole number above 0, a run is chosen both
+     by its ID and by --branch, or --branch names branches of several open
+     runs, which a branch renamed can leave: name the run by its ID.
   3  The configuration is invalid, or netbox.url isn't set.
   4  No run, or no plan, matches.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -392,8 +403,9 @@ command.
 Exit codes:
   0  The run was ended.
   1  The database can't be opened or written.
-  2  A run's ID isn't a whole number above 0, or a run is chosen both by its
-     ID and by --branch.
+  2  A run's ID isn't a whole number above 0, a run is chosen both by its ID
+     and by --branch, or --branch names branches of several open runs, which
+     a branch renamed can leave: name the run by its ID.
   3  The configuration is invalid, or netbox.url isn't set.
   4  No open run matches.`,
 		RunE: func(cmd *cobra.Command, args []string) error {

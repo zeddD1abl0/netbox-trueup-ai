@@ -62,6 +62,10 @@ type PlanInput struct {
 	// in.
 	Observed []compare.Observed
 	ETags    map[NetBoxObject]string
+	// NoETags are the objects read that NetBox gives no ETag, having
+	// neither last_updated nor created (netbox.ErrNoETag); NetBox checks no
+	// If-Match when one is written.
+	NoETags map[NetBoxObject]bool
 }
 
 // OperationKind is what an operation does.
@@ -194,6 +198,9 @@ const (
 	// ReasonCycle: its templates refer to each other in a cycle, so none of
 	// them can be created first.
 	ReasonCycle ReasonKind = "cycle"
+	// ReasonNoETag: NetBox gives no ETag for an object it would update, so
+	// a change made to it meanwhile couldn't be told.
+	ReasonNoETag ReasonKind = "no_etag"
 )
 
 // Reason is why an object is blocked.
@@ -954,12 +961,50 @@ func (o *objectPlan) build() ([]Operation, []Reason, error) {
 			return nil, nil, err
 		}
 		clears[c] = o.add(Operation{
-			Kind: OpUpdate, Type: c.spec.Type, Path: c.path, NetBoxID: c.presence.NetBoxID, ETag: o.etag(c.spec.Type, c.presence.NetBoxID),
+			Kind: OpUpdate, Type: c.spec.Type, Path: c.path, NetBoxID: c.presence.NetBoxID, ETag: o.etag(c.spec.Type, c.presence.NetBoxID, c.path),
 			Body: body, Changes: o.clearChanges(c),
 		})
 	}
 
-	// 3. The creates, each after what it refers to.
+	// The updates of the templates mappings refer to, such as rear ports,
+	// come before the creates, whose mappings may need the positions they
+	// add, unless they refer to a template created; then the sets of
+	// mappings, then the rest.
+	targets := o.mappingTargets()
+	creating := map[*node]bool{}
+	for _, c := range creates {
+		creating[c] = true
+	}
+	var early, late, setting, rest []*node
+	for _, c := range updates {
+		switch {
+		case sets[c]:
+			setting = append(setting, c)
+		case targets[c.spec.Type] && !slices.ContainsFunc(o.refersTo(c), func(r *node) bool { return creating[r] }):
+			early = append(early, c)
+		case targets[c.spec.Type]:
+			late = append(late, c)
+		default:
+			rest = append(rest, c)
+		}
+	}
+	addUpdates := func(nodes []*node) {
+		for _, c := range nodes {
+			op := Operation{Kind: OpUpdate, Type: c.spec.Type, Path: c.path, NetBoxID: c.presence.NetBoxID}
+			if at, ok := clears[c]; ok {
+				op.ETagFrom = at
+			} else {
+				op.ETag = o.etag(c.spec.Type, c.presence.NetBoxID, c.path)
+			}
+			o.ops = append(o.ops, op)
+		}
+	}
+
+	// 3. The updates of templates mappings refer to, as far as they can
+	// come first.
+	addUpdates(early)
+
+	// 4. The creates, each after what it refers to.
 	ordered, cycle := o.createOrder(creates)
 	if cycle != nil {
 		o.block(ReasonCycle, cycle.path, "its references to other templates run in a cycle, so none of them can be created first")
@@ -971,29 +1016,8 @@ func (o *objectPlan) build() ([]Operation, []Reason, error) {
 		o.pending = append(o.pending, c)
 	}
 
-	// 4. The updates: of the templates mappings refer to first, then the
-	// sets of mappings, then the rest.
-	targets := o.mappingTargets()
-	var first, setting, rest []*node
-	for _, c := range updates {
-		switch {
-		case sets[c]:
-			setting = append(setting, c)
-		case targets[c.spec.Type]:
-			first = append(first, c)
-		default:
-			rest = append(rest, c)
-		}
-	}
-	for _, c := range slices.Concat(first, setting, rest) {
-		op := Operation{Kind: OpUpdate, Type: c.spec.Type, Path: c.path, NetBoxID: c.presence.NetBoxID}
-		if at, ok := clears[c]; ok {
-			op.ETagFrom = at
-		} else {
-			op.ETag = o.etag(c.spec.Type, c.presence.NetBoxID)
-		}
-		o.ops = append(o.ops, op)
-	}
+	// 5. The other updates.
+	addUpdates(slices.Concat(late, setting, rest))
 
 	// What NetBox would refuse of the mappings left.
 	o.checkMappings(creates, sets)
@@ -1047,7 +1071,7 @@ func (o *objectPlan) own() error {
 		o.add(Operation{Kind: OpCreate, Type: o.spec.Type, Body: body, NewLink: o.d.newLink})
 	case PlanLink:
 		o.add(Operation{
-			Kind: OpLink, Type: o.spec.Type, NetBoxID: o.netboxID, ETag: o.etag(o.spec.Type, o.netboxID),
+			Kind: OpLink, Type: o.spec.Type, NetBoxID: o.netboxID, ETag: o.etag(o.spec.Type, o.netboxID, nil),
 		})
 		fallthrough
 	case PlanUpdate:
@@ -1062,7 +1086,7 @@ func (o *objectPlan) own() error {
 			return nil
 		}
 		o.add(Operation{
-			Kind: OpUpdate, Type: o.spec.Type, NetBoxID: o.netboxID, ETag: o.etag(o.spec.Type, o.netboxID),
+			Kind: OpUpdate, Type: o.spec.Type, NetBoxID: o.netboxID, ETag: o.etag(o.spec.Type, o.netboxID, nil),
 			Body: body, Changes: changes,
 		})
 	default:
@@ -1082,9 +1106,15 @@ func (o *objectPlan) block(kind ReasonKind, path compare.Path, msg string) {
 	o.reasons = append(o.reasons, Reason{Kind: kind, Path: path, Message: msg})
 }
 
-// etag is a NetBox object's ETag, as it was read.
-func (o *objectPlan) etag(typ string, id int64) string {
-	return o.p.in.ETags[NetBoxObject{typ, id}]
+// etag is the ETag of NetBox's object, which the operation at path writes,
+// or blocks the object if NetBox gives the object none.
+func (o *objectPlan) etag(typ string, id int64, path compare.Path) string {
+	k := NetBoxObject{typ, id}
+	if o.p.in.NoETags[k] {
+		o.block(ReasonNoETag, path, "NetBox gives it no ETag, since it has neither last_updated nor created, so a change made to it since it was read couldn't be told; editing it in NetBox gives it one")
+		return ""
+	}
+	return o.p.in.ETags[k]
 }
 
 // differs reports whether a node has a managed field that differs; its

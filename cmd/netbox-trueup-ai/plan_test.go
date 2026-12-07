@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store/engine"
 )
@@ -359,7 +360,7 @@ func TestPlanWithNothingToDo(t *testing.T) {
 	runLinks(t, configure, env, exitOK, "import", "--model", "GS105")
 	// With no run open, nothing is recorded.
 	r := runCLIApp(t, nil, configure, env, "plan")
-	want := `Plan of main of ` + nb.srv.URL + ` (NetBox 4.7.2), not recorded: it has nothing to do, and no run is open
+	want := `Plan of main of ` + nb.srv.URL + ` (NetBox 4.7.2), not recorded: it has no operations, and no run is open
 Sources: lib ` + commit + `
 
 Nothing to do; 1 in step.
@@ -369,6 +370,11 @@ Warnings:
 `
 	if diff := cmp.Diff(want, r.stdout); r.code != exitOK || r.stderr != "" || diff != "" {
 		t.Errorf("plan: exit code %d, stderr %q (-want +got):\n%s", r.code, r.stderr, diff)
+	}
+	r = runCLIApp(t, nil, configure, env, "plan", "--change", "CHG-9")
+	if want := `Plan of main of ` + nb.srv.URL + ` (NetBox 4.7.2), change CHG-9, not recorded: it has no operations, and no run is open
+`; r.code != exitOK || !strings.HasPrefix(r.stdout, want) {
+		t.Errorf("plan --change CHG-9: exit code %d, stdout:\n%s\nwant it to start\n%s", r.code, r.stdout, want)
 	}
 	out := runPlanJSON(t, configure, env, exitOK, "plan")
 	if !out.OK || out.Recorded || out.Run != nil || out.Started || out.Plan.ID != nil || out.Plan.State != "unrecorded" || len(out.Plan.Operations) != 0 ||
@@ -393,6 +399,49 @@ Warnings:
 	if diff := cmp.Diff([]string{"1 open main: 1 superseded, 2 ready"}, runsText(storedRuns(t, dataDir))); diff != "" {
 		t.Errorf("runs (-want +got):\n%s", diff)
 	}
+}
+
+// An object NetBox gives no ETag, having neither last_updated nor created,
+// is blocked where the plan would write it, and is no matter where it
+// wouldn't; an answer without them, which plan asks for, fails the plan.
+func TestPlanBlocksWhatNetBoxGivesNoETag(t *testing.T) {
+	t.Parallel()
+	t.Run("blocked", func(t *testing.T) {
+		t.Parallel()
+		nb := libraryNetBox(t)
+		// Netgear, which the plan doesn't write, and the NE8000-X8, which it
+		// updates.
+		for _, o := range []map[string]any{nb.manufacturers[0], nb.deviceTypes[1]} {
+			o["created"], o["last_updated"] = nil, nil
+		}
+		env, _, _, configure := compareEnv(t, nb)
+		runLinks(t, configure, env, exitLinksRefused, "import", "--existing")
+		r := runCLIApp(t, nil, configure, env, "plan")
+		want := "\nblocked  device type Huawei / NE8000-X8 #11  NetBox gives it no ETag, since it has neither last_updated nor created, " +
+			"so a change made to it since it was read couldn't be told; editing it in NetBox gives it one\n"
+		// With nothing to apply, and no run open, nothing is recorded.
+		if r.code != exitPlanProblems || !strings.HasPrefix(r.stdout, "Plan of main of "+nb.srv.URL+" (NetBox 4.7.2), not recorded: it has no operations, and no run is open\n") ||
+			!strings.Contains(r.stdout, want) || !strings.Contains(r.stdout, "\nNothing to do; 1 blocked; 3 in step.\n") {
+			t.Errorf("plan: exit code %d, stderr %q, stdout:\n%s\nwant it to hold\n%s", r.code, r.stderr, r.stdout, want)
+		}
+		out := runPlanJSON(t, configure, env, exitPlanProblems, "plan")
+		if got := planObjects(out.Plan); !slices.ContainsFunc(got, func(o string) bool {
+			return strings.HasPrefix(o, "blocked dcim.devicetype Huawei / NE8000-X8 #11 [] (no_etag: ")
+		}) {
+			t.Errorf("objects %q, want the NE8000-X8 blocked for no_etag", got)
+		}
+	})
+	t.Run("read without them", func(t *testing.T) {
+		t.Parallel()
+		nb := libraryNetBox(t)
+		delete(nb.deviceTypes[0], "last_updated")
+		env, _, _, configure := compareEnv(t, nb)
+		runLinks(t, configure, env, exitLinksRefused, "import", "--existing")
+		r := runCLIApp(t, nil, configure, env, "plan")
+		if want := "dcim.devicetype #10: the object has no last_updated"; r.code != exitFailure || !strings.Contains(r.stderr, want) {
+			t.Errorf("plan: exit code %d, stderr %q; want %d, with %q", r.code, r.stderr, exitFailure, want)
+		}
+	})
 }
 
 func TestPlanBlocksWhatNeedsAConflict(t *testing.T) {
@@ -1108,5 +1157,23 @@ func TestRunCommands(t *testing.T) {
 	other := append(slices.Clone(env), "TRUEUP_NETBOX_URL=https://netbox.example.com")
 	if r := runCLIApp(t, nil, configure, other, "run", "show", "2"); r.code != exitNoOpenRun || !strings.Contains(r.stderr, "run 2 of https://netbox.example.com isn't recorded") {
 		t.Errorf("run show 2 of another NetBox: exit code %d\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// run list names who started a run, or gives their ID where the system had
+// no name for them.
+func TestWhoActed(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		actor audit.Actor
+		want  string
+	}{
+		{audit.Actor{Kind: audit.OSUser, Name: "carol", ID: "1000"}, "carol"},
+		{audit.Actor{Kind: audit.OSUser, ID: "1000"}, "uid 1000"},
+		{audit.Actor{Kind: audit.OSUser, ID: "S-1-5-21-1-2-3-1001"}, "S-1-5-21-1-2-3-1001"},
+	} {
+		if got := whoActed(tt.actor); got != tt.want {
+			t.Errorf("whoActed(%+v) = %q, want %q", tt.actor, got, tt.want)
+		}
 	}
 }

@@ -340,19 +340,20 @@ func runTargetText(url string, b *branchRefJSON) string {
 func writePlanText(w io.Writer, r planResultJSON) error {
 	var b strings.Builder
 	p := r.Plan
+	change := ""
+	if p.Change != nil {
+		change = ", change " + cell(*p.Change)
+	}
 	switch {
 	case r.Recorded:
-		fmt.Fprintf(&b, "Plan %d in run %d: %s (NetBox %s)", *p.ID, r.Run.ID, runTargetText(p.NetBox.URL, p.NetBox.Branch), cell(p.NetBox.Version))
+		fmt.Fprintf(&b, "Plan %d in run %d: %s (NetBox %s)%s\n", *p.ID, r.Run.ID, runTargetText(p.NetBox.URL, p.NetBox.Branch), cell(p.NetBox.Version), change)
 	case !r.OK:
 		b.WriteString("Nothing was planned.\n")
 		return writeText(w, b.String())
 	default:
-		fmt.Fprintf(&b, "Plan of %s (NetBox %s), not recorded: it has nothing to do, and no run is open", runTargetText(p.NetBox.URL, p.NetBox.Branch), cell(p.NetBox.Version))
+		fmt.Fprintf(&b, "Plan of %s (NetBox %s)%s, not recorded: it has no operations, and no run is open\n",
+			runTargetText(p.NetBox.URL, p.NetBox.Branch), cell(p.NetBox.Version), change)
 	}
-	if p.Change != nil {
-		fmt.Fprintf(&b, ", change %s", cell(*p.Change))
-	}
-	b.WriteString("\n")
 	if r.Recorded && r.Started {
 		fmt.Fprintf(&b, "It starts run %d.\n", r.Run.ID)
 	}

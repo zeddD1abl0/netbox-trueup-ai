@@ -274,6 +274,12 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 			in.ETags[sync.NetBoxObject{Type: typ, ID: id}] = etag
 		}
 	}
+	in.NoETags = map[sync.NetBoxObject]bool{}
+	for typ, ids := range etags.none {
+		for id := range ids {
+			in.NoETags[sync.NetBoxObject{Type: typ, ID: id}] = true
+		}
+	}
 	keys := map[string]bool{}
 	for k, o := range found.objects {
 		s := sync.Subject{Object: o}
