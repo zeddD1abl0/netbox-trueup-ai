@@ -54,7 +54,7 @@ type planJSON struct {
 
 // planScopeJSON is what a plan covers: every link and request ("linked"), or
 // what --manufacturer and --model name ("selection"), of the sources named,
-// or of every one.
+// or of every one where none is.
 type planScopeJSON struct {
 	Scope         string   `json:"scope"`
 	Sources       []string `json:"sources"`
@@ -63,7 +63,7 @@ type planScopeJSON struct {
 }
 
 func planScopeOf(sources []config.Source, sel compareSelection) planScopeJSON {
-	s := planScopeJSON{Scope: "linked", Manufacturers: []string{}, Models: []string{}}
+	s := planScopeJSON{Scope: "linked", Sources: []string{}, Manufacturers: []string{}, Models: []string{}}
 	if sel.scope() == scopeSelection {
 		s.Scope = "selection"
 		s.Manufacturers = append(s.Manufacturers, sel.manufacturers...)

@@ -229,8 +229,18 @@ func TestPlanJSON(t *testing.T) {
 		p.NetBox.URL != nb.srv.URL || p.NetBox.Version != "4.7.2" || p.NetBox.Branch != nil {
 		t.Errorf("plan = %+v", p)
 	}
-	if p.Scope.Scope != "linked" || p.Scope.Sources != nil || len(p.Scope.Manufacturers)+len(p.Scope.Models) != 0 {
-		t.Errorf("scope = %+v", p.Scope)
+	// No source named is every source, and an empty list, as no
+	// manufacturer or model named is.
+	var raw struct {
+		Plan struct {
+			Scope map[string]json.RawMessage `json:"scope"`
+		} `json:"plan"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if p.Scope.Scope != "linked" || string(raw.Plan.Scope["sources"]) != "[]" || string(raw.Plan.Scope["manufacturers"]) != "[]" || string(raw.Plan.Scope["models"]) != "[]" {
+		t.Errorf("scope = %s", raw.Plan.Scope)
 	}
 	if len(p.Sources) != 1 || p.Sources[0].Name != "lib" || p.Sources[0].Version != commit || p.Sources[0].Load.Version != commit {
 		t.Errorf("sources = %+v", p.Sources)

@@ -48,7 +48,7 @@ Actions recorded so far:
   source.reconfigured   a source fetched with another kind, URL or ref
   source.new_version    a source whose fetch found another version
   source.removed        a source no longer configured, whose records went
-  link.added            an object linked, by import, follow or a plan
+  link.added            an object linked, by import or follow
   link.primary_changed  a link switched to follow another definition
   link.removed          a link removed, by unlink
   request.added         an object requested, for a plan to create
