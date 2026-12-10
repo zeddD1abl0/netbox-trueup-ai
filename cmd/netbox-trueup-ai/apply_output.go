@@ -61,7 +61,11 @@ func writeApplyText(w io.Writer, r applyResultJSON) error {
 		fmt.Fprintf(&b, "\n%s, in %d operations, in %.1f s.\n", counts, len(r.Operations), r.elapsed.Seconds())
 		fmt.Fprintf(&b, "'netbox-trueup-ai run finish %d' finishes the run; 'netbox-trueup-ai %s' shows the objects in step.\n", p.Run, compare)
 	} else {
-		fmt.Fprintf(&b, "\nDone: %d operations. Not reached: %d.\n", r.Counts[store.OpSucceeded], r.Counts["not_reached"])
+		ops := "operations"
+		if r.Counts[store.OpSucceeded] == 1 {
+			ops = "operation"
+		}
+		fmt.Fprintf(&b, "\nDone: %d %s. Not reached: %d.\n", r.Counts[store.OpSucceeded], ops, r.Counts["not_reached"])
 		plan := "plan"
 		if br := p.Target.Branch; br != nil {
 			plan += " --branch " + shellQuote(br.Name)

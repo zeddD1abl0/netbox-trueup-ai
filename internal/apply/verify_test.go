@@ -154,7 +154,12 @@ func TestVerifyNeedsTheReportsLinks(t *testing.T) {
 	st.Plan.Report = []byte(`{"objects":[]}`)
 	var se *StaleError
 	if err := Verify(st, func(string) bool { return true }); !errors.As(err, &se) || len(se.Reasons) != 3 {
-		t.Errorf("Verify = %v", err)
+		t.Fatalf("Verify = %v", err)
+	}
+	for _, r := range se.Reasons {
+		if !strings.Contains(r, "the plan's report doesn't record link #") {
+			t.Errorf("Verify gives %q", r)
+		}
 	}
 	st.Plan.Report = []byte(`[]`)
 	if err := Verify(st, func(string) bool { return true }); err == nil || errors.Is(err, ErrStale) {

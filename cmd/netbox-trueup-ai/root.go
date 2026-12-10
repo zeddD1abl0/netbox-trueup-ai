@@ -31,6 +31,11 @@ type app struct {
 	// it.
 	whoami func() (audit.By, error)
 
+	// stopApply, if set, stands for interrupts to apply: closing it stops
+	// an apply before its next write, as the first interrupt does. Only
+	// tests set it.
+	stopApply chan struct{}
+
 	// Set by loadConfig.
 	logger    *slog.Logger
 	logFormat config.LogFormat

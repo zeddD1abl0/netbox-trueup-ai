@@ -2,14 +2,17 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -18,6 +21,7 @@ import (
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/netbox"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store/engine"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/version"
 )
 
 // fakeWrite is a write the fake NetBox received: its method, path, branch
@@ -324,7 +328,7 @@ func TestApplyJSON(t *testing.T) {
 
 func TestApplyRefuses(t *testing.T) {
 	t.Parallel()
-	nb, env, _, configure := planned(t)
+	nb, env, dataDir, configure := planned(t)
 	// A second plan supersedes the first.
 	runPlanJSON(t, configure, env, exitOK, "plan")
 	for _, c := range []struct {
@@ -348,13 +352,31 @@ func TestApplyRefuses(t *testing.T) {
 			t.Errorf("%s: %q: exit code %d, want %d\nstderr: %s\nwant it to hold %q", c.name, c.args, r.code, c.code, r.stderr, c.stderr)
 		}
 	}
+	// A plan another release built, or that read another release of NetBox,
+	// no longer holds.
+	setRelease(t, dataDir, 2, "v0.0.1")
+	r := runCLIApp(t, nil, configure, env, "apply", "2")
+	if r.code != exitApplyNothing || !strings.Contains(r.stderr, "plan 2 no longer holds: release v0.0.1 built it, and this is "+version.String()+"; plan again") {
+		t.Errorf("apply 2, another release's: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+	setRelease(t, dataDir, 2, version.String())
+	nb.mu.Lock()
+	nb.version = "4.7.3"
+	nb.mu.Unlock()
+	r = runCLIApp(t, nil, configure, env, "apply", "2")
+	if r.code != exitApplyNothing || !strings.Contains(r.stderr, "plan 2 no longer holds: it read NetBox 4.7.2, which is 4.7.3 now; plan again") {
+		t.Errorf("apply 2, NetBox upgraded: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+	nb.mu.Lock()
+	nb.version = ""
+	nb.mu.Unlock()
 	if w := nb.writesReceived(); len(w) != 0 {
 		t.Errorf("writes = %q", w)
 	}
 	// A plan whose link changed since is stale: nothing is written, and
 	// the plan stays ready.
 	runLinks(t, configure, env, exitOK, "unlink", "--model", "NE8000-X8")
-	r := runCLIApp(t, nil, configure, env, "apply", "2")
+	r = runCLIApp(t, nil, configure, env, "apply", "2")
 	if r.code != exitApplyNothing || !strings.Contains(r.stderr, "plan 2 is stale, so nothing was written: link #3") || !strings.HasSuffix(r.stderr, "has gone; plan again\n") {
 		t.Errorf("apply 2, unlinked: exit code %d\nstderr: %s", r.code, r.stderr)
 	}
@@ -433,6 +455,15 @@ func TestApplyStops(t *testing.T) {
 			if diff := cmp.Diff(c.results, opResults(out.Operations)); diff != "" {
 				t.Errorf("operations (-want +got):\n%s", diff)
 			}
+			notReached := 0
+			for _, r := range c.results {
+				if strings.HasSuffix(r, " -") {
+					notReached++
+				}
+			}
+			if out.Counts["not_reached"] != notReached {
+				t.Errorf("counts = %v, want %d not reached", out.Counts, notReached)
+			}
 			hinted := slices.ContainsFunc(out.Warnings, func(w warningJSON) bool { return strings.Contains(w.Message, "protect_main") })
 			if hinted != c.hint {
 				t.Errorf("warnings = %+v, want the protection hint: %t", out.Warnings, c.hint)
@@ -446,6 +477,43 @@ func TestApplyStops(t *testing.T) {
 	}
 }
 
+// An interrupt before anything is written leaves the plan ready; one
+// between writes stops the apply before the next, the plan failed, and
+// apply exits with 1.
+func TestApplyStoppedAsAsked(t *testing.T) {
+	t.Parallel()
+	t.Run("before writing", func(t *testing.T) {
+		t.Parallel()
+		nb, env, _, configure := planned(t)
+		stop := make(chan struct{})
+		close(stop)
+		r := runCLIApp(t, nil, func(a *app) { configure(a); a.stopApply = stop }, env, "apply", "1")
+		if r.code != exitFailure || !strings.Contains(r.stderr, "plan 1 wasn't applied: stopped, as asked, before anything was written") || len(nb.writesReceived()) != 0 {
+			t.Errorf("apply 1: exit code %d, %d writes\nstderr: %s", r.code, len(nb.writesReceived()), r.stderr)
+		}
+		if shown := runPlanJSON(t, configure, env, exitOK, "run", "show"); shown.Plan.State != store.PlanReady {
+			t.Errorf("plan 1 is %s", shown.Plan.State)
+		}
+	})
+	t.Run("between writes", func(t *testing.T) {
+		t.Parallel()
+		nb, env, _, configure := planned(t)
+		stop := make(chan struct{})
+		var once sync.Once
+		nb.refuseWrite = func(string, string) (int, any, bool) {
+			once.Do(func() { close(stop) })
+			return 0, nil, false
+		}
+		out := runApplyJSON(t, func(a *app) { configure(a); a.stopApply = stop }, env, exitFailure, "apply", "1")
+		if out.Plan.State != store.PlanFailed || out.Stopped == nil || out.Stopped.Reason != store.StopStopped || *out.Stopped.At != 2 {
+			t.Errorf("apply 1 = %+v, stopped %+v", out.Plan, out.Stopped)
+		}
+		if diff := cmp.Diff([]string{"1 update dcim.devicetype succeeded #11", `2 create dcim.modulebaytemplate module_bays["LPU 8"] -`}, opResults(out.Operations)); diff != "" {
+			t.Errorf("operations (-want +got):\n%s", diff)
+		}
+	})
+}
+
 func TestApplyStoppedText(t *testing.T) {
 	t.Parallel()
 	nb, env, _, configure := planned(t)
@@ -457,7 +525,7 @@ func TestApplyStoppedText(t *testing.T) {
 	for _, w := range []string{
 		want,
 		"\nstopped  device type Huawei / NE8000-X8 #11  at operation 2, which refused: ",
-		"\nDone: 1 operations. Not reached: 0.\n",
+		"\nDone: 1 operation. Not reached: 0.\n",
 		"What was written is recorded: plan again with 'netbox-trueup-ai plan', and apply the new plan.\n",
 		"\nWarnings:\n  Main may be protected, as NetBox Changes' protect_main protects it, so that every change goes through a branch.",
 	} {
@@ -497,7 +565,7 @@ func TestApplyRecovers(t *testing.T) {
 		t.Errorf("apply --recover: exit code %d, stdout %q, want %q\nstderr: %s", r.code, r.stdout, want, r.stderr)
 	}
 	// An apply interrupted as its update was sent, which NetBox never got.
-	interrupt(t, dataDir, 1, 1)
+	interrupt(t, dataDir, 1)
 	r = runCLIApp(t, nil, configure, env, "apply", "1")
 	if r.code != exitApplyStopped || !strings.Contains(r.stdout, "Recovered plan 1 of run 1 to main of "+nb.srv.URL+", whose apply was interrupted: it is failed now.\n"+
 		"  operation 1, update device type: wasn't made: ") {
@@ -514,7 +582,7 @@ func TestApplyRecovers(t *testing.T) {
 	// --recover recovers another plan's interrupted apply, and applies
 	// nothing.
 	runPlanJSON(t, configure, env, exitOK, "plan")
-	interrupt(t, dataDir, 2, 1)
+	interrupt(t, dataDir, 2)
 	out := runApplyJSON(t, configure, env, exitOK, "apply", "--recover")
 	if !out.OK || out.Plan != nil || len(out.Recovered) != 1 || out.Recovered[0].Plan.ID != 2 || out.Recovered[0].Plan.State != store.PlanFailed ||
 		out.Recovered[0].Stopped == nil || out.Recovered[0].Stopped.Reason != store.StopInterrupted {
@@ -525,9 +593,9 @@ func TestApplyRecovers(t *testing.T) {
 	}
 }
 
-// interrupt begins applying plan planID, and records its operation seq as
+// interrupt begins applying plan planID, and records its first operation as
 // started, as an apply killed while it was sent leaves it.
-func interrupt(t *testing.T, dataDir string, planID, seq int64) {
+func interrupt(t *testing.T, dataDir string, planID int64) {
 	t.Helper()
 	s := openStoreIn(t, dataDir)
 	by := testBy
@@ -546,9 +614,13 @@ func interrupt(t *testing.T, dataDir string, planID, seq int64) {
 	}); err != nil {
 		t.Fatalf("BeginApply: %v", err)
 	}
+	action := audit.ObjectUpdated
+	if p.Operations[0].Kind == "create" {
+		action = audit.ObjectCreated
+	}
 	if _, err := s.StartWrites(t.Context(), store.WritesStart{
-		PlanID: planID, Seqs: []int64{seq},
-		Events: []audit.Event{{By: by, Action: audit.ObjectUpdated, Result: audit.Started, PlanID: planID, Details: json.RawMessage(`{}`)}},
+		PlanID: planID, Seqs: []int64{1},
+		Events: []audit.Event{{By: by, Action: action, Result: audit.Started, PlanID: planID, Details: json.RawMessage(`{}`)}},
 	}); err != nil {
 		t.Fatalf("StartWrites: %v", err)
 	}
@@ -577,6 +649,7 @@ func TestHistory(t *testing.T) {
 		{[]string{"lib"}, []int64{1, 2}, false},
 		{[]string{"other"}, nil, false},
 		{[]string{"--model", "NE8000-X8"}, []int64{1, 2}, false},
+		{[]string{"--model", "GS105"}, nil, false},
 		{[]string{"--manufacturer", "Netgear"}, nil, false},
 		{[]string{"--plan", "1"}, []int64{1, 2}, false},
 		{[]string{"--plan", "2"}, nil, false},
@@ -609,6 +682,47 @@ func TestHistory(t *testing.T) {
 	if r := runCLIApp(t, nil, configure, env, "history", "--limit", "-1"); r.code != exitUsage {
 		t.Errorf("history --limit -1: exit code %d", r.code)
 	}
+	// With GS105 written since, the latest write of NE8000-X8 is still its
+	// latest, and there are more.
+	nb.mu.Lock()
+	nb.deviceTypes[0]["is_full_depth"] = true
+	nb.mu.Unlock()
+	runPlanJSON(t, configure, env, exitOK, "plan")
+	runApplyJSON(t, configure, env, exitOK, "apply", "2")
+	for _, c := range []struct {
+		args  []string
+		plans []int64
+		more  bool
+	}{
+		{[]string{"--limit", "1", "--model", "NE8000-X8"}, []int64{1}, true},
+		{[]string{"--model", "GS105"}, []int64{2}, false},
+	} {
+		r := runCLIApp(t, nil, configure, env, append([]string{"history", "-o", "json"}, c.args...)...)
+		var out historyJSON
+		if err := json.Unmarshal([]byte(r.stdout), &out); r.code != exitOK || err != nil {
+			t.Fatalf("history %q: exit code %d, %v\nstderr: %s", c.args, r.code, err, r.stderr)
+		}
+		var plans []int64
+		for _, w := range out.Writes {
+			plans = append(plans, w.Plan)
+		}
+		if !cmp.Equal(c.plans, plans) || out.More != c.more {
+			t.Errorf("history %q: plans %v, more %t; want %v, more %t", c.args, plans, out.More, c.plans, c.more)
+		}
+	}
+}
+
+// setRelease records plan planID as built by release.
+func setRelease(t *testing.T, dataDir string, planID int64, release string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(dataDir, engine.DefaultFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(t.Context(), "UPDATE plans SET release = ? WHERE id = ?", release, planID); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // openStoreIn opens the database in dataDir, closing it when the test ends.
@@ -637,6 +751,41 @@ func TestApplyInABranch(t *testing.T) {
 	env = append(env, "TRUEUP_NETBOX_BRANCHING=true")
 	runPlanJSON(t, configure, env, exitOK, "plan", "--branch", "lab")
 
+	// A client in the branch that can't be made, here since something drops
+	// the branch's header, writes nothing and leaves the plan ready.
+	nb.mu.Lock()
+	nb.dropBranchHeader = true
+	nb.mu.Unlock()
+	r := runCLIApp(t, nil, configure, env, "apply", "1")
+	if r.code != exitFailure || !strings.Contains(r.stderr, "X-NetBox-Branch") || len(nb.writesReceived()) != 0 {
+		t.Errorf("apply 1, the header dropped: exit code %d, %d writes\nstderr: %s", r.code, len(nb.writesReceived()), r.stderr)
+	}
+	if shown := runPlanJSON(t, configure, env, exitOK, "run", "show", "--branch", "lab"); shown.Plan.State != store.PlanReady {
+		t.Errorf("plan 1 is %s, the header dropped", shown.Plan.State)
+	}
+	nb.mu.Lock()
+	nb.dropBranchHeader = false
+	nb.mu.Unlock()
+	// With netbox.branching off, a branch's plan isn't applied; with the
+	// branch not ready, nothing is written.
+	r = runCLIApp(t, nil, configure, slices.Clone(env[:len(env)-1]), "apply", "1")
+	if r.code != exitUsage || !strings.Contains(r.stderr, "plan 1 is of branch lab, and netbox.branching is off") {
+		t.Errorf("apply 1, branching off: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+	nb.mu.Lock()
+	nb.branches[0]["status"] = choice("syncing")
+	nb.mu.Unlock()
+	r = runCLIApp(t, nil, configure, env, "apply", "1")
+	if r.code != exitApplyNothing || !strings.Contains(r.stderr, "plan 1 can't be applied now: branch lab is syncing, not ready") {
+		t.Errorf("apply 1, the branch syncing: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+	nb.mu.Lock()
+	nb.branches[0]["status"] = choice("ready")
+	nb.mu.Unlock()
+	if len(nb.writesReceived()) != 0 {
+		t.Errorf("writes = %q", nb.writesReceived())
+	}
+
 	out := runApplyJSON(t, configure, env, exitOK, "apply", "1")
 	lab := &branchRefJSON{ID: 1, Name: "lab", SchemaID: "abcd1234"}
 	if !out.OK || out.Plan.State != store.PlanApplied || !cmp.Equal(out.Plan.Target.Branch, lab) || out.Counts[store.OpSucceeded] != 20 {
@@ -660,7 +809,7 @@ func TestApplyInABranch(t *testing.T) {
 	}
 	// The links serve only the branch, which alone holds the objects: main
 	// sees the device type requested still.
-	r := runCLIApp(t, nil, configure, env, "links")
+	r = runCLIApp(t, nil, configure, env, "links")
 	for _, want := range []string{" in branch abcd1234"} {
 		if r.code != exitOK || strings.Count(r.stdout, want) != 2 {
 			t.Errorf("links: exit code %d, printed\n%s\nwant 2 of %q", r.code, r.stdout, want)
@@ -690,7 +839,7 @@ func TestApplyInABranch(t *testing.T) {
 func TestApplyingRefusesChanges(t *testing.T) {
 	t.Parallel()
 	_, env, dataDir, configure := planned(t)
-	interrupt(t, dataDir, 1, 1)
+	interrupt(t, dataDir, 1)
 	for _, c := range []struct {
 		args []string
 		code int
@@ -706,5 +855,66 @@ func TestApplyingRefusesChanges(t *testing.T) {
 			!strings.Contains(r.stderr, "recover it with 'netbox-trueup-ai apply --recover'") {
 			t.Errorf("%q: exit code %d, want %d\nstderr: %s", c.args, r.code, c.code, r.stderr)
 		}
+	}
+}
+
+// branchPlanned plans, in branch lab, the NE8000-X8 requested, which NetBox
+// hasn't got, with NetBox taking writes.
+func branchPlanned(t *testing.T) (nb *compareNetBox, env []string, dataDir string, configure func(*app)) {
+	t.Helper()
+	netgear := nbManufacturer(1, "Netgear", "netgear")
+	nb = newCompareNetBox(t, []map[string]any{netgear}, []map[string]any{
+		nbDeviceType(10, netgear, "GS105", "netgear-gs105", map[string]any{"is_full_depth": false}),
+	})
+	withBranches(nb)
+	nb.writes = true
+	nb.branchManufacturers, nb.branchDeviceTypes = slices.Clone(nb.manufacturers), slices.Clone(nb.deviceTypes)
+	env, dataDir, _, configure = compareEnv(t, nb)
+	runLinks(t, configure, env, exitOK, "import", "--model", "NE8000-X8")
+	env = append(env, "TRUEUP_NETBOX_BRANCHING=true")
+	runPlanJSON(t, configure, env, exitOK, "plan", "--branch", "lab")
+	return nb, env, dataDir, configure
+}
+
+// A write in a branch that NetBox refuses as a request isn't main's
+// protection: no hint says so.
+func TestApplyInABranchRefusedHintsNothing(t *testing.T) {
+	t.Parallel()
+	nb, env, _, configure := branchPlanned(t)
+	nb.refuseWrite = func(string, string) (int, any, bool) {
+		return http.StatusForbidden, map[string]any{"detail": "You do not have permission to perform this action."}, true
+	}
+	out := runApplyJSON(t, configure, env, exitApplyStopped, "apply", "1")
+	hinted := slices.ContainsFunc(out.Warnings, func(w warningJSON) bool { return strings.Contains(w.Message, "protect_main") })
+	if out.Stopped == nil || out.Stopped.Reason != store.StopRefused || hinted {
+		t.Errorf("apply 1 = %+v, stopped %+v", out, out.Stopped)
+	}
+}
+
+// Recovering an apply in a branch that has gone records its writes not
+// made, since nothing of the branch remains; in a branch merged, it reads
+// main, which holds what the branch held.
+func TestApplyRecoversInABranch(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"gone", "merged"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			nb, env, dataDir, configure := branchPlanned(t)
+			interrupt(t, dataDir, 1)
+			nb.mu.Lock()
+			if status == "gone" {
+				nb.branches = nb.branches[1:]
+			} else {
+				nb.branches[0]["status"] = choice("merged")
+			}
+			nb.mu.Unlock()
+			out := runApplyJSON(t, configure, env, exitOK, "apply", "--recover")
+			if len(out.Recovered) != 1 || out.Recovered[0].Plan.State != store.PlanFailed {
+				t.Fatalf("apply --recover = %+v", out)
+			}
+			if diff := cmp.Diff([]string{"1 create dcim.manufacturer not_made"}, opResults(out.Recovered[0].Operations)); diff != "" {
+				t.Errorf("recovered (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

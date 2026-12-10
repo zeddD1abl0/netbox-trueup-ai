@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -19,6 +20,7 @@ func by(name, id, sudoUser, sudoID string) audit.By {
 func TestMessage(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("é", 300)
+	room := netbox.MaxChangelogMessage - len("TrueUp plan 42 by ")
 	for _, tt := range []struct {
 		by   audit.By
 		want string
@@ -29,6 +31,9 @@ func TestMessage(t *testing.T) {
 		{by("root", "0", "", "1001"), "TrueUp plan 42 by uid 1001 via sudo"},
 		{by("a\nb\u202ec\x00d\xffe", "1000", "", ""), "TrueUp plan 42 by a\ufffdb\ufffdc\ufffdd\ufffde"},
 		{by(long, "1000", "", ""), "TrueUp plan 42 by " + long[:2*(netbox.MaxChangelogMessage-len("TrueUp plan 42 by ")-1)] + "…"},
+		// A name that fits exactly isn't cut; one character more is.
+		{by(strings.Repeat("a", room), "1000", "", ""), "TrueUp plan 42 by " + strings.Repeat("a", room)},
+		{by(strings.Repeat("a", room+1), "1000", "", ""), "TrueUp plan 42 by " + strings.Repeat("a", room-1) + "…"},
 	} {
 		got := Message(42, tt.by)
 		if got != tt.want {
@@ -58,4 +63,18 @@ func FuzzChangelogMessage(f *testing.F) {
 			t.Fatalf("Message = %q", got)
 		}
 	})
+}
+
+// An error is recorded as text PostgreSQL holds, and never as nothing.
+func TestErrorText(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ err, want string }{
+		{"refused", "refused"},
+		{"a\x00b\xffc", "a\ufffdb\ufffdc"},
+		{"", "failed"},
+	} {
+		if got := errorText(errors.New(tt.err)); got != tt.want {
+			t.Errorf("errorText(%q) = %q, want %q", tt.err, got, tt.want)
+		}
+	}
 }

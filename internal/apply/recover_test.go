@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -323,4 +324,43 @@ func TestRecoverRefusesAPlanNotApplying(t *testing.T) {
 	if _, err := h.applier(h.s).Recover(t.Context(), run, p, false); err == nil {
 		t.Error("Recover recovered a plan ready to apply")
 	}
+}
+
+// Recovery settles a batch as one request, waiting the settle time from
+// when it was sent: one NetBox shows made in part is uncertain throughout.
+func TestRecoverSettlesABatchTogether(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	id := h.record(h.ops())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	madeInPart(h, 2)
+	made := h.nb.onWrite
+	h.nb.onWrite = func(w fakeWrite) {
+		made(w)
+		if len(h.nb.writes) == 2 {
+			cancel()
+		}
+	}
+	if _, err := h.applier(h.s).Execute(ctx, h.begin(h.s, id)); err == nil {
+		t.Fatal("Execute succeeded")
+	}
+	run, p := h.plan(id)
+	a := h.applier(h.s)
+	a.Settle = 0 // DefaultSettle
+	var waited []time.Duration
+	a.Sleep = func(_ context.Context, d time.Duration) error {
+		waited = append(waited, d)
+		return nil
+	}
+	if _, err := a.Recover(t.Context(), run, p, false); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	if len(waited) != 1 || waited[0] <= DefaultSettle-time.Second || waited[0] > DefaultSettle {
+		t.Errorf("recovery waited %v", waited)
+	}
+	if diff := cmp.Diff(append(all(store.OpSucceeded, 2), append(all(store.OpUncertain, 2), all("", 4)...)...), h.results(id)); diff != "" {
+		t.Errorf("results (-want +got):\n%s", diff)
+	}
+	h.checkRecorded(id)
 }

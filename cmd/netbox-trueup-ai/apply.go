@@ -135,6 +135,9 @@ Exit codes:
 // stops listening.
 func (a *app) applySignals(parent context.Context) (ctx context.Context, stop <-chan struct{}, done func()) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	if a.stopApply != nil {
+		return ctx, a.stopApply, cancel
+	}
 	stopped := make(chan struct{})
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -314,11 +317,7 @@ func (a *app) applyPlan(ctx context.Context, cfg *config.Config, url string, pla
 			return result, env.fill(ctx, &result, planID)
 		}
 	}
-	started, err := env.begin(ctx, cfg, url, run, planID, stop)
-	if err != nil {
-		return applyResultJSON{}, err
-	}
-	nb, err := env.target(ctx, started.Run)
+	started, nb, err := env.begin(ctx, cfg, url, run, planID, stop)
 	if err != nil {
 		return applyResultJSON{}, err
 	}
@@ -339,7 +338,7 @@ func (a *app) applyPlan(ctx context.Context, cfg *config.Config, url string, pla
 		result.code, result.err = exitFailure, fmt.Errorf("plan %d was stopped, as asked, before operation %d", planID, res.StoppedAt)
 	default:
 		result.code, result.err = exitApplyStopped, fmt.Errorf("plan %d stopped at operation %d: %s", planID, res.StoppedAt, res.StopError)
-		if hint := protectionHint(started.Run, res.Err); hint != "" {
+		if hint := protectionHint(res.Err); hint != "" {
 			result.Warnings = append(result.Warnings, warningJSON{Message: hint})
 			result.err = fmt.Errorf("%w. %s", result.err, hint)
 		}
@@ -533,24 +532,31 @@ func (e applyEnv) recoverPlan(ctx context.Context, run store.Run, planID int64) 
 }
 
 // begin starts applying a plan, once NetBox's version and the target are as
-// the plan read them, and the database says the plan still holds.
-func (e applyEnv) begin(ctx context.Context, cfg *config.Config, url string, run store.Run, planID int64, stop <-chan struct{}) (store.ApplyStarted, error) {
+// the plan read them, and the database says the plan still holds, and
+// returns the client in the plan's target. Everything that reads NetBox
+// comes first, so that nothing fails between marking the plan applying and
+// writing.
+func (e applyEnv) begin(ctx context.Context, cfg *config.Config, url string, run store.Run, planID int64, stop <-chan struct{}) (store.ApplyStarted, *netbox.Client, error) {
 	p, err := e.db.Plan(ctx, planID)
 	if err != nil {
-		return store.ApplyStarted{}, err
+		return store.ApplyStarted{}, nil, err
 	}
 	if v := e.nb.Info().Version; p.NetBoxVersion != v {
-		return store.ApplyStarted{}, nothingWritten("plan %d no longer holds: it read NetBox %s, which is %s now; plan again", planID, cell(p.NetBoxVersion), cell(v))
+		return store.ApplyStarted{}, nil, nothingWritten("plan %d no longer holds: it read NetBox %s, which is %s now; plan again", planID, cell(p.NetBoxVersion), cell(v))
 	}
+	nb := e.nb
 	if run.BranchSchemaID != "" {
 		b, err := findBranchBySchema(ctx, e.nb, run.BranchSchemaID)
 		switch {
 		case errors.Is(err, netbox.ErrNoBranch):
-			return store.ApplyStarted{}, nothingWritten("plan %d no longer holds: NetBox has no branch %s now", planID, cell(run.BranchName))
+			return store.ApplyStarted{}, nil, nothingWritten("plan %d no longer holds: NetBox has no branch %s now", planID, cell(run.BranchName))
 		case err != nil:
-			return store.ApplyStarted{}, err
+			return store.ApplyStarted{}, nil, err
 		case !b.Ready():
-			return store.ApplyStarted{}, nothingWritten("plan %d can't be applied now: branch %s is %s, not ready", planID, cell(b.Name), cell(b.Status))
+			return store.ApplyStarted{}, nil, nothingWritten("plan %d can't be applied now: branch %s is %s, not ready", planID, cell(b.Name), cell(b.Status))
+		}
+		if nb, err = e.nb.InBranch(ctx, b); err != nil {
+			return store.ApplyStarted{}, nil, fmt.Errorf("write through branch %s: %w", cell(b.Name), err)
 		}
 	}
 	configured := map[string]bool{}
@@ -559,11 +565,11 @@ func (e applyEnv) begin(ctx context.Context, cfg *config.Config, url string, run
 	}
 	details, err := json.Marshal(map[string]any{"target": runJSONOf(run).NetBox, "operations": len(p.Operations)})
 	if err != nil {
-		return store.ApplyStarted{}, fmt.Errorf("the details of plan %d's apply: %w", planID, err)
+		return store.ApplyStarted{}, nil, fmt.Errorf("the details of plan %d's apply: %w", planID, err)
 	}
 	select {
 	case <-stop:
-		return store.ApplyStarted{}, fmt.Errorf("plan %d wasn't applied: stopped, as asked, before anything was written", planID)
+		return store.ApplyStarted{}, nil, fmt.Errorf("plan %d wasn't applied: stopped, as asked, before anything was written", planID)
 	default:
 	}
 	started, err := e.db.BeginApply(ctx, store.ApplyStart{
@@ -577,30 +583,13 @@ func (e applyEnv) begin(ctx context.Context, cfg *config.Config, url string, run
 	var stale *apply.StaleError
 	switch {
 	case errors.As(err, &stale):
-		return store.ApplyStarted{}, outcomeError{code: exitApplyNothing, err: err}
+		return store.ApplyStarted{}, nil, outcomeError{code: exitApplyNothing, err: err}
 	case errors.Is(err, store.ErrNotReady), errors.Is(err, store.ErrApplying):
-		return store.ApplyStarted{}, nothingWritten("%w", err)
+		return store.ApplyStarted{}, nil, nothingWritten("%w", err)
 	case err != nil:
-		return store.ApplyStarted{}, err
+		return store.ApplyStarted{}, nil, err
 	}
-	return started, nil
-}
-
-// target is the client in a run's target: NetBox's main, or its branch,
-// ready.
-func (e applyEnv) target(ctx context.Context, run store.Run) (*netbox.Client, error) {
-	if run.BranchSchemaID == "" {
-		return e.nb, nil
-	}
-	b, err := findBranchBySchema(ctx, e.nb, run.BranchSchemaID)
-	if err != nil {
-		return nil, err
-	}
-	bc, err := e.nb.InBranch(ctx, b)
-	if err != nil {
-		return nil, fmt.Errorf("write through branch %s: %w", cell(b.Name), err)
-	}
-	return bc, nil
+	return started, nb, nil
 }
 
 // applier applies to nb, a client in run's target, as e's person.
@@ -712,9 +701,9 @@ func findBranchBySchema(ctx context.Context, c *netbox.Client, schemaID string) 
 // netbox-changes' protect_main refuses every write to main, with a 400 whose
 // detail says so, or a 403. TrueUp doesn't read NetBox's messages, which can
 // be translated.
-func protectionHint(run store.Run, err error) string {
+func protectionHint(err error) string {
 	we, ok := errors.AsType[*netbox.WriteError](err)
-	if !ok || run.BranchSchemaID != "" || we.Outcome != netbox.Refused || we.Branch != nil {
+	if !ok || we.Outcome != netbox.Refused || we.Branch != nil {
 		return ""
 	}
 	if we.StatusCode != http.StatusBadRequest && we.StatusCode != http.StatusForbidden {

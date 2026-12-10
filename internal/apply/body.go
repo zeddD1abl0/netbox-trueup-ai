@@ -70,40 +70,6 @@ func withIDs(body json.RawMessage, ids map[int64]int64) (json.RawMessage, error)
 	return b, nil
 }
 
-// placeholders returns the operations a body's placeholders name.
-func placeholders(body json.RawMessage) ([]int64, error) {
-	v, err := decode(body)
-	if err != nil {
-		return nil, fmt.Errorf("the body isn't JSON: %w", err)
-	}
-	var out []int64
-	var walk func(any) error
-	walk = func(v any) error {
-		switch v := v.(type) {
-		case map[string]any:
-			if seq, ok, err := placeholder(v); err != nil {
-				return err
-			} else if ok {
-				out = append(out, seq)
-				return nil
-			}
-			for _, k := range slices.Sorted(maps.Keys(v)) {
-				if err := walk(v[k]); err != nil {
-					return err
-				}
-			}
-		case []any:
-			for _, e := range v {
-				if err := walk(e); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-	return out, walk(v)
-}
-
 // placeholder reads an object as a placeholder, {"$operation": N}, if it is
 // one.
 func placeholder(v map[string]any) (int64, bool, error) {

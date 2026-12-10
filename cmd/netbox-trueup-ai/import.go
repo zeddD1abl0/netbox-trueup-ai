@@ -1379,8 +1379,6 @@ func (a *app) listLinks(ctx context.Context, cfg *config.Config, sources []strin
 	return out, nil
 }
 
-// linkJSONOf is a link as `links --output json` gives it, with the identity
-// it recorded of its object.
 // asRecorded gives changes to links decided on a target's view of them
 // (store.LinksIn) the NetBox object each link has as recorded: one that only
 // another branch holds is a request in the view, which a change, such as
@@ -1398,6 +1396,8 @@ func asRecorded(changes []store.LinkChange, recorded []store.Link) []store.LinkC
 	return changes
 }
 
+// linkJSONOf is a link as `links --output json` gives it, with the identity
+// it recorded of its object.
 func linkJSONOf(l store.Link, identity map[string]model.Value) linkJSON {
 	j := linkJSON{ID: l.ID, Type: l.ObjectType, Identity: identity, State: "linked", NetBoxID: optionalID(l.NetBoxID), Follows: l.Follows}
 	if l.Requested() {

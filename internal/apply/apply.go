@@ -296,18 +296,9 @@ func (ex *execution) batch(ops []store.PlanOperation) ([]store.PlanOperation, []
 
 // batchBody is the body of a create, placeholders replaced, if it can join
 // a batch: none of its placeholders names an operation not yet done, such as
-// one of the batch. One whose body can't be read starts a batch of its own,
-// which fails it.
+// one of the batch, which withIDs refuses. One whose body can't be read
+// starts a batch of its own, which fails it.
 func (ex *execution) batchBody(op store.PlanOperation) (json.RawMessage, bool) {
-	refs, err := placeholders(op.Body)
-	if err != nil {
-		return nil, false
-	}
-	for _, seq := range refs {
-		if _, done := ex.written[seq]; !done {
-			return nil, false
-		}
-	}
 	b, err := withIDs(op.Body, ex.ids())
 	return b, err == nil
 }

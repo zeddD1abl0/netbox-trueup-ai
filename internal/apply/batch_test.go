@@ -64,7 +64,7 @@ func TestApplyBatches(t *testing.T) {
 		want   []int
 	}{
 		{name: "100 at a time", bodies: interfaces(250, ""), want: []int{1, 100, 100, 50}},
-		{name: "256 KiB at a time", bodies: interfaces(150, long+`,"label":"`+strings.Repeat("l", 1500)+`"`), want: []int{1, 100, 50}},
+		{name: "256 KiB at a time", bodies: interfaces(150, long+`,"label":"`+strings.Repeat("l", 3000)+`"`), want: []int{1, 78, 72}},
 		{
 			name: "types apart",
 			bodies: []string{
@@ -136,6 +136,30 @@ func TestApplyBatchRefusedForOneObject(t *testing.T) {
 	}
 	if h.nb.count("dcim.interfacetemplate") != 0 {
 		t.Error("NetBox created some of a batch it refused")
+	}
+	h.checkRecorded(id)
+}
+
+// Templates of one type for different parents, one after another, are
+// created apart: a batch belongs to one object.
+func TestApplyBatchesOneParentAtATime(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	a, b := storetest.SeedObject("", "A"), storetest.SeedObject("", "B")
+	ops := h.templates(`dcim.interfacetemplate "name":"eth0","type":"1000base-t"`)
+	ops = append(ops, store.PlanOperation{
+		Seq: 3, Kind: "create", ObjectType: "dcim.interfacetemplate", Object: b, Path: "interfaces[eth9]", LinkID: h.linkB.ID,
+		Body: json.RawMessage(fmt.Sprintf(`{"device_type":%d,"name":"eth9","type":"1000base-t"}`, h.b)), Source: storetest.SeedSource, File: "Dell/B.yaml",
+	}, store.PlanOperation{
+		Seq: 4, Kind: "create", ObjectType: "dcim.interfacetemplate", Object: a, Path: "interfaces[eth1]", LinkID: h.reqA.ID,
+		Body: json.RawMessage(`{"device_type":{"$operation":1},"name":"eth1","type":"1000base-t"}`), Source: storetest.SeedSource, File: "Dell/A.yaml",
+	})
+	id := h.record(ops)
+	if r := h.apply(h.applier(h.s), id); r.State != store.PlanApplied {
+		t.Fatalf("Execute = %+v", r)
+	}
+	if diff := cmp.Diff([]int{1, 1, 1, 1}, batches(h.nb)); diff != "" {
+		t.Errorf("batches (-want +got):\n%s", diff)
 	}
 	h.checkRecorded(id)
 }

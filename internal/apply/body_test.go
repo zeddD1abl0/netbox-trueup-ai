@@ -5,8 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
-
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/model/dcim"
 )
 
@@ -27,6 +25,7 @@ func TestWithIDs(t *testing.T) {
 		{body: `{"device_type":{"$operation":3}}`, err: true},
 		{body: `{"device_type":{"$operation":"1"}}`, err: true},
 		{body: `{"device_type":{"$operation":0}}`, err: true},
+		{body: `{"device_type":{"$operation":-1}}`, err: true},
 		{body: `{"device_type":{"$operation":1,"name":"x"}}`, err: true},
 		{body: `{"name":`, err: true},
 		{body: `{} {}`, err: true},
@@ -42,17 +41,6 @@ func TestWithIDs(t *testing.T) {
 		if tt.err && err != nil && !errors.Is(err, errPlaceholder) && json.Valid([]byte(tt.body)) {
 			t.Errorf("withIDs(%s) fails with %v, not errPlaceholder", tt.body, err)
 		}
-	}
-}
-
-func TestPlaceholders(t *testing.T) {
-	t.Parallel()
-	got, err := placeholders(json.RawMessage(`{"z":{"$operation":3},"a":[{"$operation":1},{"b":{"$operation":2}}]}`))
-	if err != nil || !cmp.Equal(got, []int64{1, 2, 3}) {
-		t.Errorf("placeholders = %v, %v", got, err)
-	}
-	if _, err := placeholders(json.RawMessage(`{"a":{"$operation":-1}}`)); !errors.Is(err, errPlaceholder) {
-		t.Errorf("placeholders of a negative one = %v", err)
 	}
 }
 

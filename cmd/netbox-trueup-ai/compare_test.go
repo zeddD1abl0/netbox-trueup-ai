@@ -78,6 +78,11 @@ type compareNetBox struct {
 
 	mu      sync.Mutex
 	queries map[string][]url.Values // by path, or "OPTIONS " and the path
+	// dropBranchHeader answers every request as if it had no
+	// X-NetBox-Branch header, as a proxy that drops it would.
+	dropBranchHeader bool
+	// version is NetBox's release, 4.7.2 unless set.
+	version string
 	// branchHeaders holds each request's X-NetBox-Branch header, or "main"
 	// for none, by path, or "OPTIONS " and the path.
 	branchHeaders map[string][]string
@@ -162,6 +167,9 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			key = "OPTIONS " + key
 		}
 		f.mu.Lock()
+		if f.dropBranchHeader {
+			inBranch, header = false, "main"
+		}
 		f.queries[key] = append(f.queries[key], q)
 		f.branchHeaders[key] = append(f.branchHeaders[key], header)
 		status := f.branchStatus(header)
@@ -196,7 +204,13 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			answer(status, v)
 			return
 		case r.URL.Path == "/api/status/":
-			status := map[string]any{"netbox-version": "4.7.2"}
+			f.mu.Lock()
+			version := f.version
+			f.mu.Unlock()
+			if version == "" {
+				version = "4.7.2"
+			}
+			status := map[string]any{"netbox-version": version}
 			if f.plugins != nil {
 				status["plugins"] = f.plugins
 			}
@@ -236,8 +250,14 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			if f.onManufacturers != nil {
 				f.onManufacturers()
 			}
+			// By ID, name and slug, as NetBox's ManufacturerFilterSet
+			// filters them: exactly, any of the values given.
+			matches := func(o map[string]any, field string) bool {
+				v := fmt.Sprint(o[field])
+				return !q.Has(field) || slices.Contains(q[field], v)
+			}
 			for _, o := range manufacturers {
-				if id, _ := o["id"].(int); !q.Has("id") || slices.Contains(q["id"], strconv.Itoa(id)) {
+				if matches(o, "id") && matches(o, "name") && matches(o, "slug") {
 					objects = append(objects, o)
 				}
 			}

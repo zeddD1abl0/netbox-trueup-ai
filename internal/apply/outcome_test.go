@@ -2,8 +2,10 @@ package apply
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,11 +102,11 @@ func TestApplySettlesAfterWaiting(t *testing.T) {
 	id := h.record(h.ops())
 	h.nb.fault = faultAt(3, uncertainMade)
 	a := h.applier(h.s)
-	a.Settle = DefaultSettle
+	a.Settle = 0 // DefaultSettle
 	var waited []string
 	a.Sleep = func(_ context.Context, d time.Duration) error {
 		waited = append(waited, fmt.Sprintf("%d reads", h.nb.reads))
-		if d <= 0 || d > DefaultSettle {
+		if d <= DefaultSettle-time.Second || d > DefaultSettle {
 			t.Errorf("waits %v", d)
 		}
 		return nil
@@ -166,5 +168,74 @@ func TestApplyRefusalIsTheResultsError(t *testing.T) {
 	var we *netbox.WriteError
 	if !errors.As(r.Err, &we) || we.Outcome != netbox.Refused {
 		t.Errorf("Execute's Err = %v", r.Err)
+	}
+}
+
+// madeInPart makes NetBox, as someone else would, the first object of the
+// batch at write n, as it was sent, while the batch itself is lost.
+func madeInPart(h *harness, n int) {
+	h.nb.fault = faultAt(n, uncertainNotMade)
+	h.nb.onWrite = func(w fakeWrite) {
+		if len(h.nb.received()) == n && len(w.bodies) > 1 {
+			var fields map[string]any
+			if err := json.Unmarshal(w.bodies[0], &fields); err != nil {
+				h.t.Error(err)
+			}
+			h.nb.put(w.typ, fields)
+		}
+	}
+}
+
+// Settling reads NetBox by each object's uniqueness rule, its parent by ID,
+// so that another parent's template of the same name isn't taken for it; a
+// batch NetBox shows made in part, which it makes whole or not at all, is
+// uncertain throughout; and an update whose object has gone is uncertain.
+func TestApplySettles(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name    string
+		setUp   func(h *harness)
+		at      int64
+		results []string
+	}{
+		{
+			name: "a template another parent has too",
+			setUp: func(h *harness) {
+				h.nb.put("dcim.interfacetemplate", map[string]any{"device_type": h.b, "name": "eth0", "type": "1000base-t"})
+				h.nb.fault = faultAt(2, uncertainMade)
+			},
+			at: 3, results: all(store.OpSucceeded, 4),
+		},
+		{
+			name: "a batch made in part", setUp: func(h *harness) { madeInPart(h, 2) },
+			at: 3, results: append(all(store.OpSucceeded, 2), all(store.OpUncertain, 2)...),
+		},
+		{
+			name: "an update whose object has gone",
+			setUp: func(h *harness) {
+				h.nb.fault = faultAt(3, uncertainNotMade)
+				h.nb.onWrite = func(w fakeWrite) {
+					if w.kind == "update" && w.typ == "dcim.devicetype" {
+						h.nb.remove("dcim.devicetype", h.b)
+					}
+				}
+			},
+			at: 5, results: append(all(store.OpSucceeded, 4), store.OpUncertain),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, false)
+			id := h.record(h.ops())
+			tt.setUp(h)
+			r := h.apply(h.applier(h.s), id)
+			if r.StopReason != store.StopUncertain || r.StoppedAt != tt.at {
+				t.Errorf("Execute = %+v", r)
+			}
+			if diff := cmp.Diff(slices.Concat(tt.results, all("", 8-len(tt.results))), h.results(id)); diff != "" {
+				t.Errorf("results (-want +got):\n%s", diff)
+			}
+			h.checkRecorded(id)
+		})
 	}
 }
