@@ -793,8 +793,9 @@ func (ex *execution) wait(ctx context.Context, start time.Time) error {
 }
 
 // errorText writes an error as an operation's record holds it: text, from
-// NetBox's answer as much as from TrueUp, with anything that isn't printable
-// replaced.
+// NetBox's answer as much as from TrueUp, with NUL bytes and invalid UTF-8,
+// which PostgreSQL's text can't hold, replaced. Commands escape the rest when
+// they print it.
 func errorText(err error) string {
 	s := strings.Map(func(r rune) rune {
 		if r == 0 || r == unicode.ReplacementChar {

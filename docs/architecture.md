@@ -91,7 +91,7 @@ flowchart LR
 | [NetBox client](#netbox-client) | REST access: reads in M1, writes in M2 | `internal/netbox` | M1, M2 |
 | [Storage](#storage) | Database access and migrations | `internal/store/...` | M1 |
 | [Configuration](#configuration) | Declared and runtime settings | `internal/config` | M1 |
-| [Linking, planning and applying](#linking-planning-and-applying-m2) | Links; building, storing and applying plans | `internal/sync` | M2 |
+| [Linking, planning and applying](#linking-planning-and-applying-m2) | Links; building, storing and applying plans | `internal/sync`, `internal/apply` | M2 |
 | [Change management](#change-management) | Change references and NetBox branches; approval policies that can be turned on | `internal/sync`, `internal/policy` | M2, M4 |
 | [Identity, access and audit](#identity-access-and-audit) | Sign-in, provisioning, scoped permissions, and an append-only record of every action | `internal/auth`, `internal/policy`, `internal/audit` | M2 (audit), M3 (sign-in), M4 (SAML, SCIM, scopes) |
 | [Web UI](#web-ui-m3) | Browse, compare side by side, edit live, import, review and apply | `internal/web` | M3 |
@@ -188,14 +188,16 @@ sequenceDiagram
     TU->>NB: read linked objects with their ETags, in the run's target
     TU->>DB: store the run and its plan
     TU-->>Op: plan for review
-    Op->>TU: apply plan
-    TU->>DB: take the apply lock for the target
-    loop each operation, in dependency order
+    Op->>TU: apply the plan, by its number
+    TU->>DB: take the NetBox's apply lock, recover any apply interrupted
+    TU->>DB: check the plan is current, mark it applying
+    loop each write, in the plan's order
+        TU->>DB: record the write as started
         TU->>NB: POST or PATCH, with If-Match and changelog_message
         NB-->>TU: result, or 412 if the object changed
-        TU->>DB: record result, link created objects
+        TU->>DB: record the result, link created objects
     end
-    TU->>DB: update links, release the lock
+    TU->>DB: mark the plan applied, release the lock
     opt the run's target is a branch
         Op->>NB: merge the branch, after a change request where one is required
         TU->>NB: read the branch's status
@@ -362,8 +364,8 @@ erDiagram
 | Sources and snapshots | Each source's latest fetch: time and outcome, and its latest snapshot's version and file list, with the entries it skipped | M1 (exists) |
 | Definitions | Each source's definitions as its format read them from the latest version loaded, with their internal IDs, their unique values, and what they are searched and shown by, the problems with its files, and its loads: what the latest read and why it failed, and what the latest that succeeded read | M1 (exists) |
 | Comparisons | The latest comparison of each definition with NetBox, alone, by its ID, by its link's NetBox ID where a link claims its object, with the outcomes linked and missing too ([ADR 0038](adr/0038-compare-linked-objects-by-id.md)), in main or in each branch compared, by the branch's schema ID, with its name and ID: when, against which source version and NetBox, and the result, as `compare --output json` prints an object of that definition alone. An object across sources is built by merging its definitions' comparisons ([ADR 0032](adr/0032-compare-definitions-across-sources-as-objects.md)). A run of what NetBox has, or of everything, replaces all of a source's in its own target; a selection only those it compared; a load removes those of the definitions it removes, in every target ([ADR 0036](adr/0036-read-netbox-through-a-branch-named-on-the-command-line.md)) | M1, branches M2 (exists) |
-| Links and requests | Provenance: for each managed NetBox object, by its NetBox's URL, type and ID, what it follows, its primary definition's file (source and path, or a derived definition's identity) or NetBox, and when it was linked; and the requests, links without a NetBox object, for definitions a person asked to import that NetBox doesn't have yet, which become links in place. No foreign key ties a link to a source or definition, so links outlive both, as orphaned ([ADR 0037](adr/0037-link-each-netbox-object-once-for-every-target.md)). Who linked each is in the audit log; the source version and time of its last sync come with applying | M2 (links exist; syncs come with step 23) |
-| Runs, plans and operations | Sync history: each run, its NetBox and target (main, or a branch by schema ID, with its ID and name), its state and times, one open per target; each plan, its state, change reference, NetBox version and TrueUp release, scope, counts and report of what it did for each object, the sources and loads it read, the digest of each file it used, and its operations in order, each with its body, its changes before and after, its ETag or the earlier operation that gives it, and the link it acts for or adds. A plan superseded, closed or abandoned keeps its row but loses its operations and files ([ADR 0040](adr/0040-plan-in-runs-against-main-or-a-branch.md)). Who started and ended each run, and built each plan, is in the audit log; who approved and applied each plan, and each write's result, come with applying | M2 (runs and plans exist; applying comes with step 23) |
+| Links and requests | Provenance: for each managed NetBox object, by its NetBox's URL, type and ID, what it follows, its primary definition's file (source and path, or a derived definition's identity) or NetBox, and when it was linked; and the requests, links without a NetBox object, for definitions a person asked to import that NetBox doesn't have yet, which become links in place. No foreign key ties a link to a source or definition, so links outlive both, as orphaned ([ADR 0037](adr/0037-link-each-netbox-object-once-for-every-target.md)). Who linked each is in the audit log. A link to an object that only a branch holds, made by applying a plan there, names the branch ([ADR 0041](adr/0041-apply-plans-once-and-recover-by-reading-netbox.md)). When an object was last synced, and from which commit, comes from the operations of the plans applied to each target | M2 |
+| Runs, plans and operations | Sync history: each run, its NetBox and target (main, or a branch by schema ID, with its ID and name), its state and times, one open per target; each plan, its state, change reference, NetBox version and TrueUp release, scope, counts and report of what it did for each object, the sources and loads it read, the digest of each file it used, and its operations in order, each with its body, its changes before and after, its ETag or the earlier operation that gives it, and the link it acts for or adds. A plan being applied, or applied whole or in part, records when its apply started and ended, why it stopped and at which operation, and keeps its operations and files as the sync history, each operation with its result, the ID it made, NetBox's request ID, its error and its times. A plan superseded, closed or abandoned before it was applied keeps its row but loses its operations and files ([ADR 0040](adr/0040-plan-in-runs-against-main-or-a-branch.md), [ADR 0041](adr/0041-apply-plans-once-and-recover-by-reading-netbox.md)). Who started and ended each run, built each plan, and approved and applied it, and each write, are in the audit log | M2 |
 | Audit events | Every action that changes what TrueUp manages, what NetBox holds or what sources it reads: who, what, when, through what, about what, with the run, plan and change reference it belongs to, and the result, recorded in the change's own transaction. Append-only: triggers refuse to change or delete one ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)) | M2 (sources', links' and runs' changes exist), with UI actions from M3 |
 | Users and sessions | Local accounts, single sign-on identities, users and groups provisioned through SCIM, and sessions shared across replicas | M3, M4 |
 | Permissions and approval policies | Role grants on scopes, approval policies, and each approval or rejection | M3, M4 |
@@ -409,7 +411,7 @@ The loader (`internal/config`) reads each layer into its own koanf instance and 
 **Importing and linking.** A link records that a NetBox object (object type and ID, in one NetBox, by its URL) is managed, and what it follows: its primary definition, or NetBox. Links are created only when a person imports an object ([ADR 0006](adr/0006-manage-only-linked-objects.md)). Importing from a source makes that source's definition primary. A person can later switch the primary to another source's definition, or to NetBox, which leaves the object as it is apart from its overrides ([ADR 0013](adr/0013-compose-objects-across-sources.md)), with `follow` ([ADR 0037](adr/0037-link-each-netbox-object-once-for-every-target.md)).
 
 - A link names its primary definition's file: its source, type and path, or for a definition the format derives, such as devicetype-library's manufacturers, its identity. It follows the file whatever the file defines, so a model renamed upstream is a rename the next plan makes. A link whose file has gone, or whose source has been removed, is orphaned, and stays until a person unlinks it.
-- One link serves main and every branch: an object keeps its ID in all of them, since netbox-branching shares main's ID sequences and merges each create with its ID. So `import` compares with main, also while `netbox.protect_main` is on, since it changes what TrueUp manages rather than what NetBox holds. The only links a branch holds alone are those to objects a run creates there (step 23), until the branch is merged.
+- One link serves main and every branch: an object keeps its ID in all of them, since netbox-branching shares main's ID sequences and merges each create with its ID. So `import` compares with main, also while `netbox.protect_main` is on, since it changes what TrueUp manages rather than what NetBox holds. The only links a branch holds alone are those a run makes there to objects main hasn't got, which name the branch: every other target sees such a link as the request it was, and plans leave it out, with the objects that need it. Abandoning the branch's run gives each back, as the request again, or removed if nothing requested it; finishing the run leaves them, for step 24 to follow the branch's merge or deletion ([ADR 0041](adr/0041-apply-plans-once-and-recover-by-reading-netbox.md)).
 - `import` compares again, live, and decides each object from the links as they are when it records them, checking that every source compared still has the load it read:
   - a candidate is linked to the matching NetBox object, and the next plan updates that object;
   - an absent object is requested: a request is a link without its NetBox object, which the next plan creates, and which becomes a link in place once the create succeeds. If a matching object has appeared by the time a plan is built, the plan links to it when it is applied, instead of creating a duplicate, and `import` run again links it at once;
@@ -436,15 +438,17 @@ Prerequisites, such as the manufacturer a device type refers to, are looked up b
 
 Plans are stored, and nothing reaches NetBox until the plan is approved. With approval policies off, the default, the person who applies a plan is its approver; for a branch, the person who merges it in NetBox confirms it again. With policies on, the plan needs the approvals its policy asks for ([Change management](#change-management)).
 
-**Applying.** The executor runs an approved plan:
+**Applying.** `apply PLAN` runs an approved plan, named by its number, which must be its run's ready plan, so that the plan written is the plan reviewed. The executor is `internal/apply` ([ADR 0041](adr/0041-apply-plans-once-and-recover-by-reading-netbox.md)):
 
-- If any file the plan used has changed in its source since the plan was built, the plan is stale: nothing is written, and a new plan must be built and approved. TrueUp never writes an older version of a definition. Changes to files the plan didn't use, which are common in a busy repository like devicetype-library, don't make it stale.
-- Updates send `If-Match` with the recorded ETag. If NetBox answers 412, the object changed after planning: the executor stops, marks the plan stale, and a new plan is built from fresh data.
-- Every write carries a `changelog_message` identifying TrueUp, the source, the file, the source version, the plan, its change reference and the person who approved it ([ADR 0007](adr/0007-provenance-and-changelog-messages.md)). NetBox records TrueUp's service account as the user for every write, so the message is how NetBox's own history shows the person behind a change. NetBox stores at most 200 characters (`ObjectChange.message` in `core/models/change_logging.py`), and its API doesn't check the length (`ChangeLogMessageSerializer` in `netbox/api/serializers/features.py`), so TrueUp keeps every message within that limit itself. The fixed parts come first: TrueUp's marker, the plan number, the approver and a 12-character commit. The ticket and the file path share what is left, shortened if needed. The plan number leads to the full record in TrueUp.
-- A write that fails, or whose outcome is unknown, such as a `POST` that timed out, is never retried blindly: the client says whether it wasn't sent, NetBox refused it, or its outcome is uncertain ([ADR 0039](adr/0039-write-to-netbox-once.md)). The executor stops, re-reads NetBox and re-plans. Comparison is idempotent, so finished work shows up as in sync. A create that did go through shows up as a matching object, which the new plan links, and a prerequisite is found by its natural key.
-- Each operation's result, with before and after values, is stored as history and in the audit log. Links record the source version and time of their last successful sync.
-- Only one plan applies at a time to each target of a NetBox instance, main or a branch, enforced by a lock in the database, whether the plan was started from the CLI, the UI or a schedule.
-- A write to main that NetBox refuses because main is protected, which TrueUp can't tell in advance, ends the apply with an error that says so and names the settings that send runs through branches.
+- Only one plan applies at a time to each NetBox instance, whatever its target, since links and requests serve every target. The lock dies with its process: a session advisory lock on PostgreSQL, or an exclusive file lock beside the SQLite database. A second `apply` doesn't wait: it says which plan is being applied, by whom, from which host and since when. While a plan applies, nothing changes the NetBox's links, or its run's plans.
+- Before writing, the plan must still be current: the release that built it, NetBox's version, the branch, ready, the sources' loads, the digest of every file it used, and the links its operations act for. If any differs, nothing is written, the plan stays ready, and a new plan must be built and approved. TrueUp never writes an older version of a definition. Changes to files the plan didn't use, which are common in a busy repository like devicetype-library, don't make it stale.
+- Operations run strictly in order, each placeholder replaced with the ID its create gave. Consecutive creates of one template type in one device type go in one bulk create of at most 100 objects, which NetBox makes whole or not at all; everything else is written one object at a time.
+- Updates send `If-Match` with the recorded ETag. If NetBox answers 412, the object changed after planning: the executor stops and marks the plan stale, and a new plan is built from fresh data. A front port's mappings, whose change from the rear port's side its ETag can't show, are read before they are cleared, and a `link` operation's object before it is linked.
+- Every write carries the same `changelog_message`, `TrueUp plan 42 by alice`: the plan and the person who approved it, replacing [ADR 0007](adr/0007-provenance-and-changelog-messages.md)'s longer message. NetBox records TrueUp's service account as the user for every write, so the message is how NetBox's own history shows the person behind a change, and the plan's number leads to its record in TrueUp: its sources, their commits, each operation's file and its change reference. NetBox stores at most 200 characters (`ObjectChange.message` in `core/models/change_logging.py`), and its API doesn't check the length (`ChangeLogMessageSerializer` in `netbox/api/serializers/features.py`), so TrueUp cuts a long approver's name to fit.
+- Each write is recorded as started, with its audit events, before it is sent, and its result after. A write that fails, or whose outcome is unknown, such as a `POST` that timed out, is never retried: the client says whether it wasn't sent, NetBox refused it, or its outcome is uncertain ([ADR 0039](adr/0039-write-to-netbox-once.md)). The executor stops, and settles an uncertain write by reading NetBox ten seconds later, a create by its natural keys and an update by its ETag and fields, as made, not made, or still uncertain. A person then plans again. Comparison is idempotent, so finished work shows up as in sync, a create that did go through shows up as a matching object, which the new plan links, and a prerequisite is found by its natural key.
+- An apply killed during a write leaves its plan applying. Recovery, which `apply` runs first and `apply --recover` alone, settles each write left started by reading NetBox in the plan's target, or main once its branch is merged, and marks the plan failed, as interrupted. A write in a branch deleted since wasn't made.
+- Each operation's result, the ID it made and NetBox's request ID are kept as the sync history, which `history` lists by source, manufacturer, model, run, plan, change reference or time, and the audit log records each write.
+- A write to main that NetBox refuses as a request, rather than for a field, ends the apply with an error that says main may be protected, which TrueUp can't tell in advance, and names the settings that send runs through branches.
 
 **Permission set.** Specs know each object type's endpoint and the operations a plan can perform. From them TrueUp generates the NetBox permissions its token needs, as a file ready to import: view on everything it reads, add and change on what it writes, and the branching plugin's permissions when branches are used.
 
@@ -699,13 +703,14 @@ internal/
   model/spectest/         the tests every spec package runs (exists)
   model/dcim/             specs for dcim object types (manufacturers and device types exist)
   compare/                grouping, matching, normalization, side-by-side diffs (matching and diffs exist)
-  netbox/                 REST client (reads exist)
+  netbox/                 REST client (reads and writes exist)
   store/                  storage interface (exists)
   store/storetest/        the tests every engine passes (exists)
   store/engine/           chooses the engine from database.url (exists)
   store/sqlite/           SQLite migrations, queries and store (exists)
   store/postgres/         PostgreSQL migrations, queries and store (exists)
-  sync/                   what import, follow and unlink do to links, and the planner (exist); executor (M2)
+  sync/                   what import, follow and unlink do to links, and the planner (exist)
+  apply/                  the executor and recovery (exist)
   audit/                  audit events: actors, actions, times (exists)
   auth/                   sign-in, sessions, SCIM provisioning (M3, M4)
   policy/                 permissions and approval policies (M3, M4)
@@ -717,7 +722,7 @@ internal/
   version/                build version (exists)
 ```
 
-Dependencies point inward. `model`, `compare` and `sync`'s decisions do no I/O. `source`, `netbox` and `store` don't import each other. `sync`, `web` and `cmd` wire them together.
+Dependencies point inward. `model`, `compare` and `sync`'s decisions do no I/O. `source`, `netbox` and `store` don't import each other. `apply`, `web` and `cmd` wire them together.
 
 ## Decisions
 
