@@ -50,6 +50,39 @@ type planJSON struct {
 	// Operations are null for a plan whose operations were deleted, since
 	// it can't be applied any more.
 	Operations []planOperationJSON `json:"operations"`
+	// Apply is what its apply recorded, or null if it wasn't applied.
+	Apply *planApplyJSON `json:"apply"`
+}
+
+// planApplyJSON is what a plan's apply recorded: when it started and ended,
+// and where and why it stopped, if it did.
+type planApplyJSON struct {
+	StartedAt time.Time      `json:"started_at"`
+	EndedAt   *time.Time     `json:"ended_at"`
+	Stopped   *applyStopJSON `json:"stopped"`
+}
+
+// applyStopJSON is why an apply stopped: at an operation, or before the
+// first if At is null, for a reason, one of store's Stop constants.
+type applyStopJSON struct {
+	At     *int64 `json:"at"`
+	Reason string `json:"reason"`
+	Error  string `json:"error"`
+}
+
+func planApplyOf(p store.Plan) *planApplyJSON {
+	if !store.Applied(p.State) {
+		return nil
+	}
+	j := &planApplyJSON{StartedAt: p.Apply.StartedAt.UTC()}
+	if !p.Apply.EndedAt.IsZero() {
+		at := p.Apply.EndedAt.UTC()
+		j.EndedAt = &at
+	}
+	if p.Apply.StopReason != "" {
+		j.Stopped = &applyStopJSON{At: optionalID(p.Apply.StoppedAt), Reason: p.Apply.StopReason, Error: p.Apply.StopError}
+	}
+	return j
 }
 
 // planScopeJSON is what a plan covers: every link and request ("linked"), or
@@ -122,6 +155,7 @@ type planCountsJSON struct {
 	Missing       int `json:"missing"`
 	Conflict      int `json:"conflict"`
 	FollowsNetBox int `json:"follows_netbox"`
+	InBranch      int `json:"in_branch"`
 	Operations    int `json:"operations"`
 }
 
@@ -148,6 +182,8 @@ func (c *planCountsJSON) add(action sync.PlanAction) {
 		c.Conflict++
 	case sync.PlanFollowsNetBox:
 		c.FollowsNetBox++
+	case sync.PlanInBranch:
+		c.InBranch++
 	}
 }
 
@@ -285,6 +321,16 @@ type planOperationJSON struct {
 	Changes json.RawMessage `json:"changes"`
 	Source  *string         `json:"source"`
 	File    *string         `json:"file"`
+	// Result is what became of it when its plan was applied, or null if
+	// it wasn't reached (store's Op constants); WrittenID the object a
+	// create made, RequestID NetBox's request ID, and Error what went
+	// wrong, each null where it doesn't apply.
+	Result    *string    `json:"result"`
+	WrittenID *int64     `json:"written_id"`
+	RequestID *string    `json:"request_id"`
+	Error     *string    `json:"error"`
+	StartedAt *time.Time `json:"started_at"`
+	DoneAt    *time.Time `json:"done_at"`
 }
 
 func planOperationOf(op store.PlanOperation) planOperationJSON {
@@ -292,6 +338,8 @@ func planOperationOf(op store.PlanOperation) planOperationJSON {
 		Seq: op.Seq, Kind: op.Kind, ObjectType: op.ObjectType, Object: json.RawMessage(op.Object), Path: op.Path,
 		NetBoxID: optionalID(op.NetBoxID), LinkID: optionalID(op.LinkID), NewLink: op.NewLink, ETag: optional(op.ETag),
 		ETagFrom: optionalID(op.ETagFrom), Body: op.Body, Changes: op.Changes, Source: optional(op.Source), File: optional(op.File),
+		Result: optional(op.Result), WrittenID: optionalID(op.WrittenID), RequestID: optional(op.RequestID), Error: optional(op.Error),
+		StartedAt: optionalTime(op.StartedAt), DoneAt: optionalTime(op.DoneAt),
 	}
 	if j.Body == nil {
 		j.Body = json.RawMessage("null")
@@ -316,6 +364,15 @@ type runJSON struct {
 type runNetBoxJSON struct {
 	URL    string         `json:"url"`
 	Branch *branchRefJSON `json:"branch"`
+}
+
+// optionalTime is t in UTC, or nil if it is zero.
+func optionalTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	t = t.UTC()
+	return &t
 }
 
 func runJSONOf(r store.Run) runJSON {
@@ -363,7 +420,10 @@ func writePlanText(w io.Writer, r planResultJSON) error {
 	if r.Superseded != nil {
 		fmt.Fprintf(&b, "It supersedes plan %d.\n", *r.Superseded)
 	}
-	if p.State != store.PlanReady && p.State != "unrecorded" {
+	switch {
+	case store.Applied(p.State):
+		b.WriteString(appliedText(p) + "\n")
+	case p.State != store.PlanReady && p.State != "unrecorded":
 		fmt.Fprintf(&b, "It is %s, and can't be applied: its operations were deleted.\n", p.State)
 	}
 	var sources []string
@@ -378,13 +438,108 @@ func writePlanText(w io.Writer, r planResultJSON) error {
 		sourced[k] = sourceProblems{name: s.Name, problems: s.Problems}
 	}
 	wrote := writeProblems(&b, r.Warnings, sourced)
-	if r.built && r.Recorded && p.State == store.PlanReady {
+	if r.Recorded && p.State == store.PlanReady {
 		if wrote {
 			b.WriteString("\n")
 		}
-		b.WriteString("Review it again with 'netbox-trueup-ai run show'.\n")
+		if r.built {
+			fmt.Fprintf(&b, "Review it again with 'netbox-trueup-ai run show', and apply it with 'netbox-trueup-ai apply %d'.\n", *p.ID)
+		} else {
+			fmt.Fprintf(&b, "Apply it with 'netbox-trueup-ai apply %d'.\n", *p.ID)
+		}
 	}
 	return writeText(w, b.String())
+}
+
+// appliedText says what became of a plan's apply.
+func appliedText(p planJSON) string {
+	a := p.Apply
+	switch {
+	case p.State == store.PlanApplying:
+		return "It is being applied, or its apply was interrupted: 'netbox-trueup-ai apply --recover' recovers it once no apply of the NetBox runs."
+	case a == nil:
+		return "It was " + p.State + "."
+	case a.Stopped == nil:
+		return "It was applied, ending at " + a.EndedAt.Format(time.RFC3339) + "."
+	case a.Stopped.At == nil:
+		return fmt.Sprintf("It is %s: its apply stopped, %s, before any operation: %s", p.State, stopReasonText(a.Stopped.Reason), cell(a.Stopped.Error))
+	}
+	return fmt.Sprintf("It is %s: its apply stopped at operation %d, %s: %s", p.State, *a.Stopped.At, stopReasonText(a.Stopped.Reason), cell(a.Stopped.Error))
+}
+
+// stopReasonText says why an apply stopped, for people.
+func stopReasonText(reason string) string {
+	switch reason {
+	case store.StopStale:
+		return "since NetBox changed since the plan read it"
+	case store.StopRefused:
+		return "since NetBox refused a write"
+	case store.StopNotSent:
+		return "since a write couldn't be sent"
+	case store.StopUncertain:
+		return "since NetBox couldn't be read to tell whether a write was made"
+	case store.StopInterrupted:
+		return "since it was interrupted, and was recovered"
+	case store.StopStopped:
+		return "as asked"
+	}
+	return "for a reason this release doesn't know, " + cell(reason)
+}
+
+// objectResultText says what became of an object's operations when its plan
+// was applied, or "" if it wasn't.
+func objectResultText(o planObjectJSON, ops map[int64]planOperationJSON) string {
+	var reached, succeeded int
+	var first *planOperationJSON
+	var written *int64
+	for _, seq := range o.Operations {
+		op, ok := ops[int64(seq)]
+		if !ok || op.Result == nil {
+			continue
+		}
+		reached++
+		if *op.Result == store.OpSucceeded {
+			succeeded++
+			if op.Path == "" && op.WrittenID != nil {
+				written = op.WrittenID
+			}
+		} else if first == nil {
+			first = &op
+		}
+	}
+	switch {
+	case len(o.Operations) == 0:
+		return ""
+	case reached == 0:
+		return "not reached"
+	case first == nil && reached == len(o.Operations):
+		if written != nil {
+			return fmt.Sprintf("applied: created #%d", *written)
+		}
+		return "applied"
+	case first == nil:
+		return fmt.Sprintf("%d of %d operations succeeded; the rest weren't reached", succeeded, len(o.Operations))
+	}
+	text := fmt.Sprintf("operation %d %s", first.Seq, resultText(*first.Result))
+	if first.Error != nil {
+		text += ": " + cell(*first.Error)
+	}
+	return fmt.Sprintf("%s (%d of %d operations succeeded)", text, succeeded, len(o.Operations))
+}
+
+// resultText says what became of an operation, for people.
+func resultText(result string) string {
+	switch result {
+	case store.OpStarted:
+		return "was started, and may have been made"
+	case store.OpNotSent:
+		return "wasn't sent"
+	case store.OpNotMade:
+		return "wasn't made"
+	case store.OpUncertain:
+		return "may have been made"
+	}
+	return result
 }
 
 // writePlanObjects writes each object that isn't in step, and what the plan
@@ -412,6 +567,9 @@ func writePlanObjects(b *strings.Builder, p planJSON) {
 			fmt.Fprintf(b, "           %s\n", cell(r.Message))
 		}
 		writeOperations(b, o, ops)
+		if r := objectResultText(o, ops); r != "" && store.Applied(p.State) {
+			fmt.Fprintf(b, "           %s\n", r)
+		}
 	}
 }
 
@@ -458,6 +616,14 @@ func objectNote(o planObjectJSON) string {
 		return "NetBox hasn't got its linked object any more"
 	case sync.PlanConflict:
 		return "a conflict: 'netbox-trueup-ai compare' says why"
+	case sync.PlanInBranch:
+		if o.Link != nil {
+			var l linkJSON
+			if json.Unmarshal(o.Link, &l) == nil && l.Branch != nil {
+				return "created in branch " + *l.Branch + ", which alone holds it"
+			}
+		}
+		return "created in another branch, which alone holds it"
 	case sync.PlanUpdate, sync.PlanInStep, sync.PlanFollowsNetBox:
 	}
 	return from
@@ -568,7 +734,7 @@ func planCountsText(c planCountsJSON) string {
 	for _, n := range []struct {
 		count int
 		what  string
-	}{{c.Blocked, "blocked"}, {c.Orphaned, "orphaned"}, {c.Missing, "missing"}, {c.Conflict, "in conflict"}, {c.InStep, "in step"}, {c.FollowsNetBox, "following NetBox"}} {
+	}{{c.Blocked, "blocked"}, {c.Orphaned, "orphaned"}, {c.Missing, "missing"}, {c.Conflict, "in conflict"}, {c.InStep, "in step"}, {c.FollowsNetBox, "following NetBox"}, {c.InBranch, "in another branch"}} {
 		if n.count > 0 {
 			text += fmt.Sprintf("; %d %s", n.count, n.what)
 		}

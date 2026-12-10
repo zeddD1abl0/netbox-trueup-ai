@@ -68,6 +68,14 @@ type compareNetBox struct {
 	allowOptions        bool
 	cantAdd, cantChange []string
 
+	// With writes set, NetBox takes creates and updates, as write makes
+	// them, each recorded in written; refuseWrite, if set, answers a write
+	// instead when it returns true.
+	writes      bool
+	written     []fakeWrite
+	refuseWrite func(method, path string) (status int, answer any, ok bool)
+	nextID      int
+
 	mu      sync.Mutex
 	queries map[string][]url.Values // by path, or "OPTIONS " and the path
 	// branchHeaders holds each request's X-NetBox-Branch header, or "main"
@@ -133,7 +141,8 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		options := r.Method == http.MethodOptions && f.allowOptions
-		if r.Method != http.MethodGet && !options {
+		writing := f.writes && (r.Method == http.MethodPost || r.Method == http.MethodPatch)
+		if r.Method != http.MethodGet && !options && !writing {
 			t.Errorf("compare sent %s %s", r.Method, r.URL.Path)
 		}
 		answer := func(status int, v any) {
@@ -178,6 +187,13 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 		switch {
 		case r.Header.Get("Authorization") != "Bearer "+checkToken:
 			answer(http.StatusForbidden, map[string]any{"detail": "Invalid v2 token"})
+			return
+		case writing:
+			status, v, etag := f.write(t, r, header)
+			if etag != "" {
+				w.Header().Set("ETag", etag)
+			}
+			answer(status, v)
 			return
 		case r.URL.Path == "/api/status/":
 			status := map[string]any{"netbox-version": "4.7.2"}
@@ -248,7 +264,8 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			for _, o := range f.templates[r.URL.Path] {
 				dt, _ := o["device_type"].(map[string]any)
 				id, _ := dt["id"].(int)
-				if len(ids) == 0 || slices.Contains(ids, strconv.Itoa(id)) {
+				own, _ := o["id"].(int)
+				if (len(ids) == 0 || slices.Contains(ids, strconv.Itoa(id))) && (!q.Has("id") || slices.Contains(q["id"], strconv.Itoa(own))) {
 					objects = append(objects, o)
 				}
 			}

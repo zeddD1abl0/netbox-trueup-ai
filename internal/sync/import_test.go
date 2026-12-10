@@ -35,6 +35,9 @@ func TestImport(t *testing.T) {
 	linked3, request := link(1, 3, libA), link(2, 0, libA)
 	fulfilled := request
 	fulfilled.NetBoxID = 3
+	// A request linked in a branch, as main sees it (store.LinksIn).
+	inBranch := request
+	inBranch.BranchSchemaID = "lab00001"
 	for _, tt := range []struct {
 		name   string
 		object sync.Object
@@ -55,6 +58,9 @@ func TestImport(t *testing.T) {
 		{"linked, a conflict now", object(compare.Conflict, 3, libA), []store.Link{linked3}, sync.Decision{Action: sync.ActionAlreadyLinked, Why: sync.WhyConflict, Link: linked3}},
 		{"requested already", object(compare.Absent, 0, libA), []store.Link{request}, sync.Decision{Action: sync.ActionAlreadyRequested, Link: request}},
 		{"requested, a conflict now", object(compare.Conflict, 0, libA), []store.Link{request}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyConflict, Link: request}},
+		{"linked in a branch", object(compare.Absent, 0, libA), []store.Link{inBranch}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyInBranch, Link: inBranch}},
+		{"linked in a branch, and in main now", object(compare.Candidate, 3, libA), []store.Link{inBranch}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyInBranch, Link: inBranch}},
+		{"linked in a branch, a conflict now", object(compare.Conflict, 3, libA), []store.Link{inBranch}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyInBranch, Link: inBranch}},
 		{"requested, and in NetBox now", object(compare.Candidate, 3, libA), []store.Link{request}, sync.Decision{Action: sync.ActionLinked, Link: fulfilled, Change: &store.LinkChange{Link: fulfilled, Name: "Dell / A"}}},
 		{"requested from another source, and in NetBox now", object(compare.Candidate, 3, libA, ourA), []store.Link{link(2, 0, ourA)}, sync.Decision{
 			Action: sync.ActionLinked, Link: link(2, 3, ourA), Change: &store.LinkChange{Link: link(2, 3, ourA), Name: "Dell / A"},

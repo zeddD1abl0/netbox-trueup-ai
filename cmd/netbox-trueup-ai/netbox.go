@@ -341,8 +341,14 @@ func writeTypes() []netbox.ObjectType {
 }
 
 // connectNetBox connects to the NetBox the settings name, which checks its
-// release and the token.
+// release and the token, with a client that doesn't write.
 func connectNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*netbox.Client, error) {
+	return connectNetBoxTo(ctx, cfg, logger, false)
+}
+
+// connectNetBoxTo connects to the NetBox the settings name, with a client
+// that writes if writes says so.
+func connectNetBoxTo(ctx context.Context, cfg *config.Config, logger *slog.Logger, writes bool) (*netbox.Client, error) {
 	nb := cfg.Settings.NetBox
 	c, err := netbox.Connect(ctx, netbox.Options{
 		URL:             nb.URL,
@@ -353,6 +359,7 @@ func connectNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		Retries:         nb.Retries,
 		MaxResponseSize: nb.MaxResponseSize,
 		Branching:       nb.Branching,
+		Writes:          writes,
 		Logger:          logger,
 	})
 	if err != nil {

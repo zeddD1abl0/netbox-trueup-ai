@@ -104,6 +104,10 @@ const (
 	// away: running follow again takes it.
 	WhyDefinitionFollowed Why = "definition_followed"
 	WhyDefinitionMoving   Why = "definition_moving"
+	// WhyInBranch is a request linked in a branch, which alone holds its
+	// object: the target, main, sees the request it was, and leaves it as
+	// it is (store.LinksIn).
+	WhyInBranch Why = "in_branch"
 )
 
 // Decision is what a command does with one object.
@@ -317,6 +321,9 @@ func (ix linkIndex) claimAll(objects []Object) ([]claim, map[int64]int, error) {
 // moved, is left as it is: what that definition defines now isn't known
 // here, so its identity may be stale. follow switches it.
 func importManaged(o Object, l store.Link, byIdentity bool) Decision {
+	if l.InOtherBranch() {
+		return Decision{Action: ActionAlreadyRequested, Why: WhyInBranch, Link: l}
+	}
 	if l.Requested() {
 		switch {
 		case byIdentity:

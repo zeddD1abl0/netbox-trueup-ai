@@ -538,7 +538,10 @@ func loneObject(specs []*model.Spec, l store.Link, observed map[string]map[int64
 // for one of several, and "; link #5 follows NetBox" otherwise.
 func followedText(o compare.Object, l store.Link) string {
 	who := fmt.Sprintf("link #%d", l.ID)
-	if l.Requested() {
+	switch {
+	case l.InOtherBranch():
+		who = fmt.Sprintf("request #%d, created in branch %s,", l.ID, l.BranchSchemaID)
+	case l.Requested():
 		who = fmt.Sprintf("request #%d", l.ID)
 	}
 	p := o.Primary()
@@ -554,6 +557,9 @@ func followedText(o compare.Object, l store.Link) string {
 // claimedText says what claims an object, such as link #5, following
 // devicetype-library (device-types/Dell/R640.yaml).
 func claimedText(l store.Link) string {
+	if l.InOtherBranch() {
+		return fmt.Sprintf("request #%d, created in branch %s, following %s", l.ID, l.BranchSchemaID, followsText(l.Follows))
+	}
 	if l.Requested() {
 		return fmt.Sprintf("request #%d, following %s", l.ID, followsText(l.Follows))
 	}

@@ -190,7 +190,7 @@ update   device type Huawei / NE8000-X8 #11  lib device-types/Huawei/NE8000-X8.y
 Warnings:
   lib: manufacturers "NETGEAR" and "Netgear" would both get the slug "netgear", which NetBox gives to one manufacturer only: create one of them in NetBox with another slug, or spell them alike in the source
 
-Review it again with 'netbox-trueup-ai run show'.
+Review it again with 'netbox-trueup-ai run show', and apply it with 'netbox-trueup-ai apply 1'.
 `
 	if diff := cmp.Diff(want, r.stdout); r.code != exitOK || r.stderr != "" || diff != "" {
 		t.Errorf("plan: exit code %d, stderr %q (-want +got):\n%s", r.code, r.stderr, diff)
@@ -198,7 +198,7 @@ Review it again with 'netbox-trueup-ai run show'.
 	// run show prints it as plan did, but for what plan did then.
 	r = runCLIApp(t, nil, configure, env, "run", "show")
 	want = strings.Replace(want, "It starts run 1.\n", "", 1)
-	want = strings.TrimSuffix(want, "\nReview it again with 'netbox-trueup-ai run show'.\n")
+	want = strings.Replace(want, "Review it again with 'netbox-trueup-ai run show', and apply it with", "Apply it with", 1)
 	if diff := cmp.Diff(want, r.stdout); r.code != exitOK || r.stderr != "" || diff != "" {
 		t.Errorf("run show: exit code %d, stderr %q (-want +got):\n%s", r.code, r.stderr, diff)
 	}
@@ -269,7 +269,7 @@ func TestPlanJSON(t *testing.T) {
 	}
 	// Each field, as scripts read it.
 	for _, want := range []string{
-		`{"seq":1,"kind":"update","object_type":"dcim.devicetype","object":{"manufacturer":{"name":"Huawei"},"model":"NE8000-X8"},"path":"","netbox_id":11,"link_id":3,"new_link":null,"etag":"W/\"2026-11-20T10:00:11.000001+00:00\"","etag_from":null,"body":{"u_height":16},"changes":[{"path":"u_height","before":15.5,"after":16}],"source":"lib","file":"device-types/Huawei/NE8000-X8.yaml"}`,
+		`{"seq":1,"kind":"update","object_type":"dcim.devicetype","object":{"manufacturer":{"name":"Huawei"},"model":"NE8000-X8"},"path":"","netbox_id":11,"link_id":3,"new_link":null,"etag":"W/\"2026-11-20T10:00:11.000001+00:00\"","etag_from":null,"body":{"u_height":16},"changes":[{"path":"u_height","before":15.5,"after":16}],"source":"lib","file":"device-types/Huawei/NE8000-X8.yaml","result":null,"written_id":null,"request_id":null,"error":null,"started_at":null,"done_at":null}`,
 		`"definition":{"source":"lib","path":null,"derived_from":["device-types/Huawei/NE8000-X8.yaml"],"follows":{"kind":"definition","source":"lib","path":"","identity":{"name":"Huawei"}}},"prerequisite":false,"reasons":[],"orphaned":null,"operations":[]}`,
 	} {
 		if !strings.Contains(compactJSON(t, r.stdout), want) {
@@ -604,7 +604,7 @@ Warnings:
 Invalid files:
   lib: device-types/Netgear/Bad.yaml:2: isn't valid YAML: did not find expected node content
 
-Review it again with 'netbox-trueup-ai run show'.
+Review it again with 'netbox-trueup-ai run show', and apply it with 'netbox-trueup-ai apply 1'.
 `
 	if diff := cmp.Diff(want, r.stdout); r.code != exitPlanProblems || !strings.Contains(r.stderr, "Error: 2 objects are blocked, orphaned, missing or in conflict; 1 file is invalid\n") || diff != "" {
 		t.Errorf("plan: exit code %d\nstderr: %s\nstdout (-want +got):\n%s", r.code, r.stderr, diff)
@@ -612,7 +612,7 @@ Review it again with 'netbox-trueup-ai run show'.
 	// run show prints them as plan did.
 	r = runCLIApp(t, nil, configure, env, "run", "show")
 	want = strings.Replace(want, "It starts run 1.\n", "", 1)
-	want = strings.TrimSuffix(want, "\nReview it again with 'netbox-trueup-ai run show'.\n")
+	want = strings.Replace(want, "Review it again with 'netbox-trueup-ai run show', and apply it with", "Apply it with", 1)
 	if diff := cmp.Diff(want, r.stdout); r.code != exitOK || diff != "" {
 		t.Errorf("run show: exit code %d\nstderr: %s\nstdout (-want +got):\n%s", r.code, r.stderr, diff)
 	}
@@ -646,7 +646,7 @@ func TestPlanSaysInvalidFilesBeforeReview(t *testing.T) {
 	runLinks(t, configure, env, exitLinksProblems, "import", "--model", "NE8000-X8")
 	r := runCLIApp(t, nil, configure, env, "plan")
 	want := "1 object to update (2 operations).\n\nInvalid files:\n  lib: device-types/Netgear/Bad.yaml:2: isn't valid YAML: did not find expected node content\n\n" +
-		"Review it again with 'netbox-trueup-ai run show'.\n"
+		"Review it again with 'netbox-trueup-ai run show', and apply it with 'netbox-trueup-ai apply 1'.\n"
 	if r.code != exitPlanProblems || !strings.HasSuffix(r.stdout, want) || strings.Contains(r.stdout, "Warnings:") {
 		t.Errorf("plan: exit code %d\nstderr: %s\nstdout:\n%s", r.code, r.stderr, r.stdout)
 	}
