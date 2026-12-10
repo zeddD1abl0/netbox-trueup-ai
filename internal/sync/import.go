@@ -423,8 +423,10 @@ func Follow(objects []Object, links []store.Link) ([]Decision, error) {
 				d.Why = WhyInNetBox
 			}
 			// A request whose file defines another object now records it,
-			// as import has it record it.
-			if l.Requested() && l.Object != o.Object {
+			// as import has it record it; a link only another branch
+			// holds, which this target sees as a request, keeps the
+			// object it made there, as import leaves it.
+			if l.Requested() && !l.InOtherBranch() && l.Object != o.Object {
 				refreshed := l
 				refreshed.Object = o.Object
 				d.Link, d.Change = refreshed, &store.LinkChange{Link: refreshed, Name: o.Name}

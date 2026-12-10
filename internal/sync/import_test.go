@@ -388,4 +388,11 @@ func TestFollowRefusesADefinitionTaken(t *testing.T) {
 	if err != nil || got[0].Action != sync.ActionAlready || got[0].Change == nil || got[0].Change.Link.Object != `{"model":"A2"}` {
 		t.Errorf("a request renamed: %+v, %v", got, err)
 	}
+	// One linked only in another branch, which main sees as a request
+	// (store.LinksIn), keeps the object it made there.
+	r.BranchSchemaID = "lab00001"
+	got, err = sync.Follow([]sync.Object{renamed}, []store.Link{r})
+	if err != nil || got[0].Action != sync.ActionAlready || got[0].Change != nil {
+		t.Errorf("a link in another branch renamed: %+v, %v", got, err)
+	}
 }
