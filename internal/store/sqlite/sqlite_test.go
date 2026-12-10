@@ -377,6 +377,40 @@ func TestPlansMigrationKeepsData(t *testing.T) {
 	check(t, s)
 }
 
+func TestApplySchema(t *testing.T) {
+	t.Parallel()
+	s, _, err := Open(t.Context(), Options{Path: filepath.Join(t.TempDir(), "trueup.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	storetest.CheckApplySchema(t, s, func(statement string) error {
+		_, err := s.db.ExecContext(t.Context(), statement)
+		return err
+	})
+}
+
+func TestApplyMigrationKeepsData(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "trueup.db")
+	files, after := storetest.MigrationsUpTo(t, migrationFiles, 9)
+	before, _, err := open(t.Context(), Options{Path: dbPath}, files, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := storetest.FillForApplyMigration(t, before, sqlOn(before))
+	closeStore(t, before)
+	s, migrated, err := Open(t.Context(), Options{Path: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	if diff := cmp.Diff(after, migrated.Applied); diff != "" {
+		t.Errorf("applied (-want +got):\n%s", diff)
+	}
+	check(t, s)
+}
+
 // sqlOn returns what the shared migration tests need to fill s directly.
 func sqlOn(s *Store) storetest.SQL {
 	return storetest.SQL{Exec: execOn(s), Bytes: func(b []byte) string { return "X'" + hex.EncodeToString(b) + "'" }}
@@ -970,5 +1004,47 @@ func TestAuditEventsGoWithTheirChange(t *testing.T) {
 	}
 	if want := []string{"source.added gone", "source.added kept"}; !slices.Equal(got, want) {
 		t.Errorf("events = %q, want %q", got, want)
+	}
+}
+
+// TestApplyLockAcrossStores checks that a NetBox's apply lock, held by one
+// store, keeps another store of the database, as another process opens it,
+// from taking it, and that the file left beside the database is its owner's.
+func TestApplyLockAcrossStores(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "trueup.db")
+	var stores [2]*Store
+	for i := range stores {
+		s, _, err := Open(t.Context(), Options{Path: dbPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeStore(t, s)
+		stores[i] = s
+	}
+	const url = "https://netbox.example.com"
+	held, err := stores[0].LockApply(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stores[1].LockApply(t.Context(), url); !errors.Is(err, store.ErrApplyLocked) {
+		t.Errorf("LockApply in another store = %v, want ErrApplyLocked", err)
+	}
+	info, err := os.Stat(dbPath + fmt.Sprintf(applyLockSuffix, store.ApplyLockKey(url)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("the apply lock's file has mode %v, not 0600", info.Mode().Perm())
+	}
+	if err := held.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := stores[1].LockApply(t.Context(), url)
+	if err != nil {
+		t.Fatalf("LockApply once the other unlocked: %v", err)
+	}
+	if err := again.Unlock(); err != nil {
+		t.Fatal(err)
 	}
 }

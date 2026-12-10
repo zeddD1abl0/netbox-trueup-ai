@@ -36,6 +36,19 @@ type CopyPlanOperationsParams struct {
 	File       pgtype.Text
 }
 
+const countStartedOperations = `-- name: CountStartedOperations :one
+SELECT count(*) FROM plan_operations WHERE plan_id = $1 AND result = 'started'
+`
+
+// Counts a plan's operations whose writes were started, and whose results
+// aren't recorded.
+func (q *Queries) CountStartedOperations(ctx context.Context, planID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countStartedOperations, planID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deletePlanFiles = `-- name: DeletePlanFiles :exec
 DELETE FROM plan_files WHERE plan_id = $1
 `
@@ -52,6 +65,37 @@ DELETE FROM plan_operations WHERE plan_id = $1
 func (q *Queries) DeletePlanOperations(ctx context.Context, planID int64) error {
 	_, err := q.db.Exec(ctx, deletePlanOperations, planID)
 	return err
+}
+
+const endApply = `-- name: EndApply :execrows
+UPDATE plans SET
+    state = $2, apply_ended_at = $3, stop_reason = $4, stopped_at = $5, stop_error = $6
+WHERE id = $1 AND state = 'applying'
+`
+
+type EndApplyParams struct {
+	ID           int64
+	State        string
+	ApplyEndedAt pgtype.Timestamptz
+	StopReason   pgtype.Text
+	StoppedAt    pgtype.Int8
+	StopError    pgtype.Text
+}
+
+// Ends a plan's apply.
+func (q *Queries) EndApply(ctx context.Context, arg EndApplyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, endApply,
+		arg.ID,
+		arg.State,
+		arg.ApplyEndedAt,
+		arg.StopReason,
+		arg.StoppedAt,
+		arg.StopError,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const endReadyPlan = `-- name: EndReadyPlan :many
@@ -104,6 +148,38 @@ func (q *Queries) EndRun(ctx context.Context, arg EndRunParams) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
+const finishOperation = `-- name: FinishOperation :execrows
+UPDATE plan_operations SET result = $3, done_at = $4, written_id = $5, request_id = $6, error = $7
+WHERE plan_id = $1 AND seq = $2 AND (result IS NULL OR result = 'started')
+`
+
+type FinishOperationParams struct {
+	PlanID    int64
+	Seq       int64
+	Result    pgtype.Text
+	DoneAt    pgtype.Timestamptz
+	WrittenID pgtype.Int8
+	RequestID pgtype.Text
+	Error     pgtype.Text
+}
+
+// Records an operation's result, if it was started or not reached.
+func (q *Queries) FinishOperation(ctx context.Context, arg FinishOperationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishOperation,
+		arg.PlanID,
+		arg.Seq,
+		arg.Result,
+		arg.DoneAt,
+		arg.WrittenID,
+		arg.RequestID,
+		arg.Error,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getOpenRun = `-- name: GetOpenRun :one
 SELECT id, netbox_url, branch_schema_id, branch_id, branch_name, state, started_at, ended_at
 FROM runs
@@ -134,7 +210,9 @@ func (q *Queries) GetOpenRun(ctx context.Context, arg GetOpenRunParams) (Run, er
 }
 
 const getPlan = `-- name: GetPlan :one
-SELECT id, run_id, state, change_ref, built_at, netbox_version, release, scope, counts, report
+SELECT
+    id, run_id, state, change_ref, built_at, netbox_version, release, scope, counts, report,
+    apply_started_at, apply_event_id, apply_ended_at, stop_reason, stopped_at, stop_error
 FROM plans
 WHERE id = $1
 `
@@ -153,6 +231,55 @@ func (q *Queries) GetPlan(ctx context.Context, id int64) (Plan, error) {
 		&i.Scope,
 		&i.Counts,
 		&i.Report,
+		&i.ApplyStartedAt,
+		&i.ApplyEventID,
+		&i.ApplyEndedAt,
+		&i.StopReason,
+		&i.StoppedAt,
+		&i.StopError,
+	)
+	return i, err
+}
+
+const getPlanOperation = `-- name: GetPlanOperation :one
+SELECT
+    plan_id, seq, kind, object_type, object, path, netbox_id, link_id, new_link, etag, etag_from, body, changes, source, file,
+    result, event_id, started_at, done_at, written_id, request_id, error
+FROM plan_operations
+WHERE plan_id = $1 AND seq = $2
+`
+
+type GetPlanOperationParams struct {
+	PlanID int64
+	Seq    int64
+}
+
+func (q *Queries) GetPlanOperation(ctx context.Context, arg GetPlanOperationParams) (PlanOperation, error) {
+	row := q.db.QueryRow(ctx, getPlanOperation, arg.PlanID, arg.Seq)
+	var i PlanOperation
+	err := row.Scan(
+		&i.PlanID,
+		&i.Seq,
+		&i.Kind,
+		&i.ObjectType,
+		&i.Object,
+		&i.Path,
+		&i.NetboxID,
+		&i.LinkID,
+		&i.NewLink,
+		&i.Etag,
+		&i.EtagFrom,
+		&i.Body,
+		&i.Changes,
+		&i.Source,
+		&i.File,
+		&i.Result,
+		&i.EventID,
+		&i.StartedAt,
+		&i.DoneAt,
+		&i.WrittenID,
+		&i.RequestID,
+		&i.Error,
 	)
 	return i, err
 }
@@ -267,6 +394,40 @@ func (q *Queries) InsertRun(ctx context.Context, arg InsertRunParams) (int64, er
 	return id, err
 }
 
+const listApplyingPlans = `-- name: ListApplyingPlans :many
+SELECT p.id, p.run_id
+FROM plans AS p
+JOIN runs AS r ON r.id = p.run_id
+WHERE r.netbox_url = $1 AND p.state = 'applying'
+ORDER BY p.id
+`
+
+type ListApplyingPlansRow struct {
+	ID    int64
+	RunID int64
+}
+
+// Lists a NetBox's plans being applied, or whose apply was interrupted.
+func (q *Queries) ListApplyingPlans(ctx context.Context, netboxUrl string) ([]ListApplyingPlansRow, error) {
+	rows, err := q.db.Query(ctx, listApplyingPlans, netboxUrl)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListApplyingPlansRow
+	for rows.Next() {
+		var i ListApplyingPlansRow
+		if err := rows.Scan(&i.ID, &i.RunID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenRunsByBranchName = `-- name: ListOpenRunsByBranchName :many
 SELECT id, netbox_url, branch_schema_id, branch_id, branch_name, state, started_at, ended_at
 FROM runs
@@ -344,7 +505,9 @@ func (q *Queries) ListPlanFiles(ctx context.Context, planID int64) ([]ListPlanFi
 }
 
 const listPlanOperations = `-- name: ListPlanOperations :many
-SELECT plan_id, seq, kind, object_type, object, path, netbox_id, link_id, new_link, etag, etag_from, body, changes, source, file
+SELECT
+    plan_id, seq, kind, object_type, object, path, netbox_id, link_id, new_link, etag, etag_from, body, changes, source, file,
+    result, event_id, started_at, done_at, written_id, request_id, error
 FROM plan_operations
 WHERE plan_id = $1
 ORDER BY seq
@@ -375,6 +538,13 @@ func (q *Queries) ListPlanOperations(ctx context.Context, planID int64) ([]PlanO
 			&i.Changes,
 			&i.Source,
 			&i.File,
+			&i.Result,
+			&i.EventID,
+			&i.StartedAt,
+			&i.DoneAt,
+			&i.WrittenID,
+			&i.RequestID,
+			&i.Error,
 		); err != nil {
 			return nil, err
 		}
@@ -506,6 +676,133 @@ func (q *Queries) ListRuns(ctx context.Context) ([]Run, error) {
 	return items, nil
 }
 
+const listWrites = `-- name: ListWrites :many
+SELECT
+    o.plan_id, o.seq, o.kind, o.object_type, o.object, o.path, o.netbox_id, o.link_id,
+    o.new_link, o.etag, o.etag_from, o.changes, o.source, o.file,
+    o.result, o.event_id, o.started_at, o.done_at, o.written_id, o.request_id, o.error,
+    p.state AS plan_state, p.change_ref,
+    r.id AS run_id, r.netbox_url, r.branch_schema_id, r.branch_id, r.branch_name, r.state AS run_state,
+    r.started_at AS run_started_at, r.ended_at AS run_ended_at
+FROM plan_operations AS o
+JOIN plans AS p ON p.id = o.plan_id
+JOIN runs AS r ON r.id = p.run_id
+WHERE
+    o.result IS NOT NULL
+    AND ($1::bigint IS NULL OR r.id = $1)
+    AND ($2::bigint IS NULL OR p.id = $2)
+    AND ($3::text IS NULL OR p.change_ref = $3)
+    AND ($4::timestamptz IS NULL OR coalesce(o.started_at, o.done_at) >= $4)
+    AND ($5::timestamptz IS NULL OR coalesce(o.started_at, o.done_at) < $5)
+ORDER BY coalesce(o.started_at, o.done_at) DESC, o.plan_id DESC, o.seq DESC
+LIMIT $6::bigint
+`
+
+type ListWritesParams struct {
+	RunID     pgtype.Int8
+	PlanID    pgtype.Int8
+	ChangeRef pgtype.Text
+	Since     pgtype.Timestamptz
+	Until     pgtype.Timestamptz
+	Max       pgtype.Int8
+}
+
+type ListWritesRow struct {
+	PlanID         int64
+	Seq            int64
+	Kind           string
+	ObjectType     string
+	Object         string
+	Path           string
+	NetboxID       pgtype.Int8
+	LinkID         pgtype.Int8
+	NewLink        pgtype.Text
+	Etag           pgtype.Text
+	EtagFrom       pgtype.Int8
+	Changes        string
+	Source         pgtype.Text
+	File           pgtype.Text
+	Result         pgtype.Text
+	EventID        pgtype.Int8
+	StartedAt      pgtype.Timestamptz
+	DoneAt         pgtype.Timestamptz
+	WrittenID      pgtype.Int8
+	RequestID      pgtype.Text
+	Error          pgtype.Text
+	PlanState      string
+	ChangeRef      pgtype.Text
+	RunID          int64
+	NetboxUrl      string
+	BranchSchemaID pgtype.Text
+	BranchID       pgtype.Int8
+	BranchName     pgtype.Text
+	RunState       string
+	RunStartedAt   pgtype.Timestamptz
+	RunEndedAt     pgtype.Timestamptz
+}
+
+// Lists the operations reached of every plan applied, with their plans and
+// runs, the latest first, up to max of them, or all for null. A null filter
+// matches any.
+func (q *Queries) ListWrites(ctx context.Context, arg ListWritesParams) ([]ListWritesRow, error) {
+	rows, err := q.db.Query(ctx, listWrites,
+		arg.RunID,
+		arg.PlanID,
+		arg.ChangeRef,
+		arg.Since,
+		arg.Until,
+		arg.Max,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWritesRow
+	for rows.Next() {
+		var i ListWritesRow
+		if err := rows.Scan(
+			&i.PlanID,
+			&i.Seq,
+			&i.Kind,
+			&i.ObjectType,
+			&i.Object,
+			&i.Path,
+			&i.NetboxID,
+			&i.LinkID,
+			&i.NewLink,
+			&i.Etag,
+			&i.EtagFrom,
+			&i.Changes,
+			&i.Source,
+			&i.File,
+			&i.Result,
+			&i.EventID,
+			&i.StartedAt,
+			&i.DoneAt,
+			&i.WrittenID,
+			&i.RequestID,
+			&i.Error,
+			&i.PlanState,
+			&i.ChangeRef,
+			&i.RunID,
+			&i.NetboxUrl,
+			&i.BranchSchemaID,
+			&i.BranchID,
+			&i.BranchName,
+			&i.RunState,
+			&i.RunStartedAt,
+			&i.RunEndedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const renameRunBranch = `-- name: RenameRunBranch :exec
 UPDATE runs SET branch_id = $1, branch_name = $2 WHERE id = $3
 `
@@ -520,4 +817,50 @@ type RenameRunBranchParams struct {
 func (q *Queries) RenameRunBranch(ctx context.Context, arg RenameRunBranchParams) error {
 	_, err := q.db.Exec(ctx, renameRunBranch, arg.BranchID, arg.BranchName, arg.ID)
 	return err
+}
+
+const startApply = `-- name: StartApply :execrows
+UPDATE plans SET state = 'applying', apply_started_at = $2, apply_event_id = $3
+WHERE id = $1 AND state = 'ready'
+`
+
+type StartApplyParams struct {
+	ID             int64
+	ApplyStartedAt pgtype.Timestamptz
+	ApplyEventID   pgtype.Int8
+}
+
+// Marks a ready plan as being applied.
+func (q *Queries) StartApply(ctx context.Context, arg StartApplyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, startApply, arg.ID, arg.ApplyStartedAt, arg.ApplyEventID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const startOperation = `-- name: StartOperation :execrows
+UPDATE plan_operations SET result = 'started', event_id = $3, started_at = $4
+WHERE plan_id = $1 AND seq = $2 AND result IS NULL
+`
+
+type StartOperationParams struct {
+	PlanID    int64
+	Seq       int64
+	EventID   pgtype.Int8
+	StartedAt pgtype.Timestamptz
+}
+
+// Records an operation's write as started, if it wasn't reached.
+func (q *Queries) StartOperation(ctx context.Context, arg StartOperationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, startOperation,
+		arg.PlanID,
+		arg.Seq,
+		arg.EventID,
+		arg.StartedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

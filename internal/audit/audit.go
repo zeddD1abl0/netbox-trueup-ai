@@ -99,6 +99,20 @@ const (
 	RunAbandoned Action = "run.abandoned"
 	// PlanBuilt is a plan recorded, superseding the run's last.
 	PlanBuilt Action = "plan.built"
+	// PlanApplied is a plan applied, recorded as started when its apply
+	// begins, by the person who approves it by applying it, and as
+	// completed when it ends (docs/adr/0041-apply-plans-once-and-recover-by-reading-netbox.md).
+	PlanApplied Action = "plan.applied"
+	// PlanRecovered is an apply that was interrupted, completed by reading
+	// NetBox, never by writing to it.
+	PlanRecovered Action = "plan.recovered"
+	// ObjectCreated and ObjectUpdated are writes to NetBox, each recorded as
+	// started before it is sent and as completed once its result is known.
+	ObjectCreated Action = "object.created"
+	ObjectUpdated Action = "object.updated"
+	// LinkReverted is a link to an object only a branch held, turned back
+	// into the request it was when the branch's run was abandoned.
+	LinkReverted Action = "link.reverted"
 )
 
 // Result is how an action ended. Its values are part of the CLI's JSON
@@ -224,8 +238,9 @@ func (r Result) Known() bool { return r == Succeeded || r == Failed || r == Star
 // Actions returns the actions this release records, sorted.
 func Actions() []Action {
 	return []Action{
-		LinkAdded, LinkPrimaryChanged, LinkRemoved, PlanBuilt, RequestAdded, RequestWithdrawn,
-		RunAbandoned, RunFinished, RunStarted, SourceAdded, SourceNewVersion, SourceReconfigured, SourceRemoved,
+		LinkAdded, LinkPrimaryChanged, LinkRemoved, LinkReverted, ObjectCreated, ObjectUpdated, PlanApplied, PlanBuilt,
+		PlanRecovered, RequestAdded, RequestWithdrawn, RunAbandoned, RunFinished, RunStarted, SourceAdded, SourceNewVersion,
+		SourceReconfigured, SourceRemoved,
 	}
 }
 

@@ -100,6 +100,10 @@ func Run(t *testing.T, open Open) {
 		{"invalid plans and ends of runs record nothing", testInvalidPlans},
 		{"a large plan", testLargePlan},
 		{"concurrent plans take turns", testConcurrentPlans},
+		{"applying a plan", testApply},
+		{"applies refused, and what applying refuses", testApplyRefusals},
+		{"applying a plan in a branch, and abandoning its run", testApplyInBranch},
+		{"the apply lock", testApplyLock},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

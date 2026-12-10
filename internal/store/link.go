@@ -171,6 +171,12 @@ type Link struct {
 	// once, and LinkedAt when it was linked, or zero while requested. The
 	// store sets both.
 	RequestedAt, LinkedAt time.Time
+	// BranchSchemaID is the branch that alone holds the object, by its schema
+	// ID, for a link a run made to an object it created in its branch, or ""
+	// for a link that serves main and every branch
+	// (docs/adr/0041-apply-plans-once-and-recover-by-reading-netbox.md). Other
+	// targets see such a link as the request it was (LinksIn).
+	BranchSchemaID string
 }
 
 // Requested reports whether the link is a request: NetBox hasn't got its
@@ -185,6 +191,10 @@ func (l Link) check() error {
 		return fmt.Errorf("a link's NetBox ID %d is negative", l.NetBoxID)
 	case !isJSONObject(l.Object):
 		return fmt.Errorf("a link's object %q isn't a JSON object", l.Object)
+	case l.BranchSchemaID != "" && !schemaID.MatchString(l.BranchSchemaID):
+		return fmt.Errorf("a link's branch is named by its schema ID, eight lower-case letters and digits, not %q", l.BranchSchemaID)
+	case l.BranchSchemaID != "" && l.Requested():
+		return errors.New("a request is of no branch: only a link to an object a branch holds is")
 	}
 	if err := l.Follows.check(); err != nil {
 		return err
@@ -360,6 +370,9 @@ func PrepareLinkChanges(run LinkRun, current []Link, changes []LinkChange, now t
 		l.RequestedAt, l.LinkedAt = was.RequestedAt, was.LinkedAt
 		if fulfilled {
 			l.LinkedAt = now
+		} else {
+			// Only linking a request says which branch holds its object.
+			l.BranchSchemaID = was.BranchSchemaID
 		}
 		if err := l.check(); err != nil {
 			return nil, fmt.Errorf("%s: %w", c.Name, err)
@@ -401,7 +414,8 @@ func checkFollowed(run LinkRun, f Follows, name string) error {
 //     followed and when it was requested.
 //
 // Each names the source followed, after the change or, where it follows
-// NetBox, before it, the object, the NetBox, main, and the object's ID there.
+// NetBox, before it, the object, the NetBox, the branch that alone holds the
+// object or main, and the object's ID there.
 func LinkEvent(by audit.By, run LinkRun, c LinkChange) (audit.Event, error) {
 	l := c.Link
 	if l.ID <= 0 {
@@ -450,6 +464,6 @@ func LinkEvent(by audit.By, run LinkRun, c LinkChange) (audit.Event, error) {
 	return audit.Event{
 		By: by, Action: action, Result: audit.Succeeded,
 		Source: source, ObjectType: l.ObjectType, Object: c.Name,
-		NetBoxURL: l.NetBoxURL, NetBoxID: l.NetBoxID, Details: b,
+		NetBoxURL: l.NetBoxURL, NetBoxBranch: l.BranchSchemaID, NetBoxID: l.NetBoxID, Details: b,
 	}, nil
 }

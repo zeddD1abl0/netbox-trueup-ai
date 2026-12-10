@@ -721,7 +721,7 @@ func CheckPlansSchema(t *testing.T, s store.Store, try func(statement string) er
 // plan or change reference, and records plans.
 func FillForPlansMigration(t *testing.T, s store.Store, db SQL) (check func(*testing.T, store.Store)) {
 	t.Helper()
-	l := loadDefinitionsInSQL(t, s, db, "lib", "v1", t0, definition("", "AT&T", "v1"), definition("Dell/a.yaml", "A", "v1"))
+	l := loadDefinitionsInSQL(t, s, db, t0, definition("", "AT&T", "v1"), definition("Dell/a.yaml", "A", "v1"))
 	db.Exec(t, `INSERT INTO links (netbox_url, object_type, netbox_id, follows, source, path, identity, object, linked_at)
 		VALUES ('https://netbox.example.com', 'dcim.devicetype', 3, 'definition', 'lib', 'Dell/a.yaml', '', '`+object("A")+`', '2026-10-26T01:02:04.456789Z')`)
 	db.Exec(t, `INSERT INTO audit_events (

@@ -43,9 +43,10 @@ func loadDefinitions(t *testing.T, s store.Store, source, version string, at tim
 	return reload(t, s, source, version, at, defs...)
 }
 
-// loadDefinitionsInSQL is loadDefinitions for a store at an older schema,
-// recording the fetch in SQL that db runs.
-func loadDefinitionsInSQL(t *testing.T, s store.Store, db SQL, source, version string, at time.Time, defs ...store.Definition) loaded {
+// loadDefinitionsInSQL is loadDefinitions of source lib at v1 for a store
+// at an older schema, recording the fetch in SQL that db runs.
+func loadDefinitionsInSQL(t *testing.T, s store.Store, db SQL, at time.Time, defs ...store.Definition) loaded {
+	const source, version = "lib", "v1"
 	t.Helper()
 	var paths []string
 	for _, d := range defs {
@@ -317,7 +318,7 @@ func CheckComparisonsSchema(t *testing.T, s store.Store, try func(statement stri
 func FillForLinkedOutcomesMigration(t *testing.T, s store.Store, db SQL) (check func(*testing.T, store.Store)) {
 	t.Helper()
 	a, b := key("Dell/a.yaml", "A"), key("Dell/b.yaml", "B")
-	l := loadDefinitionsInSQL(t, s, db, "lib", "v1", t0, definition("Dell/a.yaml", "A", "v1"), definition("Dell/b.yaml", "B", "v1"))
+	l := loadDefinitionsInSQL(t, s, db, t0, definition("Dell/a.yaml", "A", "v1"), definition("Dell/b.yaml", "B", "v1"))
 	main := l.run(t0.Add(time.Minute), true, l.comparison(a, "candidate", 3), l.comparison(b, "conflict", 4))
 	recordComparisons(t, s, main)
 	lab := inBranch(l.run(t0.Add(2*time.Minute), true, l.comparison(a, "absent", 0)), "lab00001", "lab", 7)

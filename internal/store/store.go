@@ -111,7 +111,9 @@ type Store interface {
 	// is locked for writing, so it must be quick and do no I/O; it isn't
 	// called when a load changed, and an error it returns is returned,
 	// wrapped, recording nothing. It returns the changes made, in change's order,
-	// as PrepareLinkChanges returns them, each link added with its ID.
+	// as PrepareLinkChanges returns them, each link added with its ID. It
+	// fails with ErrApplying, changing nothing, while a plan of the NetBox is
+	// being applied or its apply was interrupted.
 	ChangeLinks(ctx context.Context, by audit.By, run LinkRun, change func(links []Link) ([]LinkChange, error)) ([]LinkChange, error)
 	// RecordPlan records a plan in its target's open run, or if the target
 	// has none, starts a run where run.Start says to and records nothing
@@ -121,7 +123,9 @@ type Store interface {
 	// fails, recording nothing, with ErrSnapshotChanged if a source's
 	// latest load isn't the one read, or with ErrLinksChanged if the
 	// NetBox's links and requests aren't those read
-	// (docs/adr/0040-plan-in-runs-against-main-or-a-branch.md).
+	// (docs/adr/0040-plan-in-runs-against-main-or-a-branch.md), or with
+	// ErrApplying while a plan of the run is being applied or its apply was
+	// interrupted.
 	RecordPlan(ctx context.Context, by audit.By, run PlanRun) (PlanRecorded, error)
 	// Runs returns every run, open ones first, then the latest, each with
 	// its plans.
@@ -130,9 +134,48 @@ type Store interface {
 	Plan(ctx context.Context, id int64) (Plan, error)
 	// EndRun finishes or abandons an open run, closing or abandoning its
 	// ready plan, whose operations and files it deletes, with the event, in
-	// one transaction; or fails with ErrNoOpenRun if none matches, or with
-	// ErrSeveralOpenRuns if a branch name matches several.
+	// one transaction; or fails with ErrNoOpenRun if none matches, with
+	// ErrSeveralOpenRuns if a branch name matches several, or with
+	// ErrApplying while a plan of the run is being applied or its apply was
+	// interrupted. Abandoning a branch's run gives back, in the same
+	// transaction, the links to objects only the branch holds (Reverting),
+	// each with its event (RevertEvent). Plans applied keep their states.
 	EndRun(ctx context.Context, by audit.By, end RunEnd) (RunEnded, error)
+	// LockApply takes a NetBox's apply lock, without waiting, or fails with
+	// ErrApplyLocked if another process holds it. It lasts until it is
+	// unlocked or the process ends. A process applies or recovers a NetBox's
+	// plans only while it holds it
+	// (docs/adr/0041-apply-plans-once-and-recover-by-reading-netbox.md).
+	LockApply(ctx context.Context, netboxURL string) (ApplyLock, error)
+	// BeginApply starts applying a plan in one transaction, holding the lock
+	// ChangeLinks takes: it checks that the plan can be applied
+	// (CheckReady) and that no other plan of the NetBox is applying
+	// (ErrApplying), calls start.Verify with what is recorded, and marks the
+	// plan applying, with its event recorded as started. An error, Verify's
+	// included, records nothing.
+	BeginApply(ctx context.Context, start ApplyStart) (ApplyStarted, error)
+	// StartWrites records operations of a plan being applied as started, each
+	// with its event, in one transaction, before their writes are sent, and
+	// returns the events' IDs. It fails with ErrNotApplying, recording
+	// nothing, if the plan isn't applying or an operation was reached.
+	StartWrites(ctx context.Context, w WritesStart) ([]int64, error)
+	// CompleteWrites records operations' results, each completing its
+	// write's event, and the links the writes make, each with its event as
+	// by's action, in one transaction (CheckDone). It fails with
+	// ErrNotApplying, recording nothing, if the plan isn't applying or an
+	// operation's record isn't as the apply left it. It returns the link
+	// changes made, as PrepareLinkChanges returns them, each link added with
+	// its ID.
+	CompleteWrites(ctx context.Context, by audit.By, w WritesDone) ([]LinkChange, error)
+	// EndApply ends a plan's apply, applied, stale or failed, completing its
+	// plan.applied event, in one transaction. It fails with ErrNotApplying if
+	// the plan isn't applying, and refuses an end while a write it started
+	// has no result.
+	EndApply(ctx context.Context, end ApplyEnd) error
+	// Writes returns the operations reached of plans applied that a filter
+	// chooses, each with its plan and run, the latest first: by when each was
+	// started, or for one never started, when its result was recorded.
+	Writes(ctx context.Context, f WriteFilter) ([]Write, error)
 	// RecordEvents records audit events, all of them or none, for actions
 	// that change nothing else TrueUp records, such as a write to NetBox.
 	// It returns an error, recording nothing, if an event isn't as

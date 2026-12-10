@@ -39,23 +39,30 @@ func sourceState(ctx context.Context, q *sqlitedb.Queries, name string) (*store.
 
 // insertEvents records events, as PrepareEvent returns them, at one time.
 func insertEvents(ctx context.Context, q *sqlitedb.Queries, events []audit.Event) error {
+	_, err := insertEventIDs(ctx, q, events)
+	return err
+}
+
+// insertEventIDs is insertEvents, returning the events' IDs.
+func insertEventIDs(ctx context.Context, q *sqlitedb.Queries, events []audit.Event) ([]int64, error) {
+	ids := make([]int64, 0, len(events))
 	at := time.Now().UTC().Format(timeLayout)
 	for _, e := range events {
 		e, err := store.PrepareEvent(e)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if e.Completes > 0 {
 			started, err := q.GetStartedEvent(ctx, e.Completes)
 			found := !errors.Is(err, sql.ErrNoRows)
 			if err != nil && found {
-				return fmt.Errorf("read audit event %d: %w", e.Completes, err)
+				return nil, fmt.Errorf("read audit event %d: %w", e.Completes, err)
 			}
 			if err := store.CheckCompletion(e, found, audit.Action(started.Action), audit.Result(started.Result)); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		if err := q.InsertAuditEvent(ctx, sqlitedb.InsertAuditEventParams{
+		id, err := q.InsertAuditEvent(ctx, sqlitedb.InsertAuditEventParams{
 			OccurredAt:    at,
 			ActorKind:     string(e.Actor.Kind),
 			Actor:         e.Actor.Name,
@@ -79,11 +86,13 @@ func insertEvents(ctx context.Context, q *sqlitedb.Queries, events []audit.Event
 			RunID:         nullInt(e.RunID),
 			PlanID:        nullInt(e.PlanID),
 			ChangeRef:     nullString(e.ChangeRef),
-		}); err != nil {
-			return fmt.Errorf("record audit event %s: %w", e.Action, err)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("record audit event %s: %w", e.Action, err)
 		}
+		ids = append(ids, id)
 	}
-	return nil
+	return ids, nil
 }
 
 // RecordEvents records audit events in one transaction.

@@ -115,6 +115,8 @@ type Plan struct {
 	Sources    []PlanSource
 	Files      []PlanFile
 	Operations []PlanOperation
+	// Apply is what its apply recorded, if it was applied.
+	Apply Apply
 }
 
 // PlanSource is a source a plan read: its snapshot's version, and its load.
@@ -154,6 +156,18 @@ type PlanOperation struct {
 	Changes json.RawMessage
 	// Source and File are the definition's it comes from, or "".
 	Source, File string
+
+	// Result is what became of it when its plan was applied, one of the Op
+	// constants, or "" if it wasn't reached. EventID is its write's event
+	// recorded as started, or 0; StartedAt when it was, and DoneAt when its
+	// result was recorded, or zero. WrittenID is the object a create made,
+	// RequestID NetBox's request ID, and Error what went wrong, each zero or
+	// "" where it doesn't apply.
+	Result            string
+	EventID           int64
+	StartedAt, DoneAt time.Time
+	WrittenID         int64
+	RequestID, Error  string
 }
 
 // PlanRun is a plan to record, with what it was built from.
@@ -192,6 +206,9 @@ type RunEnd struct {
 	BranchName string
 	// State is RunFinished or RunAbandoned.
 	State string
+	// Name names a link an abandoned run gives back for its audit event,
+	// such as Dell / PowerEdge R640; nil names it by its object's JSON.
+	Name func(Link) string
 }
 
 // RunEnded is what EndRun ended.
@@ -199,6 +216,9 @@ type RunEnded struct {
 	Run Run
 	// Plans are the plans it closed or abandoned.
 	Plans []int64
+	// Reverted are the links to objects only the run's branch held that
+	// abandoning it gave back: requests again, or removed (Reverting).
+	Reverted []LinkChange
 }
 
 // Prepare checks a plan to record, and returns it as an engine records it:
@@ -305,6 +325,8 @@ func prepareOperation(op *PlanOperation, seq int64) error {
 		return errors.New("its ETag isn't text")
 	case (op.Kind == "link") != (op.Body == nil):
 		return errors.New("has a body if, and only if, it isn't a link")
+	case op.Result != "" || op.EventID != 0 || !op.StartedAt.IsZero() || !op.DoneAt.IsZero() || op.WrittenID != 0 || op.RequestID != "" || op.Error != "":
+		return errors.New("a plan recorded has applied nothing yet")
 	}
 	if op.NewLink != nil {
 		if err := op.NewLink.check(); err != nil || op.NewLink.NetBox() {

@@ -26,22 +26,23 @@ func (q *Queries) DeleteLink(ctx context.Context, id int64) (int64, error) {
 const insertLink = `-- name: InsertLink :one
 INSERT INTO links (
     netbox_url, object_type, netbox_id, follows, source, path, identity,
-    object, requested_at, linked_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    object, requested_at, linked_at, branch_schema_id
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 RETURNING id
 `
 
 type InsertLinkParams struct {
-	NetboxUrl   string
-	ObjectType  string
-	NetboxID    pgtype.Int8
-	Follows     string
-	Source      pgtype.Text
-	Path        pgtype.Text
-	Identity    pgtype.Text
-	Object      string
-	RequestedAt pgtype.Timestamptz
-	LinkedAt    pgtype.Timestamptz
+	NetboxUrl      string
+	ObjectType     string
+	NetboxID       pgtype.Int8
+	Follows        string
+	Source         pgtype.Text
+	Path           pgtype.Text
+	Identity       pgtype.Text
+	Object         string
+	RequestedAt    pgtype.Timestamptz
+	LinkedAt       pgtype.Timestamptz
+	BranchSchemaID pgtype.Text
 }
 
 func (q *Queries) InsertLink(ctx context.Context, arg InsertLinkParams) (int64, error) {
@@ -56,16 +57,65 @@ func (q *Queries) InsertLink(ctx context.Context, arg InsertLinkParams) (int64, 
 		arg.Object,
 		arg.RequestedAt,
 		arg.LinkedAt,
+		arg.BranchSchemaID,
 	)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
 }
 
+const listBranchLinks = `-- name: ListBranchLinks :many
+SELECT
+    id, netbox_url, object_type, netbox_id, follows, source, path, identity,
+    object, requested_at, linked_at, branch_schema_id
+FROM links
+WHERE netbox_url = $1 AND branch_schema_id = $2
+ORDER BY id
+`
+
+type ListBranchLinksParams struct {
+	NetboxUrl      string
+	BranchSchemaID pgtype.Text
+}
+
+// Returns a NetBox's links to objects only a branch holds.
+func (q *Queries) ListBranchLinks(ctx context.Context, arg ListBranchLinksParams) ([]Link, error) {
+	rows, err := q.db.Query(ctx, listBranchLinks, arg.NetboxUrl, arg.BranchSchemaID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Link
+	for rows.Next() {
+		var i Link
+		if err := rows.Scan(
+			&i.ID,
+			&i.NetboxUrl,
+			&i.ObjectType,
+			&i.NetboxID,
+			&i.Follows,
+			&i.Source,
+			&i.Path,
+			&i.Identity,
+			&i.Object,
+			&i.RequestedAt,
+			&i.LinkedAt,
+			&i.BranchSchemaID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLinks = `-- name: ListLinks :many
 SELECT
     id, netbox_url, object_type, netbox_id, follows, source, path, identity,
-    object, requested_at, linked_at
+    object, requested_at, linked_at, branch_schema_id
 FROM links
 ORDER BY netbox_url, id
 `
@@ -92,6 +142,7 @@ func (q *Queries) ListLinks(ctx context.Context) ([]Link, error) {
 			&i.Object,
 			&i.RequestedAt,
 			&i.LinkedAt,
+			&i.BranchSchemaID,
 		); err != nil {
 			return nil, err
 		}
@@ -106,7 +157,7 @@ func (q *Queries) ListLinks(ctx context.Context) ([]Link, error) {
 const listNetBoxLinks = `-- name: ListNetBoxLinks :many
 SELECT
     id, netbox_url, object_type, netbox_id, follows, source, path, identity,
-    object, requested_at, linked_at
+    object, requested_at, linked_at, branch_schema_id
 FROM links
 WHERE netbox_url = $1
 ORDER BY id
@@ -134,6 +185,7 @@ func (q *Queries) ListNetBoxLinks(ctx context.Context, netboxUrl string) ([]Link
 			&i.Object,
 			&i.RequestedAt,
 			&i.LinkedAt,
+			&i.BranchSchemaID,
 		); err != nil {
 			return nil, err
 		}
@@ -159,23 +211,24 @@ func (q *Queries) LockLinks(ctx context.Context) error {
 const updateLink = `-- name: UpdateLink :execrows
 UPDATE links SET
     netbox_id = $2, follows = $3, source = $4, path = $5, identity = $6,
-    object = $7, linked_at = $8
+    object = $7, linked_at = $8, branch_schema_id = $9
 WHERE id = $1
 `
 
 type UpdateLinkParams struct {
-	ID       int64
-	NetboxID pgtype.Int8
-	Follows  string
-	Source   pgtype.Text
-	Path     pgtype.Text
-	Identity pgtype.Text
-	Object   string
-	LinkedAt pgtype.Timestamptz
+	ID             int64
+	NetboxID       pgtype.Int8
+	Follows        string
+	Source         pgtype.Text
+	Path           pgtype.Text
+	Identity       pgtype.Text
+	Object         string
+	LinkedAt       pgtype.Timestamptz
+	BranchSchemaID pgtype.Text
 }
 
-// Changes a link: a request linked, or what it follows. Its NetBox, type and
-// request time stay.
+// Changes a link: a request linked, or given back, or what it follows. Its
+// NetBox, type and request time stay.
 func (q *Queries) UpdateLink(ctx context.Context, arg UpdateLinkParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateLink,
 		arg.ID,
@@ -186,6 +239,7 @@ func (q *Queries) UpdateLink(ctx context.Context, arg UpdateLinkParams) (int64, 
 		arg.Identity,
 		arg.Object,
 		arg.LinkedAt,
+		arg.BranchSchemaID,
 	)
 	if err != nil {
 		return 0, err

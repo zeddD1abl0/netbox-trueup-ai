@@ -73,6 +73,9 @@ func (s *Store) RecordPlan(ctx context.Context, by audit.By, run store.PlanRun) 
 			if out.Run, err = runOf(r); err != nil {
 				return err
 			}
+			if err := checkApplying(ctx, q, t.NetBoxURL, r.ID); err != nil {
+				return err
+			}
 			if out.Run.BranchID != t.BranchID || out.Run.BranchName != t.BranchName {
 				if err := q.RenameRunBranch(ctx, postgresdb.RenameRunBranchParams{BranchID: nullInt8(t.BranchID), BranchName: nullText(t.BranchName), ID: r.ID}); err != nil {
 					return fmt.Errorf("run %d: record its branch's name: %w", r.ID, err)
@@ -243,6 +246,9 @@ func (s *Store) EndRun(ctx context.Context, by audit.By, end store.RunEnd) (stor
 		if err != nil {
 			return err
 		}
+		if err := checkApplying(ctx, q, run.NetBoxURL, run.ID); err != nil {
+			return err
+		}
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		n, err := q.EndRun(ctx, postgresdb.EndRunParams{State: end.State, EndedAt: pgtype.Timestamptz{Time: now, Valid: true}, ID: r.ID})
 		if err != nil {
@@ -271,7 +277,29 @@ func (s *Store) EndRun(ctx context.Context, by audit.By, end store.RunEnd) (stor
 			return err
 		}
 		out = store.RunEnded{Run: run, Plans: plans}
-		return insertEvents(ctx, q, []audit.Event{e})
+		events := []audit.Event{e}
+		if end.State == store.RunAbandoned && run.BranchSchemaID != "" {
+			rows, err := q.ListBranchLinks(ctx, postgresdb.ListBranchLinksParams{NetboxUrl: run.NetBoxURL, BranchSchemaID: nullText(run.BranchSchemaID)})
+			if err != nil {
+				return fmt.Errorf("read the links to objects only its branch holds: %w", err)
+			}
+			links, err := linksOf(rows)
+			if err != nil {
+				return err
+			}
+			for _, l := range links {
+				c, e, err := store.RevertChange(by, end, run, planID, changeRef, l)
+				if err != nil {
+					return err
+				}
+				if err := applyLinkChange(ctx, q, &c); err != nil {
+					return fmt.Errorf("give back link #%d: %w", l.ID, err)
+				}
+				out.Reverted = append(out.Reverted, c)
+				events = append(events, e)
+			}
+		}
+		return insertEvents(ctx, q, events)
 	})
 	if err != nil {
 		return store.RunEnded{}, fmt.Errorf("end a run: %w", withoutUser(err))
@@ -358,68 +386,118 @@ func (s *Store) Runs(ctx context.Context) ([]store.Run, error) {
 func (s *Store) Plan(ctx context.Context, id int64) (store.Plan, error) {
 	var p store.Plan
 	err := s.inTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(q *postgresdb.Queries) error {
-		r, err := q.GetPlan(ctx, id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return store.ErrNotFound
-		} else if err != nil {
-			return err
-		}
-		at, err := readTime(r.BuiltAt)
-		if err != nil {
-			return err
-		}
-		p = store.Plan{
-			ID: r.ID, RunID: r.RunID, State: r.State, ChangeRef: r.ChangeRef.String, BuiltAt: at, NetBoxVersion: r.NetboxVersion,
-			Release: r.Release, Scope: json.RawMessage(r.Scope), Counts: json.RawMessage(r.Counts), Report: json.RawMessage(r.Report),
-		}
-		sources, err := q.ListPlanSources(ctx, id)
-		if err != nil {
-			return err
-		}
-		for _, src := range sources {
-			at, err := readTime(src.LoadedAt)
-			if err != nil {
-				return fmt.Errorf("source %s: %w", src.Source, err)
-			}
-			p.Sources = append(p.Sources, store.PlanSource{Version: src.Version, SourceLoad: store.SourceLoad{
-				Source: src.Source, Loaded: store.LoadKey{Version: src.LoadVersion, Reader: src.Reader, Settings: src.Settings}, LoadedAt: at,
-			}})
-		}
-		files, err := q.ListPlanFiles(ctx, id)
-		if err != nil {
-			return err
-		}
-		for _, f := range files {
-			p.Files = append(p.Files, store.PlanFile{Source: f.Source, Path: f.Path, Digest: f.Digest})
-		}
-		ops, err := q.ListPlanOperations(ctx, id)
-		if err != nil {
-			return err
-		}
-		for _, o := range ops {
-			op := store.PlanOperation{
-				Seq: o.Seq, Kind: o.Kind, ObjectType: o.ObjectType, Object: o.Object, Path: o.Path, NetBoxID: o.NetboxID.Int64,
-				LinkID: o.LinkID.Int64, ETag: o.Etag.String, ETagFrom: o.EtagFrom.Int64, Changes: json.RawMessage(o.Changes),
-				Source: o.Source.String, File: o.File.String,
-			}
-			if o.Body.Valid {
-				op.Body = json.RawMessage(o.Body.String)
-			}
-			if o.NewLink.Valid {
-				var f store.Follows
-				if err := json.Unmarshal([]byte(o.NewLink.String), &f); err != nil {
-					return fmt.Errorf("operation %d: the link it adds: %w", o.Seq, err)
-				}
-				op.NewLink = &f
-			}
-			p.Operations = append(p.Operations, op)
-		}
-		return nil
+		var err error
+		p, err = readPlan(ctx, q, id)
+		return err
 	})
 	if err != nil {
 		return store.Plan{}, fmt.Errorf("read plan %d: %w", id, withoutUser(err))
 	}
 	return p, nil
+}
+
+// readPlan reads a plan whole, or returns ErrNotFound.
+func readPlan(ctx context.Context, q *postgresdb.Queries, id int64) (store.Plan, error) {
+	r, err := q.GetPlan(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.Plan{}, store.ErrNotFound
+	} else if err != nil {
+		return store.Plan{}, err
+	}
+	p, err := planOf(r)
+	if err != nil {
+		return store.Plan{}, err
+	}
+	sources, err := q.ListPlanSources(ctx, id)
+	if err != nil {
+		return store.Plan{}, err
+	}
+	for _, src := range sources {
+		at, err := readTime(src.LoadedAt)
+		if err != nil {
+			return store.Plan{}, fmt.Errorf("source %s: %w", src.Source, err)
+		}
+		p.Sources = append(p.Sources, store.PlanSource{Version: src.Version, SourceLoad: store.SourceLoad{
+			Source: src.Source, Loaded: store.LoadKey{Version: src.LoadVersion, Reader: src.Reader, Settings: src.Settings}, LoadedAt: at,
+		}})
+	}
+	files, err := q.ListPlanFiles(ctx, id)
+	if err != nil {
+		return store.Plan{}, err
+	}
+	for _, f := range files {
+		p.Files = append(p.Files, store.PlanFile{Source: f.Source, Path: f.Path, Digest: f.Digest})
+	}
+	ops, err := q.ListPlanOperations(ctx, id)
+	if err != nil {
+		return store.Plan{}, err
+	}
+	for _, o := range ops {
+		op, err := operationOf(o)
+		if err != nil {
+			return store.Plan{}, err
+		}
+		p.Operations = append(p.Operations, op)
+	}
+	return p, nil
+}
+
+// planOf returns a plan as the database holds it, without what it holds.
+func planOf(r postgresdb.Plan) (store.Plan, error) {
+	at, err := readTime(r.BuiltAt)
+	if err != nil {
+		return store.Plan{}, err
+	}
+	p := store.Plan{
+		ID: r.ID, RunID: r.RunID, State: r.State, ChangeRef: r.ChangeRef.String, BuiltAt: at, NetBoxVersion: r.NetboxVersion,
+		Release: r.Release, Scope: json.RawMessage(r.Scope), Counts: json.RawMessage(r.Counts), Report: json.RawMessage(r.Report),
+		Apply: store.Apply{
+			EventID: r.ApplyEventID.Int64, StopReason: r.StopReason.String, StoppedAt: r.StoppedAt.Int64, StopError: r.StopError.String,
+		},
+	}
+	if p.Apply.StartedAt, err = optionalTime(r.ApplyStartedAt); err != nil {
+		return store.Plan{}, err
+	}
+	if p.Apply.EndedAt, err = optionalTime(r.ApplyEndedAt); err != nil {
+		return store.Plan{}, err
+	}
+	return p, nil
+}
+
+// operationOf returns an operation as the database holds it.
+func operationOf(o postgresdb.PlanOperation) (store.PlanOperation, error) {
+	op := store.PlanOperation{
+		Seq: o.Seq, Kind: o.Kind, ObjectType: o.ObjectType, Object: o.Object, Path: o.Path, NetBoxID: o.NetboxID.Int64,
+		LinkID: o.LinkID.Int64, ETag: o.Etag.String, ETagFrom: o.EtagFrom.Int64, Changes: json.RawMessage(o.Changes),
+		Source: o.Source.String, File: o.File.String,
+		Result: o.Result.String, EventID: o.EventID.Int64, WrittenID: o.WrittenID.Int64, RequestID: o.RequestID.String, Error: o.Error.String,
+	}
+	if o.Body.Valid {
+		op.Body = json.RawMessage(o.Body.String)
+	}
+	if o.NewLink.Valid {
+		var f store.Follows
+		if err := json.Unmarshal([]byte(o.NewLink.String), &f); err != nil {
+			return store.PlanOperation{}, fmt.Errorf("operation %d: the link it adds: %w", o.Seq, err)
+		}
+		op.NewLink = &f
+	}
+	var err error
+	if op.StartedAt, err = optionalTime(o.StartedAt); err != nil {
+		return store.PlanOperation{}, fmt.Errorf("operation %d: %w", o.Seq, err)
+	}
+	if op.DoneAt, err = optionalTime(o.DoneAt); err != nil {
+		return store.PlanOperation{}, fmt.Errorf("operation %d: %w", o.Seq, err)
+	}
+	return op, nil
+}
+
+// optionalTime reads a time the database may not hold.
+func optionalTime(t pgtype.Timestamptz) (time.Time, error) {
+	if !t.Valid {
+		return time.Time{}, nil
+	}
+	return readTime(t)
 }
 
 // runOf returns a run as the database holds it.
