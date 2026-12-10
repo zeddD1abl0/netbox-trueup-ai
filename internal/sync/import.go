@@ -418,10 +418,7 @@ func Follow(objects []Object, links []store.Link) ([]Decision, error) {
 		matches := len(o.Definitions) == 1 && (l.Requested() && o.Outcome != compare.Conflict || o.Outcome == compare.Candidate && o.NetBoxID == l.NetBoxID)
 		switch {
 		case matches && l.Follows == o.Definitions[0]:
-			d := Decision{Action: ActionAlready, Link: l}
-			if l.Requested() && o.Outcome == compare.Candidate {
-				d.Why = WhyInNetBox
-			}
+			d := Decision{Action: ActionAlready, Link: l, Why: stillRequested(l, o)}
 			// A request whose file defines another object now records it,
 			// as import has it record it; a link only another branch
 			// holds, which this target sees as a request, keeps the
@@ -439,16 +436,27 @@ func Follow(objects []Object, links []store.Link) ([]Decision, error) {
 		default:
 			switched := l
 			switched.Follows, switched.Object = o.Definitions[0], o.Object
-			d := Decision{Action: ActionSwitched, Link: switched, Change: &store.LinkChange{Link: switched, Name: o.Name}}
-			if l.Requested() && o.Outcome == compare.Candidate {
-				// Still a request: importing from the source links it.
-				d.Why = WhyInNetBox
-			}
-			out[i] = d
+			out[i] = Decision{Action: ActionSwitched, Link: switched, Change: &store.LinkChange{Link: switched, Name: o.Name}, Why: stillRequested(l, o)}
 		}
 	}
 	refuseTaken(out, links)
 	return out, nil
+}
+
+// stillRequested says why a request follow leaves requested is worth
+// knowing of, or "": NetBox has its object now, which importing from the
+// source links; or, for a link only another branch holds, which this target
+// sees as a request, that the branch holds it, which importing leaves.
+func stillRequested(l store.Link, o Object) Why {
+	switch {
+	case !l.Requested():
+		return ""
+	case l.InOtherBranch():
+		return WhyInBranch
+	case o.Outcome == compare.Candidate:
+		return WhyInNetBox
+	}
+	return ""
 }
 
 // refuseTaken refuses each switch to a definition that another link or

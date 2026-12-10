@@ -833,7 +833,7 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 		}
 		return []string{fmt.Sprintf("it is linked to NetBox's #%d, but this definition %s", d.Link.NetBoxID, now)}
 	case sync.WhyInBranch:
-		return []string{fmt.Sprintf("linked in branch %s, which alone holds its object, so main sees it requested: a plan of that branch links it in main once merged", d.Link.BranchSchemaID)}
+		return []string{fmt.Sprintf("linked in branch %s, which alone holds its object, so main sees it requested: abandoning the run that linked it gives the request back, and once the branch is merged, unlinking it and importing again links main's object", d.Link.BranchSchemaID)}
 	case sync.WhyInNetBox:
 		id := int64(0)
 		if o != nil {

@@ -130,6 +130,9 @@ func TestFollow(t *testing.T) {
 	renamed.Object = `{"model":"A-old"}`
 	renamedRequest := request
 	renamedRequest.Object = `{"model":"A-old"}`
+	// A link only another branch holds, as main sees it: requested.
+	inBranch := request
+	inBranch.BranchSchemaID = "lab00001"
 	for _, tt := range []struct {
 		name   string
 		object sync.Object
@@ -146,6 +149,13 @@ func TestFollow(t *testing.T) {
 		{"following it already, matching another object now", object(compare.Candidate, 7, libA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyNotMatched, Link: linked3}},
 		{"following it already, matching nothing now", object(compare.Absent, 0, libA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyNotMatched, Link: linked3}},
 		{"a request following it already, in NetBox now", object(compare.Candidate, 3, libA), []store.Link{request}, sync.Decision{Action: sync.ActionAlready, Why: sync.WhyInNetBox, Link: request}},
+		{"a link in another branch, following it already", object(compare.Absent, 0, libA), []store.Link{inBranch}, sync.Decision{Action: sync.ActionAlready, Why: sync.WhyInBranch, Link: inBranch}},
+		{"a link in another branch, in main now", object(compare.Candidate, 3, libA), []store.Link{inBranch}, sync.Decision{Action: sync.ActionAlready, Why: sync.WhyInBranch, Link: inBranch}},
+		{"a link in another branch, to another source, in main now", object(compare.Candidate, 3, ourA), []store.Link{inBranch}, func() sync.Decision {
+			d := switched(inBranch, ourA)
+			d.Why = sync.WhyInBranch
+			return d
+		}()},
 		{"not linked", object(compare.Candidate, 3, ourA), nil, sync.Decision{Action: sync.ActionNotLinked}},
 		{"a conflict", object(compare.Conflict, 3, ourA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyConflict, Link: linked3}},
 		{"defined twice", object(compare.Candidate, 3, ourA, ourA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyConflict, Link: linked3}},
