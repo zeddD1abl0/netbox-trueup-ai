@@ -1,0 +1,98 @@
+package apply
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
+)
+
+// Recover ends the apply of a plan left applying when the process applying
+// it ended, holding the NetBox's apply lock, so that none is running: it
+// settles each write recorded as started and not completed by reading NetBox,
+// as an uncertain write is settled, records each one's result, with the
+// links the creates found made make, and ends the plan failed, interrupted,
+// with a plan.recovered event. Writes sent together are settled together. If
+// the branch the plan was applied in has gone, branchGone, nothing it wrote
+// remains, so every write started is recorded as not made. It reads all it
+// needs before it records anything, and returns an error, changing nothing,
+// if NetBox can't be read.
+func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan, branchGone bool) (Result, error) {
+	if p.State != store.PlanApplying {
+		return Result{}, fmt.Errorf("plan %d is %s, not applying", p.ID, p.State)
+	}
+	ex, err := a.newExecution(ctx, run, p, p.Apply.EventID)
+	if err != nil {
+		return Result{}, err
+	}
+	// Each group was started together, in one request.
+	var groups [][]store.PlanOperation
+	for _, op := range p.Operations {
+		if op.Result != store.OpStarted {
+			continue
+		}
+		last := len(groups) - 1
+		if last >= 0 && groups[last][0].StartedAt.Equal(op.StartedAt) && groups[last][0].Kind == op.Kind && op.Kind == "create" {
+			groups[last] = append(groups[last], op)
+			continue
+		}
+		groups = append(groups, []store.PlanOperation{op})
+	}
+	results := make([][]settled, len(groups))
+	for g, ops := range groups {
+		if branchGone {
+			for range ops {
+				results[g] = append(results[g], settled{result: store.OpNotMade, note: "the branch it was written in has gone"})
+			}
+			continue
+		}
+		bodies := make([]json.RawMessage, len(ops))
+		for i, op := range ops {
+			if bodies[i], err = withIDs(op.Body, ex.ids()); err != nil {
+				return Result{}, fmt.Errorf("plan %d: operation %d: %w", p.ID, op.Seq, err)
+			}
+		}
+		etag := ""
+		if ops[0].Kind == "update" && ops[0].ETagFrom == 0 {
+			etag = ops[0].ETag
+		}
+		if err := ex.wait(ctx, ops[0].StartedAt); err != nil {
+			return Result{}, err
+		}
+		if results[g], err = ex.settle(ctx, ops, bodies, etag, true); err != nil {
+			return Result{}, fmt.Errorf("plan %d: %w", p.ID, err)
+		}
+		// Later bodies may name the objects these made.
+		for i, op := range ops {
+			if results[g][i].result == store.OpSucceeded {
+				ex.written[op.Seq] = results[g][i].written
+			}
+		}
+	}
+	for g, ops := range groups {
+		events := make([]int64, len(ops))
+		for i, op := range ops {
+			events[i] = op.EventID
+		}
+		if err := ex.record(ctx, ops, events, results[g], true); err != nil {
+			return ex.result, err
+		}
+	}
+	s := stop{state: store.PlanFailed, reason: store.StopInterrupted, text: "its apply was interrupted"}
+	if len(groups) > 0 {
+		s.at = groups[0][0].Seq
+		s.text = fmt.Sprintf("its apply was interrupted while operation %d was sent", s.at)
+	}
+	details, err := json.Marshal(map[string]any{"results": ex.result.Results, "branch_gone": branchGone})
+	if err != nil {
+		return ex.result, err
+	}
+	recovered := audit.Event{By: a.By, Action: audit.PlanRecovered, Result: audit.Succeeded, PlanID: p.ID, Details: details}
+	ex.result.State, ex.result.StopReason, ex.result.StoppedAt, ex.result.StopError = s.state, s.reason, s.at, s.text
+	if err := a.Store.EndApply(ctx, ex.endOf(s, []audit.Event{recovered})); err != nil {
+		return ex.result, err
+	}
+	return ex.result, nil
+}

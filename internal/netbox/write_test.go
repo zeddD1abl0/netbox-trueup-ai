@@ -233,8 +233,8 @@ func TestCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if w.ID != 1 || w.ETag != `W/"2026-12-03T10:00:01+00:00"` {
-		t.Errorf("Create = #%d with ETag %s, want #1 and the fake's third tick", w.ID, w.ETag)
+	if w.ID != 1 || w.ETag != `W/"2026-12-03T10:00:01+00:00"` || w.RequestID != "11111111-2222-3333-4444-555555555555" {
+		t.Errorf("Create = #%d with ETag %s and request ID %q, want #1, the fake's third tick and its request ID", w.ID, w.ETag, w.RequestID)
 	}
 	var obj map[string]any
 	if err := json.Unmarshal(w.Object, &obj); err != nil || obj["name"] != "Netgear" || obj["last_updated"] != "2026-12-03T10:00:01Z" {
@@ -281,8 +281,8 @@ func TestCreateAll(t *testing.T) {
 		var obj struct{ Name string }
 		_ = json.Unmarshal(w.Object, &obj)
 		wantName := []string{"Netgear", "Cisco", "Juniper"}[i]
-		if w.ID != int64(i+1) || obj.Name != wantName || !etagPattern.MatchString(w.ETag) {
-			t.Errorf("object %d = #%d %q with ETag %s, want #%d %q", i, w.ID, obj.Name, w.ETag, i+1, wantName)
+		if w.ID != int64(i+1) || obj.Name != wantName || !etagPattern.MatchString(w.ETag) || w.RequestID != "11111111-2222-3333-4444-555555555555" {
+			t.Errorf("object %d = #%d %q with ETag %s and request ID %q, want #%d %q", i, w.ID, obj.Name, w.ETag, w.RequestID, i+1, wantName)
 		}
 	}
 	sent := writesSent(f)

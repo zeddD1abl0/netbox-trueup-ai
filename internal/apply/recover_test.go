@@ -1,0 +1,326 @@
+package apply
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
+)
+
+// quietly changes an object's field without moving its last_updated on, as
+// a change to a front port's mappings made from the rear port's side does.
+func (nb *fakeNetBox) quietly(typ string, id int64, field string, v any) {
+	nb.mu.Lock()
+	defer nb.mu.Unlock()
+	nb.objects[typ][id][field] = v
+}
+
+func (nb *fakeNetBox) remove(typ string, id int64) {
+	nb.mu.Lock()
+	defer nb.mu.Unlock()
+	delete(nb.objects[typ], id)
+}
+
+// What NetBox changed since the plan read it stops the apply, the plan
+// stale, at the operation it would change: an update NetBox refuses with
+// 412, sent; a front port's mappings, or an object a link links, read again
+// first, and nothing sent.
+func TestApplyStale(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		change func(h *harness)
+		at     int64
+		writes int
+		why    string
+	}{
+		{
+			name:   "an object updated",
+			change: func(h *harness) { h.nb.edit("dcim.devicetype", h.b, map[string]any{"comments": "edited"}) },
+			at:     5, writes: 4, why: "412 Precondition Failed",
+		},
+		{
+			name: "mappings changed from the rear port",
+			change: func(h *harness) {
+				h.nb.quietly("dcim.frontporttemplate", h.f1, "rear_ports", []any{})
+			},
+			at: 6, writes: 4, why: "rear_ports changed in NetBox since the plan read them",
+		},
+		{
+			name:   "a front port deleted",
+			change: func(h *harness) { h.nb.remove("dcim.frontporttemplate", h.f1) },
+			at:     6, writes: 4, why: "NetBox no longer has dcim.frontporttemplate #1",
+		},
+		{
+			name:   "a front port updated",
+			change: func(h *harness) { h.nb.edit("dcim.frontporttemplate", h.f1, map[string]any{"label": "edited"}) },
+			at:     6, writes: 5, why: "412 Precondition Failed",
+		},
+		{
+			name:   "a linked object changed",
+			change: func(h *harness) { h.nb.edit("dcim.devicetype", h.d, map[string]any{"comments": "edited"}) },
+			at:     8, writes: 6, why: "changed in NetBox since the plan read it",
+		},
+		{
+			name:   "a linked object deleted",
+			change: func(h *harness) { h.nb.remove("dcim.devicetype", h.d) },
+			at:     8, writes: 6, why: "NetBox no longer has dcim.devicetype #2",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, false)
+			id := h.record(h.ops())
+			tt.change(h)
+			r := h.apply(h.applier(h.s), id)
+			if r.State != store.PlanStale || r.StopReason != store.StopStale || r.StoppedAt != tt.at || !strings.Contains(r.StopError, tt.why) {
+				t.Errorf("Execute = %+v, want stale at %d: %q", r, tt.at, tt.why)
+			}
+			want := all("", 8)
+			for i := range tt.at - 1 {
+				want[i] = store.OpSucceeded
+			}
+			want[tt.at-1] = store.OpStale
+			if diff := cmp.Diff(want, h.results(id)); diff != "" {
+				t.Errorf("results (-want +got):\n%s", diff)
+			}
+			if got := len(h.nb.received()); got != tt.writes {
+				t.Errorf("NetBox received %d writes, want %d", got, tt.writes)
+			}
+			h.checkRecorded(id)
+		})
+	}
+}
+
+// Stop, closed, stops the apply before its next write, the plan failed.
+func TestApplyStop(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	id := h.record(h.ops())
+	a := h.applier(h.s)
+	stop := make(chan struct{})
+	a.Stop = stop
+	a.Progress = func(p Progress) {
+		if p.Operation.Seq == 2 {
+			close(stop)
+		}
+	}
+	r := h.apply(a, id)
+	if r.State != store.PlanFailed || r.StopReason != store.StopStopped || r.StoppedAt != 3 || r.StopError != "stopped before operation 3" {
+		t.Errorf("Execute = %+v", r)
+	}
+	if diff := cmp.Diff(append(all(store.OpSucceeded, 2), all("", 6)...), h.results(id)); diff != "" {
+		t.Errorf("results (-want +got):\n%s", diff)
+	}
+	h.checkRecorded(id)
+}
+
+// lock is an apply lock whose Check fails once lost.
+type lock struct {
+	store.ApplyLock
+	lost atomic.Bool
+}
+
+func (l *lock) Check(ctx context.Context) error {
+	if l.lost.Load() {
+		return errors.New("the database connection holding the lock ended")
+	}
+	return l.ApplyLock.Check(ctx)
+}
+
+// An apply that may have lost its lock, or whose context ends, stops before
+// its next write, leaving the plan applying, for recovery to end.
+func TestApplyStopsWithoutRecording(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []string{"lock lost", "context ended"} {
+		t.Run(tt, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, false)
+			id := h.record(h.ops())
+			a := h.applier(h.s)
+			l := &lock{ApplyLock: a.Lock}
+			a.Lock = l
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			a.Progress = func(p Progress) {
+				if p.Operation.Seq == 2 {
+					l.lost.Store(tt == "lock lost")
+					if tt == "context ended" {
+						cancel()
+					}
+				}
+			}
+			if _, err := a.Execute(ctx, h.begin(h.s, id)); err == nil {
+				t.Fatal("Execute succeeded")
+			}
+			if _, p := h.plan(id); p.State != store.PlanApplying {
+				t.Fatalf("the plan is %s", p.State)
+			}
+			r := h.recover(id, false)
+			if r.State != store.PlanFailed || r.StopReason != store.StopInterrupted || r.StoppedAt != 0 {
+				t.Errorf("Recover = %+v", r)
+			}
+			if diff := cmp.Diff(append(all(store.OpSucceeded, 2), all("", 6)...), h.results(id)); diff != "" {
+				t.Errorf("results (-want +got):\n%s", diff)
+			}
+			h.checkRecorded(id)
+		})
+	}
+}
+
+// An apply interrupted while a write was sent, or before its outcome was
+// recorded, leaves the write started; recovery settles it by reading NetBox,
+// records what it found, with the links a create made, and ends the plan
+// failed, interrupted.
+func TestRecover(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		// write is the write interrupted.
+		write int
+		fault fault
+		// crash fails the write's record instead of ending the context.
+		crash   bool
+		results []string
+	}{
+		{name: "a create made", write: 0, fault: uncertainMade, results: []string{store.OpSucceeded}},
+		{name: "a create not made", write: 0, fault: uncertainNotMade, results: []string{store.OpNotMade}},
+		{name: "a create with a placeholder made", write: 1, fault: uncertainMade, results: all(store.OpSucceeded, 2)},
+		{name: "a batch made", write: 2, fault: uncertainMade, results: all(store.OpSucceeded, 4)},
+		{name: "a batch not made", write: 2, fault: uncertainNotMade, results: append(all(store.OpSucceeded, 2), all(store.OpNotMade, 2)...)},
+		{name: "a batch changed", write: 2, fault: uncertainChanged, results: append(all(store.OpSucceeded, 2), all(store.OpUncertain, 2)...)},
+		{name: "an update made", write: 3, fault: uncertainMade, results: all(store.OpSucceeded, 5)},
+		{name: "an update not made", write: 3, fault: uncertainNotMade, results: append(all(store.OpSucceeded, 4), store.OpNotMade)},
+		// Its ETag came from the clear, which recovery doesn't know, so
+		// NetBox unchanged can't tell it wasn't made.
+		{name: "a set not made", write: 5, fault: uncertainNotMade, results: append(all(store.OpSucceeded, 6), store.OpUncertain)},
+		{name: "a set made", write: 5, fault: uncertainMade, results: all(store.OpSucceeded, 7)},
+		{name: "a create made, its record failed", write: 0, crash: true, results: []string{store.OpSucceeded}},
+		{name: "a batch made, its record failed", write: 2, crash: true, results: all(store.OpSucceeded, 4)},
+		{name: "an update made, its record failed", write: 4, crash: true, results: all(store.OpSucceeded, 6)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, false)
+			id := h.record(h.ops())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := h.s
+			if tt.crash {
+				// The first records are writes 0 and 1's; a batch's is
+				// one.
+				s = &failingStore{Store: h.s, n: tt.write + 1}
+			} else {
+				h.nb.fault = faultAt(tt.write, tt.fault)
+				h.nb.onWrite = func(fakeWrite) {
+					if len(h.nb.writes) == tt.write {
+						cancel()
+					}
+				}
+			}
+			if _, err := h.applier(s).Execute(ctx, h.begin(h.s, id)); err == nil {
+				t.Fatal("Execute succeeded")
+			}
+			_, p := h.plan(id)
+			if p.State != store.PlanApplying || p.Operations[len(tt.results)-1].Result != store.OpStarted {
+				t.Fatalf("plan %s, operation %d %s", p.State, len(tt.results), p.Operations[len(tt.results)-1].Result)
+			}
+			r := h.recover(id, false)
+			if r.State != store.PlanFailed || r.StopReason != store.StopInterrupted {
+				t.Errorf("Recover = %+v", r)
+			}
+			want := slices.Concat(tt.results, all("", 8-len(tt.results)))
+			if diff := cmp.Diff(want, h.results(id)); diff != "" {
+				t.Errorf("results (-want +got):\n%s", diff)
+			}
+			if got := len(h.nb.received()); got != tt.write+1 {
+				t.Errorf("NetBox received %d writes, want %d", got, tt.write+1)
+			}
+			var recovered, completions int
+			for _, e := range h.events(id) {
+				if e.Action == audit.PlanRecovered {
+					recovered++
+				}
+				if e.Completes != 0 && e.Action != audit.PlanApplied && details(t, e)["recovered"] == true {
+					completions++
+				}
+			}
+			if recovered != 1 || completions == 0 {
+				t.Errorf("recovery recorded %d plan.recovered and %d completions", recovered, completions)
+			}
+			h.checkRecorded(id)
+		})
+	}
+}
+
+// Where the branch a plan was applied in has gone, nothing it wrote
+// remains: recovery records every write started as not made.
+func TestRecoverBranchGone(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, true)
+	id := h.record(h.ops())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h.nb.fault = faultAt(1, uncertainMade)
+	h.nb.onWrite = func(fakeWrite) {
+		if len(h.nb.writes) == 1 {
+			cancel()
+		}
+	}
+	if _, err := h.applier(h.s).Execute(ctx, h.begin(h.s, id)); err == nil {
+		t.Fatal("Execute succeeded")
+	}
+	h.nb.readErr = func(string) error { return errors.New("the branch has gone") }
+	r := h.recover(id, true)
+	if r.State != store.PlanFailed || r.StopReason != store.StopInterrupted || r.StoppedAt != 2 {
+		t.Errorf("Recover = %+v", r)
+	}
+	if diff := cmp.Diff(append([]string{store.OpSucceeded, store.OpNotMade}, all("", 6)...), h.results(id)); diff != "" {
+		t.Errorf("results (-want +got):\n%s", diff)
+	}
+}
+
+// Recovery that can't read NetBox changes nothing.
+func TestRecoverCantRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	id := h.record(h.ops())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h.nb.fault = faultAt(0, uncertainMade)
+	h.nb.onWrite = func(fakeWrite) { cancel() }
+	if _, err := h.applier(h.s).Execute(ctx, h.begin(h.s, id)); err == nil {
+		t.Fatal("Execute succeeded")
+	}
+	h.nb.readErr = func(string) error { return errors.New("NetBox is down") }
+	run, p := h.plan(id)
+	if _, err := h.applier(h.s).Recover(t.Context(), run, p, false); err == nil || !strings.Contains(err.Error(), "NetBox is down") {
+		t.Errorf("Recover = %v", err)
+	}
+	if _, after := h.plan(id); after.State != store.PlanApplying || after.Operations[0].Result != store.OpStarted {
+		t.Errorf("plan %s, operation 1 %s", after.State, after.Operations[0].Result)
+	}
+	h.nb.readErr = nil
+	if r := h.recover(id, false); r.State != store.PlanFailed {
+		t.Errorf("Recover = %+v", r)
+	}
+	h.checkRecorded(id)
+}
+
+// Only a plan applying can be recovered.
+func TestRecoverRefusesAPlanNotApplying(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	id := h.record(h.ops())
+	run, p := h.plan(id)
+	if _, err := h.applier(h.s).Recover(t.Context(), run, p, false); err == nil {
+		t.Error("Recover recovered a plan ready to apply")
+	}
+}
