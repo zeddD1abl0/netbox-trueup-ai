@@ -341,6 +341,7 @@ func (a *app) applyPlan(ctx context.Context, cfg *config.Config, url string, pla
 		result.code, result.err = exitApplyStopped, fmt.Errorf("plan %d stopped at operation %d: %s", planID, res.StoppedAt, res.StopError)
 		if hint := protectionHint(started.Run, res.Err); hint != "" {
 			result.Warnings = append(result.Warnings, warningJSON{Message: hint})
+			result.err = fmt.Errorf("%w. %s", result.err, hint)
 		}
 	}
 	return result, nil
@@ -726,5 +727,8 @@ func protectionHint(run store.Run, err error) string {
 			}
 		}
 	}
-	return "NetBox refused the write itself, not one of its values: if NetBox protects main, as NetBox Changes' protect_main does, turn on netbox.branching and netbox.protect_main, and plan in a branch; 'netbox-trueup-ai netbox check' says what the token may write"
+	return "Main may be protected, as NetBox Changes' protect_main protects it, so that every change goes through a branch. " +
+		"To write through branches, turn on netbox.branching and plan with --branch ('netbox-trueup-ai netbox branches' lists them); " +
+		"netbox.protect_main, on by default, then keeps runs off main. " +
+		"If main isn't protected, 'netbox-trueup-ai netbox check' shows what the token may write."
 }

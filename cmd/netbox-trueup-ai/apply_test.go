@@ -459,13 +459,13 @@ func TestApplyStoppedText(t *testing.T) {
 		"\nstopped  device type Huawei / NE8000-X8 #11  at operation 2, which refused: ",
 		"\nDone: 1 operations. Not reached: 0.\n",
 		"What was written is recorded: plan again with 'netbox-trueup-ai plan', and apply the new plan.\n",
-		"\nWarnings:\n  NetBox refused the write itself, not one of its values: if NetBox protects main",
+		"\nWarnings:\n  Main may be protected, as NetBox Changes' protect_main protects it, so that every change goes through a branch.",
 	} {
 		if r.code != exitApplyStopped || !strings.Contains(r.stdout, w) {
 			t.Errorf("apply 1: exit code %d, printed\n%s\nwant it to hold\n%s", r.code, r.stdout, w)
 		}
 	}
-	if !strings.Contains(r.stderr, "Error: plan 1 stopped at operation 2: ") {
+	if !strings.Contains(r.stderr, "Error: plan 1 stopped at operation 2: ") || !strings.Contains(r.stderr, ". Main may be protected") {
 		t.Errorf("stderr: %s", r.stderr)
 	}
 }
