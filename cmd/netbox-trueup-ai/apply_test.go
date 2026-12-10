@@ -712,15 +712,32 @@ func TestHistory(t *testing.T) {
 	}
 }
 
+// openStoreInPlan reads plan planID from the database in dataDir.
+func openStoreInPlan(t *testing.T, dataDir string, planID int64) store.Plan {
+	t.Helper()
+	p, err := openStoreIn(t, dataDir).Plan(t.Context(), planID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 // setRelease records plan planID as built by release.
 func setRelease(t *testing.T, dataDir string, planID int64, release string) {
+	t.Helper()
+	execIn(t, dataDir, "UPDATE plans SET release = ? WHERE id = ?", release, planID)
+}
+
+// execIn runs a statement in the database in dataDir, to record what the
+// store's methods wouldn't.
+func execIn(t *testing.T, dataDir, query string, args ...any) {
 	t.Helper()
 	db, err := sql.Open("sqlite", filepath.Join(dataDir, engine.DefaultFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	if _, err := db.ExecContext(t.Context(), "UPDATE plans SET release = ? WHERE id = ?", release, planID); err != nil {
+	if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -891,30 +908,79 @@ func TestApplyInABranchRefusedHintsNothing(t *testing.T) {
 	}
 }
 
-// Recovering an apply in a branch that has gone records its writes not
-// made, since nothing of the branch remains; in a branch merged, it reads
-// main, which holds what the branch held.
+// Recovering an apply in a branch merged, archived or deleted reads main,
+// which holds what the branch wrote only if it was merged: in a branch
+// deleted unmerged, the write wasn't made; in one deleted once merged, it
+// was. A branch that isn't ready, or netbox.branching off, stops recovery.
 func TestApplyRecoversInABranch(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"gone", "merged"} {
-		t.Run(status, func(t *testing.T) {
+	for _, c := range []struct {
+		status string
+		merged bool
+		want   string
+	}{
+		{status: "gone", want: "1 create dcim.manufacturer not_made"},
+		{status: "gone", merged: true, want: "1 create dcim.manufacturer succeeded #5"},
+		{status: "merged", merged: true, want: "1 create dcim.manufacturer succeeded #5"},
+		{status: "archived", want: "1 create dcim.manufacturer not_made"},
+	} {
+		t.Run(fmt.Sprintf("%s, merged %t", c.status, c.merged), func(t *testing.T) {
 			t.Parallel()
 			nb, env, dataDir, configure := branchPlanned(t)
 			interrupt(t, dataDir, 1)
+			var sent struct{ Name, Slug string }
+			if err := json.Unmarshal(openStoreInPlan(t, dataDir, 1).Operations[0].Body, &sent); err != nil {
+				t.Fatal(err)
+			}
 			nb.mu.Lock()
-			if status == "gone" {
+			if c.status == "gone" {
 				nb.branches = nb.branches[1:]
 			} else {
-				nb.branches[0]["status"] = choice("merged")
+				nb.branches[0]["status"] = choice(c.status)
+			}
+			if c.merged {
+				nb.manufacturers = append(nb.manufacturers, nbManufacturer(5, sent.Name, sent.Slug))
 			}
 			nb.mu.Unlock()
 			out := runApplyJSON(t, configure, env, exitOK, "apply", "--recover")
 			if len(out.Recovered) != 1 || out.Recovered[0].Plan.State != store.PlanFailed {
 				t.Fatalf("apply --recover = %+v", out)
 			}
-			if diff := cmp.Diff([]string{"1 create dcim.manufacturer not_made"}, opResults(out.Recovered[0].Operations)); diff != "" {
+			if diff := cmp.Diff([]string{c.want}, opResults(out.Recovered[0].Operations)); diff != "" {
 				t.Errorf("recovered (-want +got):\n%s", diff)
 			}
 		})
+	}
+	t.Run("not ready", func(t *testing.T) {
+		t.Parallel()
+		nb, env, dataDir, configure := branchPlanned(t)
+		interrupt(t, dataDir, 1)
+		nb.mu.Lock()
+		nb.branches[0]["status"] = choice("failed")
+		nb.mu.Unlock()
+		r := runCLIApp(t, nil, configure, env, "apply", "--recover")
+		if r.code != exitFailure || !strings.Contains(r.stderr, "branch lab is failed: recover it once the branch is ready again, merged or deleted") {
+			t.Errorf("apply --recover: exit code %d\nstderr: %s", r.code, r.stderr)
+		}
+		r = runCLIApp(t, nil, configure, slices.Clone(env[:len(env)-1]), "apply", "--recover")
+		if r.code != exitUsage || !strings.Contains(r.stderr, "plan 1 is of branch lab, and netbox.branching is off: turn it on to recover it") {
+			t.Errorf("apply --recover, branching off: exit code %d\nstderr: %s", r.code, r.stderr)
+		}
+	})
+}
+
+// A link given back that this release can't name, as of a type it doesn't
+// know, is given back all the same, and run abandon says so, rather than
+// failing what it did.
+func TestAbandonNamesWhatItCan(t *testing.T) {
+	t.Parallel()
+	_, env, dataDir, configure := branchPlanned(t)
+	runApplyJSON(t, configure, env, exitOK, "apply", "1")
+	execIn(t, dataDir, "UPDATE links SET object_type = 'dcim.gadget' WHERE id = 2")
+	execIn(t, dataDir, "UPDATE plan_operations SET object_type = 'dcim.gadget' WHERE plan_id = 1 AND seq = 1")
+	r := runCLIApp(t, nil, configure, env, "run", "abandon", "--branch", "lab")
+	if r.code != exitOK || !strings.Contains(r.stdout, "Link #2 to an object of type dcim.gadget, which only the branch held, was removed") ||
+		!strings.Contains(r.stderr, "a link given back can't be named") {
+		t.Errorf("run abandon: exit code %d\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
 	}
 }

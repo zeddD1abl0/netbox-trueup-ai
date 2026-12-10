@@ -86,7 +86,7 @@ func FuzzApply(f *testing.F) {
 			if _, p := h.plan(id); p.State != store.PlanApplying {
 				t.Fatalf("Execute failed with %v, leaving the plan %s", err, p.State)
 			}
-			r = h.recover(id, false)
+			r = h.recover(id)
 			if r.StopReason != store.StopInterrupted {
 				t.Fatalf("Recover = %+v", r)
 			}

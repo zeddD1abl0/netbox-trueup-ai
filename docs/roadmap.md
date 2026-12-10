@@ -244,7 +244,7 @@ Steps 16, 17 and 21 can start at once. Every step works with branching off, the 
 
 - **24. `feat(sync): follow a run's branch, and create and delete branches`.**
   - A run's branch merged in NetBox is recorded, and the objects created in it stay managed in main, with the same IDs; a branch archived or deleted without being merged abandons its run.
-  - Links only the branch held become links for every target once it is merged, and are given back, as abandoning its run gives them, when it is deleted unmerged, also after its run was finished.
+  - Links only the branch held become links for every target once it is merged, and are given back, as abandoning its run gives them, when it is deleted unmerged, also after its run was finished. A branch deleted leaves no status to tell whether it was merged first: main, read by the links' IDs, tells, as recovery reads it.
   - `netbox.manage_branches`, off by default: TrueUp creates a branch for a run and waits until it is ready, and offers to delete the branches it created once their run is finished or abandoned. The docs say what turning it on involves. Audited.
 
 - **25. `feat(netbox): export the permissions TrueUp's token needs`.**

@@ -164,7 +164,7 @@ func TestApplyStopsWithoutRecording(t *testing.T) {
 			if _, p := h.plan(id); p.State != store.PlanApplying {
 				t.Fatalf("the plan is %s", p.State)
 			}
-			r := h.recover(id, false)
+			r := h.recover(id)
 			if r.State != store.PlanFailed || r.StopReason != store.StopInterrupted || r.StoppedAt != 0 {
 				t.Errorf("Recover = %+v", r)
 			}
@@ -233,7 +233,7 @@ func TestRecover(t *testing.T) {
 			if p.State != store.PlanApplying || p.Operations[len(tt.results)-1].Result != store.OpStarted {
 				t.Fatalf("plan %s, operation %d %s", p.State, len(tt.results), p.Operations[len(tt.results)-1].Result)
 			}
-			r := h.recover(id, false)
+			r := h.recover(id)
 			if r.State != store.PlanFailed || r.StopReason != store.StopInterrupted {
 				t.Errorf("Recover = %+v", r)
 			}
@@ -261,33 +261,6 @@ func TestRecover(t *testing.T) {
 	}
 }
 
-// Where the branch a plan was applied in has gone, nothing it wrote
-// remains: recovery records every write started as not made.
-func TestRecoverBranchGone(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, true)
-	id := h.record(h.ops())
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	h.nb.fault = faultAt(1, uncertainMade)
-	h.nb.onWrite = func(fakeWrite) {
-		if len(h.nb.writes) == 1 {
-			cancel()
-		}
-	}
-	if _, err := h.applier(h.s).Execute(ctx, h.begin(h.s, id)); err == nil {
-		t.Fatal("Execute succeeded")
-	}
-	h.nb.readErr = func(string) error { return errors.New("the branch has gone") }
-	r := h.recover(id, true)
-	if r.State != store.PlanFailed || r.StopReason != store.StopInterrupted || r.StoppedAt != 2 {
-		t.Errorf("Recover = %+v", r)
-	}
-	if diff := cmp.Diff(append([]string{store.OpSucceeded, store.OpNotMade}, all("", 6)...), h.results(id)); diff != "" {
-		t.Errorf("results (-want +got):\n%s", diff)
-	}
-}
-
 // Recovery that can't read NetBox changes nothing.
 func TestRecoverCantRead(t *testing.T) {
 	t.Parallel()
@@ -302,14 +275,14 @@ func TestRecoverCantRead(t *testing.T) {
 	}
 	h.nb.readErr = func(string) error { return errors.New("NetBox is down") }
 	run, p := h.plan(id)
-	if _, err := h.applier(h.s).Recover(t.Context(), run, p, false); err == nil || !strings.Contains(err.Error(), "NetBox is down") {
+	if _, err := h.applier(h.s).Recover(t.Context(), run, p); err == nil || !strings.Contains(err.Error(), "NetBox is down") {
 		t.Errorf("Recover = %v", err)
 	}
 	if _, after := h.plan(id); after.State != store.PlanApplying || after.Operations[0].Result != store.OpStarted {
 		t.Errorf("plan %s, operation 1 %s", after.State, after.Operations[0].Result)
 	}
 	h.nb.readErr = nil
-	if r := h.recover(id, false); r.State != store.PlanFailed {
+	if r := h.recover(id); r.State != store.PlanFailed {
 		t.Errorf("Recover = %+v", r)
 	}
 	h.checkRecorded(id)
@@ -321,7 +294,7 @@ func TestRecoverRefusesAPlanNotApplying(t *testing.T) {
 	h := newHarness(t, false)
 	id := h.record(h.ops())
 	run, p := h.plan(id)
-	if _, err := h.applier(h.s).Recover(t.Context(), run, p, false); err == nil {
+	if _, err := h.applier(h.s).Recover(t.Context(), run, p); err == nil {
 		t.Error("Recover recovered a plan ready to apply")
 	}
 }
@@ -353,7 +326,7 @@ func TestRecoverSettlesABatchTogether(t *testing.T) {
 		waited = append(waited, d)
 		return nil
 	}
-	if _, err := a.Recover(t.Context(), run, p, false); err != nil {
+	if _, err := a.Recover(t.Context(), run, p); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
 	if len(waited) != 1 || waited[0] <= DefaultSettle-time.Second || waited[0] > DefaultSettle {

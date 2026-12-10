@@ -738,26 +738,33 @@ func (ex *execution) progress(op store.PlanOperation, result string, written int
 // end ends the apply, completing its plan.applied event.
 func (ex *execution) end(ctx context.Context, s stop) (Result, error) {
 	ex.result.State, ex.result.StopReason, ex.result.StoppedAt, ex.result.StopError, ex.result.Err = s.state, s.reason, s.at, s.text, s.err
-	if err := ex.a.Store.EndApply(ctx, ex.endOf(s, nil)); err != nil {
+	end, err := ex.endOf(s, nil)
+	if err != nil {
+		return ex.result, err
+	}
+	if err := ex.a.Store.EndApply(ctx, end); err != nil {
 		return ex.result, err
 	}
 	return ex.result, nil
 }
 
 // endOf is the record of an apply's end.
-func (ex *execution) endOf(s stop, others []audit.Event) store.ApplyEnd {
+func (ex *execution) endOf(s stop, others []audit.Event) (store.ApplyEnd, error) {
 	result := audit.Succeeded
 	if s.state != store.PlanApplied {
 		result = audit.Failed
 	}
-	counts, _ := json.Marshal(map[string]any{"results": ex.result.Results, "stop_reason": s.reason, "stopped_at": s.at})
+	counts, err := json.Marshal(map[string]any{"results": ex.result.Results, "stop_reason": s.reason, "stopped_at": s.at})
+	if err != nil {
+		return store.ApplyEnd{}, fmt.Errorf("plan %d: write its apply's end: %w", ex.plan.ID, err)
+	}
 	return store.ApplyEnd{
 		PlanID: ex.plan.ID, State: s.state, StopReason: s.reason, StoppedAt: s.at, StopError: s.text,
 		Event: audit.Event{
 			By: ex.a.By, Action: audit.PlanApplied, Result: result, Completes: ex.eventID, Error: s.text, PlanID: ex.plan.ID, Details: counts,
 		},
 		Others: others,
-	}
+	}, nil
 }
 
 // wait waits until the settle time has passed since start.

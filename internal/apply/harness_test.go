@@ -406,10 +406,10 @@ func (f *failingStore) CompleteWrites(ctx context.Context, by audit.By, w store.
 
 // recover recovers a plan left applying, with a new Applier, as a new
 // process would.
-func (h *harness) recover(planID int64, branchGone bool) Result {
+func (h *harness) recover(planID int64) Result {
 	h.t.Helper()
 	run, p := h.plan(planID)
-	r, err := h.applier(h.s).Recover(h.t.Context(), run, p, branchGone)
+	r, err := h.applier(h.s).Recover(h.t.Context(), run, p)
 	if err != nil {
 		h.t.Fatalf("Recover: %v", err)
 	}

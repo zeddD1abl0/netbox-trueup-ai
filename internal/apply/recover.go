@@ -14,12 +14,12 @@ import (
 // settles each write recorded as started and not completed by reading NetBox,
 // as an uncertain write is settled, records each one's result, with the
 // links the creates found made make, and ends the plan failed, interrupted,
-// with a plan.recovered event. Writes sent together are settled together. If
-// the branch the plan was applied in has gone, branchGone, nothing it wrote
-// remains, so every write started is recorded as not made. It reads all it
-// needs before it records anything, and returns an error, changing nothing,
-// if NetBox can't be read.
-func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan, branchGone bool) (Result, error) {
+// with a plan.recovered event. Writes sent together are settled together. It
+// reads a.NetBox, which the caller points at main when the plan's branch has
+// been merged or has gone: main then holds what the branch wrote only if it
+// was merged. It reads all it needs before it records anything, and returns
+// an error, changing nothing, if NetBox can't be read.
+func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan) (Result, error) {
 	if p.State != store.PlanApplying {
 		return Result{}, fmt.Errorf("plan %d is %s, not applying", p.ID, p.State)
 	}
@@ -42,12 +42,6 @@ func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan, bran
 	}
 	results := make([][]settled, len(groups))
 	for g, ops := range groups {
-		if branchGone {
-			for range ops {
-				results[g] = append(results[g], settled{result: store.OpNotMade, note: "the branch it was written in has gone"})
-			}
-			continue
-		}
 		bodies := make([]json.RawMessage, len(ops))
 		for i, op := range ops {
 			if bodies[i], err = withIDs(op.Body, ex.ids()); err != nil {
@@ -85,13 +79,17 @@ func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan, bran
 		s.at = groups[0][0].Seq
 		s.text = fmt.Sprintf("its apply was interrupted while operation %d was sent", s.at)
 	}
-	details, err := json.Marshal(map[string]any{"results": ex.result.Results, "branch_gone": branchGone})
+	details, err := json.Marshal(map[string]any{"results": ex.result.Results})
 	if err != nil {
 		return ex.result, err
 	}
 	recovered := audit.Event{By: a.By, Action: audit.PlanRecovered, Result: audit.Succeeded, PlanID: p.ID, Details: details}
 	ex.result.State, ex.result.StopReason, ex.result.StoppedAt, ex.result.StopError = s.state, s.reason, s.at, s.text
-	if err := a.Store.EndApply(ctx, ex.endOf(s, []audit.Event{recovered})); err != nil {
+	end, err := ex.endOf(s, []audit.Event{recovered})
+	if err != nil {
+		return ex.result, err
+	}
+	if err := a.Store.EndApply(ctx, end); err != nil {
 		return ex.result, err
 	}
 	return ex.result, nil

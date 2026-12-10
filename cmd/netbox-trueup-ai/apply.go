@@ -36,9 +36,14 @@ const (
 	exitApplyStopped = 5
 )
 
-// branchMerged is the status of a branch netbox-branching merged, whose
-// changes main holds now.
-const branchMerged = "merged"
+// branchMerged and branchArchived are the statuses of a branch
+// netbox-branching merged, whose changes main holds now: archived is merged
+// and deprovisioned (Branch.archive and get_merged_changes in
+// netbox_branching/models/branches.py).
+const (
+	branchMerged   = "merged"
+	branchArchived = "archived"
+)
 
 func newApplyCommand(a *app) *cobra.Command {
 	var (
@@ -299,7 +304,7 @@ func (a *app) applyPlan(ctx context.Context, cfg *config.Config, url string, pla
 			err = errors.Join(err, fmt.Errorf("release the apply lock: %w", unlockErr))
 		}
 	}()
-	env := applyEnv{db: db, nb: c, lock: lock, by: by, specs: dcim.Specs(), logger: a.logger}
+	env := applyEnv{db: db, nb: c, branching: cfg.Settings.NetBox.Branching, lock: lock, by: by, specs: dcim.Specs(), logger: a.logger}
 	recovered, err := env.recoverAll(ctx, url)
 	result.Recovered = recovered
 	if err != nil {
@@ -446,12 +451,14 @@ func whoApplies(ctx context.Context, db store.Store, url string) string {
 
 // applyEnv is what an apply, or a recovery, works with.
 type applyEnv struct {
-	db     store.Store
-	nb     *netbox.Client
-	lock   store.ApplyLock
-	by     audit.By
-	specs  []*model.Spec
-	logger *slog.Logger
+	db store.Store
+	nb *netbox.Client
+	// branching is netbox.branching.
+	branching bool
+	lock      store.ApplyLock
+	by        audit.By
+	specs     []*model.Spec
+	logger    *slog.Logger
 }
 
 // recoverAll recovers every interrupted apply of the NetBox url, oldest
@@ -493,18 +500,22 @@ func (e applyEnv) recoverPlan(ctx context.Context, run store.Run, planID int64) 
 			started = append(started, op.Seq)
 		}
 	}
-	nb, gone := e.nb, false
+	nb := e.nb
 	if run.BranchSchemaID != "" {
+		if !e.branching {
+			return recoveredJSON{}, usageError{fmt.Errorf("plan %d is of branch %s, and netbox.branching is off: turn it on to recover it", planID, cell(run.BranchName))}
+		}
 		b, err := findBranchBySchema(ctx, e.nb, run.BranchSchemaID)
 		switch {
 		case errors.Is(err, netbox.ErrNoBranch):
-			gone = true
+			// Main holds what the branch wrote only if it was merged before
+			// it was deleted; reading main tells.
 		case err != nil:
 			return recoveredJSON{}, err
-		case b.Status == branchMerged:
+		case b.Status == branchMerged || b.Status == branchArchived:
 			// Main holds what the branch held.
 		case !b.Ready():
-			return recoveredJSON{}, fmt.Errorf("branch %s is %s: recover it once it is ready", cell(b.Name), cell(b.Status))
+			return recoveredJSON{}, fmt.Errorf("branch %s is %s: recover it once the branch is ready again, merged or deleted", cell(b.Name), cell(b.Status))
 		default:
 			if nb, err = e.nb.InBranch(ctx, b); err != nil {
 				return recoveredJSON{}, fmt.Errorf("read through branch %s: %w", cell(b.Name), err)
@@ -512,7 +523,7 @@ func (e applyEnv) recoverPlan(ctx context.Context, run store.Run, planID int64) 
 		}
 	}
 	e.logger.Warn("recovering an apply that was interrupted, by reading NetBox", "plan", planID, "writes", len(started))
-	res, err := e.applier(nb, run, nil).Recover(ctx, run, p, gone)
+	res, err := e.applier(nb, run, nil).Recover(ctx, run, p)
 	if err != nil {
 		return recoveredJSON{}, err
 	}

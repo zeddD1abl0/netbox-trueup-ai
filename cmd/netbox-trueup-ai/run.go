@@ -450,6 +450,9 @@ Exit codes:
 			for _, r := range result.Reverted {
 				l := r.Link
 				name := auditName(l.Type, l.Identity)
+				if l.Identity == nil {
+					name = "an object of type " + cell(l.Type)
+				}
 				what := "requested again"
 				if r.Result == "removed" {
 					what = "removed, since nothing requested it"
@@ -531,7 +534,9 @@ func (a *app) endRun(ctx context.Context, cfg *config.Config, end store.RunEnd) 
 		}
 		identity, err := linkIdentity(specs, *c.Was)
 		if err != nil {
-			return runEndedJSON{}, fmt.Errorf("run %d was ended: %w", ended.Run.ID, err)
+			// The run has ended, and the link was given back: say what
+			// can't be read, rather than fail what was done.
+			a.logger.Warn("a link given back can't be named", "run", ended.Run.ID, "link", c.Link.ID, "error", err)
 		}
 		r := revertedJSON{Link: linkJSONOf(*c.Was, identity), Result: "requested"}
 		if c.Remove {
