@@ -23,6 +23,9 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	if args := os.Getenv(testCLIEnv); args != "" {
+		os.Exit(runTestCLI(args))
+	}
 	os.Exit(runWithServices(m))
 }
 
