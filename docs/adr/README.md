@@ -23,7 +23,7 @@ An architecture decision record (ADR) captures one significant decision: the pro
 | [0015](0015-sign-in-and-provisioning.md) | Sign in with OpenID Connect, SAML or local accounts, provision with SCIM, and never trust proxy headers | Accepted |
 | [0016](0016-permissions-and-approval-policies.md) | Scoped permissions, and approval policies and change references that can be turned on | Accepted; NetBox decides merges without a change request integration since [0033](0033-runs-against-main-or-a-chosen-branch.md) |
 | [0017](0017-netbox-branches.md) | Write plans through NetBox branches where teams want them | Superseded by [0033](0033-runs-against-main-or-a-chosen-branch.md) |
-| [0018](0018-cli-conventions.md) | CLI conventions: command names, exit codes and machine-readable output | Accepted; `follow`, `unlink` and `links` join the top-level verbs in [0037](0037-link-each-netbox-object-once-for-every-target.md) |
+| [0018](0018-cli-conventions.md) | CLI conventions: command names, exit codes and machine-readable output | Accepted; `follow`, `unlink` and `links` join the top-level verbs in [0037](0037-link-each-netbox-object-once-for-every-target.md), and `run` the nouns in [0040](0040-plan-in-runs-against-main-or-a-branch.md) |
 | [0019](0019-own-netbox-rest-client.md) | Read and write NetBox through our own REST client on net/http | Accepted; how it writes is in [0039](0039-write-to-netbox-once.md) |
 | [0020](0020-git-sources-with-go-git.md) | Fetch Git sources with go-git v6, leaving out files larger than the limit | Accepted |
 | [0021](0021-forward-only-migrations-when-opening.md) | Migrate the database forward only, when a command opens it | Accepted |
@@ -32,7 +32,7 @@ An architecture decision record (ADR) captures one significant decision: the pro
 | [0024](0024-read-source-files-as-pyyaml-does.md) | Read source files as PyYAML does, within fixed limits, and validate them with santhosh-tekuri/jsonschema | Accepted |
 | [0025](0025-match-by-netbox-uniqueness-rules.md) | Match definitions to NetBox by its uniqueness rules, compare them side by side, and record each comparison as compare prints it | Accepted; compare prints objects merged from the comparisons it records since [0032](0032-compare-definitions-across-sources-as-objects.md) |
 | [0026](0026-compare-children-by-their-key.md) | Compare a device type's component templates by their key, with a row for each child, and leave children only NetBox has unmanaged | Accepted |
-| [0027](0027-nest-port-mappings-in-their-front-port.md) | Compare port mappings as children of their front port, keyed by position | Accepted |
+| [0027](0027-nest-port-mappings-in-their-front-port.md) | Compare port mappings as children of their front port, keyed by position | Accepted; a plan clears a front port's mappings before setting them, since NetBox refuses one it has, in [0040](0040-plan-in-runs-against-main-or-a-branch.md) |
 | [0028](0028-no-inventory-item-templates.md) | Don't support inventory item templates | Accepted |
 | [0029](0029-keep-a-lookup-table-of-definitions.md) | Keep each source's definitions in the database, and read them from there | Accepted |
 | [0030](0030-compare-what-netbox-has-by-default.md) | Compare what NetBox has by default, matching definitions by their unique values first | Accepted; links and requests join the default scope in [0038](0038-compare-linked-objects-by-id.md) |
@@ -45,6 +45,7 @@ An architecture decision record (ADR) captures one significant decision: the pro
 | [0037](0037-link-each-netbox-object-once-for-every-target.md) | Link each NetBox object once, for every target, to the file its primary definition is in | Accepted |
 | [0038](0038-compare-linked-objects-by-id.md) | Compare linked objects with their NetBox objects by ID, as their links claim them | Accepted |
 | [0039](0039-write-to-netbox-once.md) | Write to NetBox once, and say whether NetBox refused the write or may have made it | Accepted |
+| [0040](0040-plan-in-runs-against-main-or-a-branch.md) | Plan in runs against main or a branch | Accepted |
 
 ## When to write one
 

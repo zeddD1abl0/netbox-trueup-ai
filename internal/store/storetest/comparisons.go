@@ -43,6 +43,20 @@ func loadDefinitions(t *testing.T, s store.Store, source, version string, at tim
 	return reload(t, s, source, version, at, defs...)
 }
 
+// loadDefinitionsInSQL is loadDefinitions for a store at an older schema,
+// recording the fetch in SQL that db runs.
+func loadDefinitionsInSQL(t *testing.T, s store.Store, db SQL, source, version string, at time.Time, defs ...store.Definition) loaded {
+	t.Helper()
+	var paths []string
+	for _, d := range defs {
+		if d.Path != "" {
+			paths = append(paths, d.Path)
+		}
+	}
+	recordInSQL(t, db, success(source, version, at, paths...))
+	return reload(t, s, source, version, at, defs...)
+}
+
 // reload records a load of the definitions given from source's snapshot of
 // version.
 func reload(t *testing.T, s store.Store, source, version string, at time.Time, defs ...store.Definition) loaded {
@@ -297,11 +311,13 @@ func CheckComparisonsSchema(t *testing.T, s store.Store, try func(statement stri
 // FillForLinkedOutcomesMigration records, in a store at schema version 7, a
 // source's definitions and their comparisons in main and in a branch, and
 // returns a function that checks that a store, migrated since, keeps them,
-// and records the outcomes of definitions compared with linked objects.
-func FillForLinkedOutcomesMigration(t *testing.T, s store.Store) (check func(*testing.T, store.Store)) {
+// and records the outcomes of definitions compared with linked objects. It
+// records the fetch in SQL that db runs, since RecordFetch's audit events
+// have columns added since.
+func FillForLinkedOutcomesMigration(t *testing.T, s store.Store, db SQL) (check func(*testing.T, store.Store)) {
 	t.Helper()
 	a, b := key("Dell/a.yaml", "A"), key("Dell/b.yaml", "B")
-	l := loadDefinitions(t, s, "lib", "v1", t0, definition("Dell/a.yaml", "A", "v1"), definition("Dell/b.yaml", "B", "v1"))
+	l := loadDefinitionsInSQL(t, s, db, "lib", "v1", t0, definition("Dell/a.yaml", "A", "v1"), definition("Dell/b.yaml", "B", "v1"))
 	main := l.run(t0.Add(time.Minute), true, l.comparison(a, "candidate", 3), l.comparison(b, "conflict", 4))
 	recordComparisons(t, s, main)
 	lab := inBranch(l.run(t0.Add(2*time.Minute), true, l.comparison(a, "absent", 0)), "lab00001", "lab", 7)

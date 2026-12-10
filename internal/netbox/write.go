@@ -46,6 +46,13 @@ var ErrPreconditionFailed = errors.New("the object changed since TrueUp read it"
 // bound to a branch, of an object type that netbox-branching doesn't branch.
 var ErrNotBranched = errors.New("netbox-branching doesn't branch this object type, so NetBox would write it to main")
 
+// ErrNoETag is ETagOf's error for an object with neither last_updated nor
+// created, as an object made without them, such as by a fixture or a
+// migration, may be. NetBox gives it no ETag, and checks no If-Match when it
+// is written (ETagMixin._validate_etag in netbox/netbox/api/viewsets/
+// __init__.py), so a change made to it since it was read can't be told.
+var ErrNoETag = errors.New("the object has neither last_updated nor created, which NetBox makes its ETag of")
+
 // Outcome says what became of a write that didn't succeed.
 type Outcome uint8
 
@@ -298,14 +305,14 @@ func CheckChangelogMessage(msg string) error {
 	return nil
 }
 
-// etagPattern matches the ETags NetBox gives: weak, of the time an object
-// last changed (ETagMixin._get_etag in netbox/netbox/api/viewsets/
-// __init__.py). The client checks them before sending one in If-Match, which
-// NetBox splits at commas.
 // requestIDPattern is the X-Request-ID NetBox gives, a UUID as Python's str
 // writes it (CoreMiddleware.__call__ in netbox/netbox/middleware.py).
 var requestIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+// etagPattern matches the ETags NetBox gives: weak, of the time an object
+// last changed (ETagMixin._get_etag in netbox/netbox/api/viewsets/
+// __init__.py). The client checks them before sending one in If-Match, which
+// NetBox splits at commas.
 var etagPattern = regexp.MustCompile(`^W/"[\x21\x23-\x2b\x2d-\x7e]{1,64}"$`)
 
 // ETagOf returns the ETag NetBox gives the object raw, as a listing or an
@@ -341,7 +348,7 @@ func ETagOf(raw json.RawMessage) (string, error) {
 			return "", errors.New("the object's last_updated is null, and it has no created, which NetBox then makes its ETag of: read it with created")
 		}
 		if string(v) == "null" {
-			return "", errors.New("the object has neither last_updated nor created, which NetBox makes its ETag of")
+			return "", ErrNoETag
 		}
 	}
 	var s string

@@ -472,7 +472,7 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	}
 	// By identity, as import and follow decide (ADR 0037), not as links
 	// claim objects.
-	found, err := a.compareObjects(ctx, cfg, db, c, sources, nil, sel, false)
+	found, err := a.compareObjects(ctx, cfg, db, c, sources, nil, sel, false, nil)
 	if err != nil {
 		return linksResult{}, err
 	}

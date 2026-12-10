@@ -512,10 +512,12 @@ func CheckLinksSchema(t *testing.T, s store.Store, try func(statement string) er
 
 // FillForLinksMigration records, in a store at schema version 6, a source,
 // its definitions and their comparisons, and returns a function that checks
-// that a store, migrated since, keeps them and records links.
-func FillForLinksMigration(t *testing.T, s store.Store) (check func(*testing.T, store.Store)) {
+// that a store, migrated since, keeps them and records links. It records
+// the fetch in SQL that db runs, since RecordFetch's audit events have
+// columns added since.
+func FillForLinksMigration(t *testing.T, s store.Store, db SQL) (check func(*testing.T, store.Store)) {
 	t.Helper()
-	l := loadDefinitions(t, s, "lib", "v1", t0, definition("Dell/a.yaml", "A", "v1"))
+	l := loadDefinitionsInSQL(t, s, db, "lib", "v1", t0, definition("Dell/a.yaml", "A", "v1"))
 	r := l.run(t0.Add(time.Minute), true, l.comparison(key("Dell/a.yaml", "A"), "candidate", 3))
 	recordComparisons(t, s, r)
 	return func(t *testing.T, s store.Store) {

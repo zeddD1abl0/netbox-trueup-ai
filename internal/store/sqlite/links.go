@@ -3,7 +3,6 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 
@@ -35,16 +34,8 @@ func (s *Store) ChangeLinks(ctx context.Context, by audit.By, run store.LinkRun,
 	}
 	var made []store.LinkChange
 	err = s.inTx(ctx, nil, func(q *sqlitedb.Queries) error {
-		for _, l := range run.Loads {
-			status, err := loadStatus(ctx, q, l.Source)
-			if errors.Is(err, store.ErrNotFound) {
-				return fmt.Errorf("source %s: %w: it has no snapshot", l.Source, store.ErrSnapshotChanged)
-			} else if err != nil {
-				return fmt.Errorf("source %s: %w", l.Source, err)
-			}
-			if err := l.Check(status); err != nil {
-				return fmt.Errorf("source %s: %w", l.Source, err)
-			}
+		if err := checkLoads(ctx, q, run.Loads); err != nil {
+			return err
 		}
 		rows, err := q.ListNetBoxLinks(ctx, run.NetBoxURL)
 		if err != nil {

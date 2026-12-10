@@ -9,6 +9,87 @@ import (
 	"context"
 )
 
+// iteratorForCopyPlanFiles implements pgx.CopyFromSource.
+type iteratorForCopyPlanFiles struct {
+	rows                 []CopyPlanFilesParams
+	skippedFirstNextCall bool
+}
+
+func (r *iteratorForCopyPlanFiles) Next() bool {
+	if len(r.rows) == 0 {
+		return false
+	}
+	if !r.skippedFirstNextCall {
+		r.skippedFirstNextCall = true
+		return true
+	}
+	r.rows = r.rows[1:]
+	return len(r.rows) > 0
+}
+
+func (r iteratorForCopyPlanFiles) Values() ([]interface{}, error) {
+	return []interface{}{
+		r.rows[0].PlanID,
+		r.rows[0].Source,
+		r.rows[0].Path,
+		r.rows[0].Digest,
+	}, nil
+}
+
+func (r iteratorForCopyPlanFiles) Err() error {
+	return nil
+}
+
+func (q *Queries) CopyPlanFiles(ctx context.Context, arg []CopyPlanFilesParams) (int64, error) {
+	return q.db.CopyFrom(ctx, []string{"plan_files"}, []string{"plan_id", "source", "path", "digest"}, &iteratorForCopyPlanFiles{rows: arg})
+}
+
+// iteratorForCopyPlanOperations implements pgx.CopyFromSource.
+type iteratorForCopyPlanOperations struct {
+	rows                 []CopyPlanOperationsParams
+	skippedFirstNextCall bool
+}
+
+func (r *iteratorForCopyPlanOperations) Next() bool {
+	if len(r.rows) == 0 {
+		return false
+	}
+	if !r.skippedFirstNextCall {
+		r.skippedFirstNextCall = true
+		return true
+	}
+	r.rows = r.rows[1:]
+	return len(r.rows) > 0
+}
+
+func (r iteratorForCopyPlanOperations) Values() ([]interface{}, error) {
+	return []interface{}{
+		r.rows[0].PlanID,
+		r.rows[0].Seq,
+		r.rows[0].Kind,
+		r.rows[0].ObjectType,
+		r.rows[0].Object,
+		r.rows[0].Path,
+		r.rows[0].NetboxID,
+		r.rows[0].LinkID,
+		r.rows[0].NewLink,
+		r.rows[0].Etag,
+		r.rows[0].EtagFrom,
+		r.rows[0].Body,
+		r.rows[0].Changes,
+		r.rows[0].Source,
+		r.rows[0].File,
+	}, nil
+}
+
+func (r iteratorForCopyPlanOperations) Err() error {
+	return nil
+}
+
+func (q *Queries) CopyPlanOperations(ctx context.Context, arg []CopyPlanOperationsParams) (int64, error) {
+	return q.db.CopyFrom(ctx, []string{"plan_operations"}, []string{"plan_id", "seq", "kind", "object_type", "object", "path", "netbox_id", "link_id", "new_link", "etag", "etag_from", "body", "changes", "source", "file"}, &iteratorForCopyPlanOperations{rows: arg})
+}
+
 // iteratorForInsertComparisons implements pgx.CopyFromSource.
 type iteratorForInsertComparisons struct {
 	rows                 []InsertComparisonsParams

@@ -30,6 +30,9 @@ type AuditEvent struct {
 	NetboxBranch  pgtype.Text
 	NetboxID      pgtype.Int8
 	Details       string
+	RunID         pgtype.Int8
+	PlanID        pgtype.Int8
+	ChangeRef     pgtype.Text
 }
 
 type Comparison struct {
@@ -103,6 +106,65 @@ type Link struct {
 	Object      string
 	RequestedAt pgtype.Timestamptz
 	LinkedAt    pgtype.Timestamptz
+}
+
+type Plan struct {
+	ID            int64
+	RunID         int64
+	State         string
+	ChangeRef     pgtype.Text
+	BuiltAt       pgtype.Timestamptz
+	NetboxVersion string
+	Release       string
+	Scope         string
+	Counts        string
+	Report        string
+}
+
+type PlanFile struct {
+	PlanID int64
+	Source string
+	Path   string
+	Digest string
+}
+
+type PlanOperation struct {
+	PlanID     int64
+	Seq        int64
+	Kind       string
+	ObjectType string
+	Object     string
+	Path       string
+	NetboxID   pgtype.Int8
+	LinkID     pgtype.Int8
+	NewLink    pgtype.Text
+	Etag       pgtype.Text
+	EtagFrom   pgtype.Int8
+	Body       pgtype.Text
+	Changes    string
+	Source     pgtype.Text
+	File       pgtype.Text
+}
+
+type PlanSource struct {
+	PlanID      int64
+	Source      string
+	Version     string
+	LoadVersion string
+	Reader      string
+	Settings    string
+	LoadedAt    pgtype.Timestamptz
+}
+
+type Run struct {
+	ID             int64
+	NetboxUrl      string
+	BranchSchemaID pgtype.Text
+	BranchID       pgtype.Int8
+	BranchName     pgtype.Text
+	State          string
+	StartedAt      pgtype.Timestamptz
+	EndedAt        pgtype.Timestamptz
 }
 
 type Snapshot struct {

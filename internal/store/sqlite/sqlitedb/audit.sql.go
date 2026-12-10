@@ -51,9 +51,10 @@ const insertAuditEvent = `-- name: InsertAuditEvent :exec
 INSERT INTO audit_events (
     occurred_at, actor_kind, actor, actor_id, host, sudo_user, sudo_user_id,
     through, client_address, action, result, completes, error, source,
-    object_type, object, netbox_url, netbox_branch, netbox_id, details
+    object_type, object, netbox_url, netbox_branch, netbox_id, details,
+    run_id, plan_id, change_ref
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 )
 `
 
@@ -78,6 +79,9 @@ type InsertAuditEventParams struct {
 	NetboxBranch  sql.NullString
 	NetboxID      sql.NullInt64
 	Details       string
+	RunID         sql.NullInt64
+	PlanID        sql.NullInt64
+	ChangeRef     sql.NullString
 }
 
 func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error {
@@ -102,6 +106,9 @@ func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventPara
 		arg.NetboxBranch,
 		arg.NetboxID,
 		arg.Details,
+		arg.RunID,
+		arg.PlanID,
+		arg.ChangeRef,
 	)
 	return err
 }
@@ -110,7 +117,8 @@ const listAuditEvents = `-- name: ListAuditEvents :many
 SELECT
     id, occurred_at, actor_kind, actor, actor_id, host, sudo_user,
     sudo_user_id, through, client_address, action, result, completes, error,
-    source, object_type, object, netbox_url, netbox_branch, netbox_id, details
+    source, object_type, object, netbox_url, netbox_branch, netbox_id, details,
+    run_id, plan_id, change_ref
 FROM audit_events
 WHERE
     (?1 IS NULL OR occurred_at >= ?1)
@@ -123,21 +131,27 @@ WHERE
         OR sudo_user_id = ?3
     )
     AND (?4 IS NULL OR source = ?4)
+    AND (?5 IS NULL OR run_id = ?5)
+    AND (?6 IS NULL OR plan_id = ?6)
+    AND (?7 IS NULL OR change_ref = ?7)
     AND (
-        ?5 IS NULL
-        OR action IN (SELECT value FROM json_each(?5))
+        ?8 IS NULL
+        OR action IN (SELECT value FROM json_each(?8))
     )
 ORDER BY id DESC
-LIMIT ?6
+LIMIT ?9
 `
 
 type ListAuditEventsParams struct {
-	Since   interface{}
-	Until   interface{}
-	Actor   interface{}
-	Source  interface{}
-	Actions interface{}
-	Max     int64
+	Since     interface{}
+	Until     interface{}
+	Actor     interface{}
+	Source    interface{}
+	RunID     interface{}
+	PlanID    interface{}
+	ChangeRef interface{}
+	Actions   interface{}
+	Max       int64
 }
 
 // Lists the latest events that match, newest first, up to max of them, or
@@ -152,6 +166,9 @@ func (q *Queries) ListAuditEvents(ctx context.Context, arg ListAuditEventsParams
 		arg.Until,
 		arg.Actor,
 		arg.Source,
+		arg.RunID,
+		arg.PlanID,
+		arg.ChangeRef,
 		arg.Actions,
 		arg.Max,
 	)
@@ -184,6 +201,9 @@ func (q *Queries) ListAuditEvents(ctx context.Context, arg ListAuditEventsParams
 			&i.NetboxBranch,
 			&i.NetboxID,
 			&i.Details,
+			&i.RunID,
+			&i.PlanID,
+			&i.ChangeRef,
 		); err != nil {
 			return nil, err
 		}

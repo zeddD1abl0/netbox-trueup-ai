@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -279,7 +280,17 @@ func nbManufacturer(id int, name, slug string) map[string]any {
 	return map[string]any{
 		"id": id, "url": "http://192.0.2.1/api/dcim/manufacturers/" + strconv.Itoa(id) + "/", "display": name,
 		"name": name, "slug": slug, "description": "", "comments": "", "tags": []any{}, "devicetype_count": 1,
+		"created": nbCreated, "last_updated": nbUpdated(id),
 	}
+}
+
+// nbCreated is when the fake's objects were created, and nbUpdated when
+// the one with an ID was last updated, as NetBox gives them: plan makes
+// ETags of them.
+const nbCreated = "2026-11-02T03:04:05.123456Z"
+
+func nbUpdated(id int) string {
+	return fmt.Sprintf("2026-11-20T10:%02d:%02d.000001Z", id/60%60, id%60)
 }
 
 // nbDeviceType is a device type as NetBox's API gives it, with fields
@@ -293,6 +304,7 @@ func nbDeviceType(id int, maker map[string]any, modelName, slug string, fields m
 		"model": modelName, "slug": slug, "part_number": "", "u_height": 1.0, "exclude_from_utilization": false,
 		"is_full_depth": true, "subdevice_role": nil, "airflow": nil, "cooling_method": nil, "weight": nil,
 		"weight_unit": nil, "end_of_life": nil, "description": "", "comments": "", "tags": []any{}, "device_count": 0,
+		"created": nbCreated, "last_updated": nbUpdated(id),
 	}
 	maps.Copy(o, fields)
 	return o
@@ -314,6 +326,7 @@ var templateFields = map[string]map[string]any{
 func nbTemplate(endpoint string, id int, dt map[string]any, name string, fields map[string]any) map[string]any {
 	o := map[string]any{
 		"id": id, "display": name, "module_type": nil, "name": name, "label": "", "description": "",
+		"created": nbCreated, "last_updated": nbUpdated(id),
 		"device_type": map[string]any{
 			"id": dt["id"], "display": dt["model"], "manufacturer": dt["manufacturer"], "model": dt["model"], "slug": dt["slug"], "description": "",
 		},
@@ -422,27 +435,28 @@ Warnings:
 	}
 
 	// Every manufacturer, and the device types of those the source names
-	// that NetBox has, with the fields the specs describe.
-	if got := nb.listed("/api/dcim/manufacturers/"); len(got) != 1 || got[0].Get("fields") != "id,name,slug,description,comments" {
+	// that NetBox has, with the fields the specs describe, and
+	// those their ETags are made of.
+	if got := nb.listed("/api/dcim/manufacturers/"); len(got) != 1 || got[0].Get("fields") != "id,last_updated,created,name,slug,description,comments" {
 		t.Errorf("manufacturers listed with %v", got)
 	}
 	got := nb.listed("/api/dcim/device-types/")
 	if len(got) != 1 || !slices.Equal(got[0]["manufacturer_id"], []string{"1", "2"}) ||
-		got[0].Get("fields") != "id,manufacturer,model,slug,part_number,u_height,exclude_from_utilization,is_full_depth,subdevice_role,airflow,cooling_method,weight,weight_unit,end_of_life,description,comments" {
+		got[0].Get("fields") != "id,last_updated,created,manufacturer,model,slug,part_number,u_height,exclude_from_utilization,is_full_depth,subdevice_role,airflow,cooling_method,weight,weight_unit,end_of_life,description,comments" {
 		t.Errorf("device types listed with %v", got)
 	}
 	// The templates of the device types matched, with their specs' fields.
 	for endpoint, fields := range map[string]string{
-		"/api/dcim/console-port-templates/":        "id,device_type,name,label,type,description",
-		"/api/dcim/console-server-port-templates/": "id,device_type,name,label,type,description",
-		"/api/dcim/power-port-templates/":          "id,device_type,name,label,type,maximum_draw,allocated_draw,description",
-		"/api/dcim/power-outlet-templates/":        "id,device_type,name,label,type,color,power_port,feed_leg,description",
-		"/api/dcim/interface-templates/":           "id,device_type,name,label,type,channels,channel_id,enabled,mgmt_only,description,parent,bridge,poe_mode,poe_type,rf_role",
-		"/api/dcim/rear-port-templates/":           "id,device_type,name,label,type,color,positions,description",
+		"/api/dcim/console-port-templates/":        "id,last_updated,created,device_type,name,label,type,description",
+		"/api/dcim/console-server-port-templates/": "id,last_updated,created,device_type,name,label,type,description",
+		"/api/dcim/power-port-templates/":          "id,last_updated,created,device_type,name,label,type,maximum_draw,allocated_draw,description",
+		"/api/dcim/power-outlet-templates/":        "id,last_updated,created,device_type,name,label,type,color,power_port,feed_leg,description",
+		"/api/dcim/interface-templates/":           "id,last_updated,created,device_type,name,label,type,channels,channel_id,enabled,mgmt_only,description,parent,bridge,poe_mode,poe_type,rf_role",
+		"/api/dcim/rear-port-templates/":           "id,last_updated,created,device_type,name,label,type,color,positions,description",
 		// A front port's mappings, nested in it.
-		"/api/dcim/front-port-templates/": "id,device_type,name,label,type,color,positions,description,rear_ports",
-		"/api/dcim/module-bay-templates/": "id,device_type,name,label,position,enabled,description",
-		"/api/dcim/device-bay-templates/": "id,device_type,name,label,enabled,description",
+		"/api/dcim/front-port-templates/": "id,last_updated,created,device_type,name,label,type,color,positions,description,rear_ports",
+		"/api/dcim/module-bay-templates/": "id,last_updated,created,device_type,name,label,position,enabled,description",
+		"/api/dcim/device-bay-templates/": "id,last_updated,created,device_type,name,label,enabled,description",
 	} {
 		got := nb.listed(endpoint)
 		if len(got) != 1 || !slices.Equal(got[0]["device_type_id"], []string{"10", "11"}) || got[0].Get("fields") != fields {

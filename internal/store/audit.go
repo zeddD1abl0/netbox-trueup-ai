@@ -162,6 +162,8 @@ func PrepareEvent(e audit.Event) (audit.Event, error) {
 		return audit.Event{}, fmt.Errorf("audit event %s can complete only an event recorded before it, and only with a result", e.Action)
 	case e.NetBoxID < 0:
 		return audit.Event{}, fmt.Errorf("audit event %s has a negative NetBox ID", e.Action)
+	case e.RunID < 0 || e.PlanID < 0:
+		return audit.Event{}, fmt.Errorf("audit event %s names a negative run or plan", e.Action)
 	}
 	details := []byte("{}")
 	if e.Details != nil {
@@ -175,7 +177,7 @@ func PrepareEvent(e audit.Event) (audit.Event, error) {
 		details = b.Bytes()
 	}
 	e.Details = details
-	for _, s := range []*string{&e.Error, &e.Source, &e.ObjectType, &e.Object, &e.NetBoxURL, &e.NetBoxBranch} {
+	for _, s := range []*string{&e.Error, &e.Source, &e.ObjectType, &e.Object, &e.NetBoxURL, &e.NetBoxBranch, &e.ChangeRef} {
 		*s = cleanText(*s)
 	}
 	return e, nil

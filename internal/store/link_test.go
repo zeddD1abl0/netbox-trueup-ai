@@ -194,10 +194,39 @@ func TestFollowsJSON(t *testing.T) {
 		{store.Follows{}, `{"kind":"netbox"}`},
 		{fileA, `{"kind":"definition","source":"lib","path":"Dell/a.yaml","identity":null}`},
 		{store.Follows{Source: "lib", Identity: `{"name":"Dell"}`}, `{"kind":"definition","source":"lib","path":"","identity":{"name":"Dell"}}`},
+		{store.Follows{Source: "a<b", Identity: `{"name":"AT&T <x>"}`}, `{"kind":"definition","source":"a<b","path":"","identity":{"name":"AT&T <x>"}}`},
 	} {
-		got, err := json.Marshal(tt.follows)
-		if err != nil || string(got) != tt.want {
-			t.Errorf("Marshal(%+v) = %s, %v; want %s", tt.follows, got, err, tt.want)
+		got, err := store.FollowsColumn(tt.follows)
+		if err != nil || got != tt.want {
+			t.Errorf("FollowsColumn(%+v) = %s, %v; want %s", tt.follows, got, err, tt.want)
+		}
+		var back store.Follows
+		if err := json.Unmarshal([]byte(got), &back); err != nil || back != tt.follows {
+			t.Errorf("Unmarshal(%s) = %+v, %v; want %+v", got, back, err, tt.follows)
+		}
+	}
+	// Read as written by any encoder, the identity compacted.
+	var back store.Follows
+	if err := json.Unmarshal([]byte(`{"kind":"definition","source":"lib","path":"","identity":{ "name" : "Dell" }}`), &back); err != nil ||
+		back != (store.Follows{Source: "lib", Identity: `{"name":"Dell"}`}) {
+		t.Errorf("Unmarshal of an identity spaced out = %+v, %v", back, err)
+	}
+	for _, refused := range []string{
+		`{"kind":"netbox","source":"lib"}`,
+		`{"kind":"netbox","identity":null}`,
+		`{"kind":"definition","source":"lib"}`,
+		`{"kind":"definition","path":"a.yaml"}`,
+		`{"kind":"definition","source":"","path":"a.yaml","identity":null}`,
+		`{"kind":"definition","source":"lib","path":"","identity":null}`,
+		`{"kind":"definition","source":"lib","path":"a.yaml","identity":{"name":"Dell"}}`,
+		`{"kind":"definition","source":"lib","path":"","identity":["Dell"]}`,
+		`{"kind":"file","source":"lib","path":"a.yaml"}`,
+		`{"kind":"netbox","extra":1}`,
+		`[]`,
+	} {
+		back := store.Follows{Source: "kept"}
+		if err := json.Unmarshal([]byte(refused), &back); err == nil || back != (store.Follows{Source: "kept"}) {
+			t.Errorf("Unmarshal(%s) = %+v, %v; want it refused, changing nothing", refused, back, err)
 		}
 	}
 }

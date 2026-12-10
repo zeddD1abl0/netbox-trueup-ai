@@ -401,7 +401,7 @@ func (lc linkClaims) linkedIDs() map[string][]int64 {
 // observed. A type listed whole already, as manufacturers are once any
 // definition is compared, isn't read again: NetBox hasn't got an object of
 // it that wasn't listed. An object NetBox doesn't give is missing.
-func readLinked(ctx context.Context, c *netbox.Client, specs []*model.Spec, ids map[string][]int64, listed map[string]bool, observed []compare.Observed) ([]compare.Observed, error) {
+func readLinked(ctx context.Context, c *netbox.Client, specs []*model.Spec, ids map[string][]int64, listed map[string]bool, observed []compare.Observed, etags *etagsRead) ([]compare.Observed, error) {
 	have := map[string]map[int64]bool{}
 	for _, o := range observed {
 		if have[o.Object.Type] == nil {
@@ -435,6 +435,9 @@ func readLinked(ctx context.Context, c *netbox.Client, specs []*model.Spec, ids 
 			id, obj, err := s.DecodeAPI(specs, raw)
 			if err != nil {
 				return fmt.Errorf("NetBox's answer can't be read: %w", err)
+			}
+			if err := etags.add(s.Type, id, raw); err != nil {
+				return err
 			}
 			observed = append(observed, compare.Observed{ID: id, Object: obj})
 			return nil

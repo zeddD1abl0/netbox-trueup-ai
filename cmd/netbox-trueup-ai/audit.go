@@ -17,6 +17,7 @@ import (
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/model"
 )
 
 // defaultAuditLimit is how many events audit lists unless --limit says.
@@ -29,6 +30,8 @@ func newAuditCommand(a *app) *cobra.Command {
 		actor, sourceName string
 		actions           []string
 		limit             int
+		run, plan         int64
+		change            string
 	)
 	cmd := &cobra.Command{
 		Use:   "audit",
@@ -41,16 +44,25 @@ its user ID, never from $USER; a command run through sudo records the user
 who ran sudo too, as sudo reports it.
 
 Actions recorded so far:
-  source.added         a source fetched for the first time
-  source.reconfigured  a source fetched with another kind, URL or ref
-  source.new_version   a source whose fetch found another version
-  source.removed       a source no longer configured, whose records went
+  source.added          a source fetched for the first time
+  source.reconfigured   a source fetched with another kind, URL or ref
+  source.new_version    a source whose fetch found another version
+  source.removed        a source no longer configured, whose records went
+  link.added            an object linked, by import or follow
+  link.primary_changed  a link switched to follow another definition
+  link.removed          a link removed, by unlink
+  request.added         an object requested, for a plan to create
+  request.withdrawn     a request taken back, by unlink
+  run.started           a run started, by the first plan of its target
+  plan.built            a plan recorded, superseding its run's last
+  run.finished          a run finished, closing its plan
+  run.abandoned         a run abandoned, with its plan
 
-These are recorded by source fetch, and by list and compare with --fetch,
-which fetch the same way. Fetches that find the version TrueUp holds, loads,
-comparisons and lists change nothing that is audited. A command that can't
-tell who runs it, or on which host, fetches nothing. Events are never changed
-or deleted.
+Source events are recorded by source fetch, and by list and compare with
+--fetch, which fetch the same way. Fetches that find the version TrueUp
+holds, loads, comparisons and lists change nothing that is audited. A
+command that can't tell who runs it, or on which host, changes nothing.
+Events are never changed or deleted.
 
 The latest events that match are listed, oldest first: by default the latest
 100, or as many as --limit says, or all with --limit 0. --since and --until
@@ -58,7 +70,10 @@ take an RFC 3339 time, such as 2026-11-23T09:30:00Z, or a duration back from
 now, such as 90m, 24h or 7d: events recorded at --since or later, and before
 --until. --actor matches a user's name or user ID, such as 1000, or those of
 the user who ran sudo, exactly, case included: a user whose name the system's
-user database lacks, as in some containers, is recorded by ID alone.
+user database lacks, as in some containers, is recorded by ID alone. --run
+and --plan list the events about a run or a plan, and --change those of
+the plans recorded with a change reference, exactly, once trimmed of white
+space as plan trims it.
 
 The database is created and migrated first if needed. Reading the log isn't
 audited.
@@ -79,6 +94,7 @@ Exit codes:
 				{"until", "a time: RFC 3339, or a duration back from now, such as 24h"},
 				{"actor", "a user's name or ID"},
 				{"source", "a source's name"},
+				{"change", "a change reference"},
 			} {
 				if cmd.Flags().Changed(flag.name) && cmd.Flags().Lookup(flag.name).Value.String() == "" {
 					return usageError{fmt.Errorf("--%s needs %s", flag.name, flag.needs)}
@@ -86,6 +102,17 @@ Exit codes:
 			}
 			filter, err := auditFilter(time.Now(), since, until, actor, sourceName, actions, limit)
 			if err != nil {
+				return usageError{err}
+			}
+			for _, id := range []struct {
+				flag, what string
+				id         int64
+			}{{"run", "a run", run}, {"plan", "a plan", plan}} {
+				if cmd.Flags().Changed(id.flag) && id.id <= 0 {
+					return usageError{fmt.Errorf("--%s takes %s's ID, a whole number above 0, not %d", id.flag, id.what, id.id)}
+				}
+			}
+			if filter, err = runFilter(filter, run, plan, change); err != nil {
 				return usageError{err}
 			}
 			cfg, err := a.loadConfig(cmd)
@@ -108,6 +135,9 @@ Exit codes:
 	cmd.Flags().StringArrayVar(&actions, "action", nil, "list events of this `action`, such as source.added; repeat for more")
 	cmd.Flags().StringVar(&sourceName, "source", "", "list events about the source with this `name`")
 	cmd.Flags().IntVar(&limit, "limit", defaultAuditLimit, "list at most this `many` of the latest events; 0 for all")
+	cmd.Flags().Int64Var(&run, "run", 0, "list events about the run with this `ID`")
+	cmd.Flags().Int64Var(&plan, "plan", 0, "list events about the plan with this `ID`")
+	cmd.Flags().StringVar(&change, "change", "", "list events about the plans recorded with this change `reference`, exactly")
 	addOutputFlag(cmd, &out)
 	return cmd
 }
@@ -158,6 +188,21 @@ func auditFilter(now time.Time, since, until, actor, sourceName string, actions 
 	return f, nil
 }
 
+// runFilter adds --run, --plan and --change to a filter: 0 and "" filter
+// nothing. A change reference is trimmed, as plan trims it before it is
+// recorded.
+func runFilter(f audit.Filter, run, plan int64, change string) (audit.Filter, error) {
+	if !utf8.ValidString(change) || strings.ContainsRune(change, 0) {
+		return audit.Filter{}, fmt.Errorf("--change %s isn't UTF-8 text", strconv.Quote(change))
+	}
+	trimmed := model.StripSpace(change)
+	if change != "" && trimmed == "" {
+		return audit.Filter{}, errors.New("--change needs a change reference, not white space alone")
+	}
+	f.RunID, f.PlanID, f.ChangeRef = run, plan, trimmed
+	return f, nil
+}
+
 // auditEvents reads the events a filter chooses from the database.
 func (a *app) auditEvents(ctx context.Context, cfg *config.Config, f audit.Filter) (_ audit.Page, err error) {
 	db, _, err := a.openStore(ctx, cfg)
@@ -205,6 +250,9 @@ type eventJSON struct {
 	NetBoxURL     *string         `json:"netbox_url"`
 	NetBoxBranch  *string         `json:"netbox_branch"`
 	NetBoxID      *int64          `json:"netbox_id"`
+	RunID         *int64          `json:"run_id"`
+	PlanID        *int64          `json:"plan_id"`
+	ChangeRef     *string         `json:"change_ref"`
 	Details       json.RawMessage `json:"details"`
 }
 
@@ -251,6 +299,9 @@ func auditResult(page audit.Page) auditJSON {
 			NetBoxURL:     text(e.NetBoxURL),
 			NetBoxBranch:  text(e.NetBoxBranch),
 			NetBoxID:      number(e.NetBoxID),
+			RunID:         number(e.RunID),
+			PlanID:        number(e.PlanID),
+			ChangeRef:     text(e.ChangeRef),
 			Details:       e.Details,
 		}
 	}
@@ -400,6 +451,15 @@ func describeSubject(e audit.Event) string {
 			where += fmt.Sprintf(" ID %d", e.NetBoxID)
 		}
 		parts = append(parts, where)
+	}
+	if e.RunID != 0 {
+		parts = append(parts, fmt.Sprintf("run %d", e.RunID))
+	}
+	if e.PlanID != 0 {
+		parts = append(parts, fmt.Sprintf("plan %d", e.PlanID))
+	}
+	if e.ChangeRef != "" {
+		parts = append(parts, "change "+textCell(e.ChangeRef))
 	}
 	return strings.Join(parts, ", ")
 }
