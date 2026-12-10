@@ -242,9 +242,9 @@ func (s *Store) EndRun(ctx context.Context, by audit.By, end store.RunEnd) (stor
 		out = store.RunEnded{Run: run, Plans: plans}
 		events := []audit.Event{e}
 		if end.State == store.RunAbandoned && run.BranchSchemaID != "" {
-			rows, err := q.ListBranchLinks(ctx, sqlitedb.ListBranchLinksParams{NetboxUrl: run.NetBoxURL, BranchSchemaID: nullString(run.BranchSchemaID)})
+			rows, err := q.ListRunBranchLinks(ctx, sqlitedb.ListRunBranchLinksParams{NetboxUrl: run.NetBoxURL, BranchSchemaID: nullString(run.BranchSchemaID), RunID: run.ID})
 			if err != nil {
-				return fmt.Errorf("read the links to objects only its branch holds: %w", err)
+				return fmt.Errorf("read the links its applies made to objects only its branch holds: %w", err)
 			}
 			links, err := linksOf(rows)
 			if err != nil {

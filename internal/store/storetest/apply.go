@@ -542,6 +542,28 @@ func testApplyInBranch(t *testing.T, s store.Store) {
 	checkEvents(t, page.Events, at, time.Now(), reverted, removed)
 }
 
+// Abandoning a run of a branch gives back only the links its own applies
+// made: those an earlier run of the branch made, and finished, stay, as the
+// branch holds their objects.
+func testAbandonKeepsOtherRuns(t *testing.T, s store.Store) {
+	lab := branch("lab")
+	f := newApplyFixture(t, s, lab)
+	f.applyAll(t, s, lab.BranchSchemaID)
+	made := links(t, s)
+	endRun(t, s, store.RunEnd{ID: f.run.ID, State: store.RunFinished})
+	next := recordPlan(t, s, planRun(lab, made, planOf("", f.lib)))
+	if next.Run.ID == f.run.ID {
+		t.Fatalf("the next plan is of run %d, which finished", next.Run.ID)
+	}
+	ended := endRun(t, s, store.RunEnd{ID: next.Run.ID, State: store.RunAbandoned, Name: func(store.Link) string { return "x" }})
+	if len(ended.Reverted) != 0 {
+		t.Errorf("EndRun gave back %+v, which another run made", ended.Reverted)
+	}
+	if diff := cmp.Diff(made, links(t, s)); diff != "" {
+		t.Errorf("links (-before +after):\n%s", diff)
+	}
+}
+
 func testApplyLock(t *testing.T, s store.Store) {
 	held, err := s.LockApply(t.Context(), netboxURL)
 	if err != nil {

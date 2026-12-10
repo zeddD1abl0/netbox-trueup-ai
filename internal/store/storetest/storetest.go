@@ -103,6 +103,7 @@ func Run(t *testing.T, open Open) {
 		{"applying a plan", testApply},
 		{"applies refused, and what applying refuses", testApplyRefusals},
 		{"applying a plan in a branch, and abandoning its run", testApplyInBranch},
+		{"abandoning a run of a branch keeps what other runs linked", testAbandonKeepsOtherRuns},
 		{"the apply lock", testApplyLock},
 	}
 	for _, tt := range tests {
