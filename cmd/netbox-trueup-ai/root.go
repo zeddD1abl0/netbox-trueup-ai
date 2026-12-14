@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -36,6 +37,9 @@ type app struct {
 	// an apply before its next write, as the first interrupt does. Only
 	// tests set it.
 	stopApply chan struct{}
+	// interrupts, if set, is the channel apply hears the process's
+	// interrupts on, which a test can send to as well. Only tests set it.
+	interrupts chan os.Signal
 	// settleSleep, if set, stands for apply's waits before it reads NetBox
 	// to settle a write, taking how long it would wait. Only tests set it.
 	settleSleep func(ctx context.Context, d time.Duration) error

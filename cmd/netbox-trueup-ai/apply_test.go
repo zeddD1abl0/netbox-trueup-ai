@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -514,6 +516,21 @@ func TestApplyStoppedAsAsked(t *testing.T) {
 		}
 		if diff := cmp.Diff([]string{"1 update dcim.devicetype succeeded #11", `2 create dcim.modulebaytemplate module_bays["LPU 8"] -`}, opResults(out.Operations)); diff != "" {
 			t.Errorf("operations (-want +got):\n%s", diff)
+		}
+	})
+	t.Run("between writes, as text", func(t *testing.T) {
+		t.Parallel()
+		nb, env, _, configure := planned(t)
+		stop := make(chan struct{})
+		var once sync.Once
+		nb.refuseWrite = func(string, string) (int, any, bool) {
+			once.Do(func() { close(stop) })
+			return 0, nil, false
+		}
+		r := runCLIApp(t, nil, func(a *app) { configure(a); a.stopApply = stop }, env, "apply", "1")
+		want := "stopped  device type Huawei / NE8000-X8 #11  1 of 2 operations succeeded; the rest weren't reached\n"
+		if r.code != exitFailure || !strings.Contains(r.stdout, want) {
+			t.Errorf("apply 1: exit code %d\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
 		}
 	})
 }
@@ -1104,6 +1121,45 @@ func TestExecuteError(t *testing.T) {
 			!strings.HasSuffix(err.Error(), "; the plan is left applying, and 'netbox-trueup-ai apply --recover' ends it, reading NetBox to settle any write sent but not recorded") {
 			t.Errorf("executeError(%+v) = %v", c.res, err)
 		}
+	}
+}
+
+// An interrupt the command heard before apply listened for its own stops the
+// apply before its first write, and doesn't end its context, as a first
+// interrupt doesn't.
+func TestApplySignalsHeardBefore(t *testing.T) {
+	t.Parallel()
+	parent, cancel := context.WithCancel(t.Context())
+	cancel()
+	a := &app{logger: slog.New(slog.DiscardHandler)}
+	ctx, stop, done := a.applySignals(parent)
+	defer done()
+	select {
+	case <-stop:
+	case <-time.After(10 * time.Second):
+		t.Fatal("an interrupt heard before didn't stop the apply")
+	}
+	if ctx.Err() != nil {
+		t.Error("a first interrupt ended the apply's context")
+	}
+	// Heard by both handlers, it is one interrupt, not two.
+	for range 20 {
+		parent, cancel := context.WithCancel(t.Context())
+		sig := make(chan os.Signal, 2)
+		sig <- os.Interrupt
+		cancel()
+		a := &app{logger: slog.New(slog.DiscardHandler), interrupts: sig}
+		ctx, stop, done := a.applySignals(parent)
+		select {
+		case <-stop:
+		case <-time.After(10 * time.Second):
+			t.Fatal("an interrupt heard by both didn't stop the apply")
+		}
+		time.Sleep(20 * time.Millisecond)
+		if ctx.Err() != nil {
+			t.Fatal("one interrupt, heard by both handlers, ended the apply's context")
+		}
+		done()
 	}
 }
 

@@ -167,20 +167,32 @@ func afterApply(result *applyResultJSON, err, releaseErr error) error {
 
 // applySignals returns a context that an interrupt doesn't end, and a
 // channel the first interrupt closes, which stops the apply before its next
-// write; a second interrupt ends the context, stopping it at once. done
-// stops listening.
+// write; a second interrupt ends the context, stopping it at once. An
+// interrupt the command heard before, which ended parent, is the first.
+// done stops listening.
 func (a *app) applySignals(parent context.Context) (ctx context.Context, stop <-chan struct{}, done func()) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	if a.stopApply != nil {
 		return ctx, a.stopApply, cancel
 	}
 	stopped := make(chan struct{})
-	sig := make(chan os.Signal, 2)
+	sig := a.interrupts
+	if sig == nil {
+		sig = make(chan os.Signal, 2)
+	}
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	quit := make(chan struct{})
 	go func() {
 		select {
 		case <-sig:
+		case <-parent.Done():
+			// The command's own handler heard the first interrupt,
+			// perhaps before this one listened. If this one heard it
+			// too, it has it by now: it is the same interrupt.
+			select {
+			case <-sig:
+			default:
+			}
 		case <-quit:
 			return
 		}
@@ -319,7 +331,8 @@ func (a *app) applyPlan(ctx context.Context, cfg *config.Config, url string, pla
 			return applyResultJSON{}, err
 		}
 	}
-	c, err := connectNetBoxTo(ctx, cfg, a.logger, true)
+	// Recovery alone only reads.
+	c, err := connectNetBoxTo(ctx, cfg, a.logger, planID != 0)
 	if err != nil {
 		return applyResultJSON{}, err
 	}
@@ -508,8 +521,8 @@ type applyEnv struct {
 	sleep func(ctx context.Context, d time.Duration) error
 }
 
-// recoverAll recovers every interrupted apply of the NetBox url, oldest
-// first.
+// recoverAll recovers every interrupted apply of the NetBox url: one at
+// most, since an apply begins only while none of the NetBox's is applying.
 func (e applyEnv) recoverAll(ctx context.Context, url string) ([]recoveredJSON, error) {
 	runs, err := e.db.Runs(ctx)
 	if err != nil {

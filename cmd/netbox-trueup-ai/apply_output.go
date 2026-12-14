@@ -179,6 +179,9 @@ func writeAppliedObjects(b *strings.Builder, r applyResultJSON) string {
 		if verb == "created" {
 			notes = append(notes, "linked")
 		}
+		if stopped == nil && succeeded < len(o.Operations) {
+			notes = append(notes, fmt.Sprintf("%d of %d operations succeeded; the rest weren't reached", succeeded, len(o.Operations)))
+		}
 		if stopped != nil {
 			note := fmt.Sprintf("at operation %d, which %s", stopped.Seq, resultText(*stopped.Result))
 			if stopped.Error != nil {
