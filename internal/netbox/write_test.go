@@ -1469,6 +1469,79 @@ func TestWriteInABranchWaitsWithItsContext(t *testing.T) {
 	}
 }
 
+// CheckBranched reads what a branch holds before any write, which then
+// sends nothing but itself, and refuses a type, or a nested model, the branch
+// doesn't hold. In main it reads nothing.
+func TestCheckBranched(t *testing.T) {
+	t.Parallel()
+	f := writingFake(t)
+	f.plugins = map[string]any{"netbox_branching": "1.2.4"}
+	testBranches(f)
+	f.branchable = []string{"dcim.manufacturer", "dcim.devicetype", "dcim.frontporttemplate"}
+	c := connected(t, f, Options{Branching: true, Writes: true}, nil)
+	if err := c.CheckBranched(t.Context(), []ObjectType{manufacturerType}); err != nil {
+		t.Errorf("CheckBranched in main: %v", err)
+	}
+	if slices.Contains(f.paths(), branchablePath) {
+		t.Errorf("CheckBranched in main read %s", branchablePath)
+	}
+	bc, err := c.InBranch(t.Context(), Branch{ID: 1, Name: "lab", SchemaID: "abcd1234", Status: BranchReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bc.CheckBranched(t.Context(), []ObjectType{manufacturerType, deviceTypeType}); err != nil {
+		t.Fatalf("CheckBranched: %v", err)
+	}
+	before := len(f.recorded())
+	if _, err := bc.Create(t.Context(), manufacturerType, Create{Fields: jsonOf(t, map[string]any{"name": "Netgear"}), Message: testMessage}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if sent := f.recorded()[before:]; len(sent) != 1 || sent[0].path != "/api/dcim/manufacturers/" {
+		t.Errorf("the write after CheckBranched sent %+v, want only itself", sent)
+	}
+	for _, tt := range []struct {
+		t    ObjectType
+		want string
+	}{
+		{ObjectType{Name: "dcim.interfacetemplate", Endpoint: "/api/dcim/interface-templates/"}, `branch "lab" doesn't hold dcim.interfacetemplate, since`},
+		{
+			ObjectType{Name: "dcim.frontporttemplate", Endpoint: "/api/dcim/front-port-templates/", Nested: []string{"dcim.porttemplatemapping"}},
+			`branch "lab" doesn't hold dcim.porttemplatemapping, which NetBox writes with dcim.frontporttemplate`,
+		},
+	} {
+		err := bc.CheckBranched(t.Context(), []ObjectType{manufacturerType, tt.t})
+		if !errors.Is(err, ErrNotBranched) || err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("CheckBranched of %s: error = %v, want ErrNotBranched with %q", tt.t.Name, err, tt.want)
+		}
+	}
+	var reads int
+	for _, r := range f.recorded() {
+		if r.path == branchablePath {
+			reads++
+		}
+	}
+	if reads != 1 {
+		t.Errorf("read %s %d times, want once", branchablePath, reads)
+	}
+	// A read that fails is returned.
+	f.mu.Lock()
+	f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != branchablePath {
+			return false
+		}
+		f.writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not found."})
+		return true
+	}
+	f.mu.Unlock()
+	bc, err = c.InBranch(t.Context(), Branch{ID: 1, Name: "lab", SchemaID: "abcd1234", Status: BranchReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bc.CheckBranched(t.Context(), []ObjectType{manufacturerType}); err == nil || !strings.Contains(err.Error(), "404 Not Found") {
+		t.Errorf("CheckBranched, the read failing: error = %v", err)
+	}
+}
+
 // A write in a branch checks what it is given before it reads what the
 // branch holds, so a bad write sends nothing at all.
 func TestWriteInABranchChecksItsArgumentsFirst(t *testing.T) {

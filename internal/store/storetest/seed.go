@@ -41,12 +41,9 @@ func SeedLibrary(t *testing.T, s store.Store, makers, models []string) store.Pla
 }
 
 // SeedManufacturerKey is the key of a manufacturer's definition, derived.
+// The seed's names are plain ASCII, which %q quotes as JSON does.
 func SeedManufacturerKey(name string) store.DefinitionKey {
-	raw, err := json.Marshal(map[string]string{"name": name})
-	if err != nil {
-		panic(err)
-	}
-	return store.DefinitionKey{ObjectType: "dcim.manufacturer", Identity: string(raw)}
+	return store.DefinitionKey{ObjectType: "dcim.manufacturer", Identity: fmt.Sprintf(`{"name":%q}`, name)}
 }
 
 // SeedFollows is what a link to one of the library's definitions follows:

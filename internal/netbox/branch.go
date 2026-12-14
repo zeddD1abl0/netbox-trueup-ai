@@ -313,8 +313,9 @@ func (c *Client) listBranches(ctx context.Context, query url.Values, name string
 // InBranch returns a client that reads from, and writes to, branch b of the
 // same NetBox, sending the X-NetBox-Branch header on every request but those
 // that read branches themselves (Branches and FindBranch). Before its first
-// write it reads which models netbox-branching branches, and refuses to write
-// one it doesn't, which NetBox would write to main. It shares the receiver's
+// write, unless CheckBranched has, it reads which models netbox-branching
+// branches, and refuses to write one it doesn't, which NetBox would write to
+// main. It shares the receiver's
 // connections and its limit on requests in flight. b is what FindBranch or
 // Branches returned, and must be ready; if it stops being ready, NetBox
 // refuses each request, with a *BranchRefusedError. The client must have

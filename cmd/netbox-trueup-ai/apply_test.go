@@ -24,6 +24,7 @@ import (
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/apply"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/model/dcim"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/netbox"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store/engine"
@@ -901,7 +902,36 @@ func TestApplyInABranch(t *testing.T) {
 	}
 	nb.mu.Lock()
 	nb.branches[0]["status"] = choice("ready")
+	// Nor when the branch doesn't hold a type the plan writes, or what it
+	// holds can't be read: both are found out before the plan is marked
+	// applying, not as the first write is sent.
+	nb.unbranched = []string{"dcim.modulebaytemplate"}
 	nb.mu.Unlock()
+	r = runCLIApp(t, nil, configure, env, "apply", "1")
+	if r.code != exitApplyNothing || !strings.Contains(r.stderr, "plan 1 can't be applied in branch lab: ") ||
+		!strings.Contains(r.stderr, `branch "lab" doesn't hold dcim.modulebaytemplate, since`) {
+		t.Errorf("apply 1, the branch without module bay templates: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+	nb.mu.Lock()
+	nb.unbranched = nil
+	nb.onBranchable = func(w http.ResponseWriter) bool {
+		w.WriteHeader(http.StatusNotFound)
+		return true
+	}
+	nb.mu.Unlock()
+	r = runCLIApp(t, nil, configure, env, "apply", "1")
+	if r.code != exitFailure || !strings.Contains(r.stderr, "write through branch lab: read the models netbox-branching branches: ") {
+		t.Errorf("apply 1, what the branch holds unread: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+	nb.mu.Lock()
+	nb.onBranchable = nil
+	nb.mu.Unlock()
+	if shown := runPlanJSON(t, configure, env, exitOK, "run", "show", "--branch", "lab"); shown.Plan.State != store.PlanReady {
+		t.Errorf("plan 1 is %s, the branch's models refused or unread", shown.Plan.State)
+	}
+	if page := auditLog(t, env, "--action", "plan.applied"); len(page.Events) != 0 {
+		t.Errorf("plan.applied events before any apply = %+v", page.Events)
+	}
 	if len(nb.writesReceived()) != 0 {
 		t.Errorf("writes = %q", nb.writesReceived())
 	}
@@ -1160,6 +1190,30 @@ func TestApplySignalsHeardBefore(t *testing.T) {
 			t.Fatal("one interrupt, heard by both handlers, ended the apply's context")
 		}
 		done()
+	}
+}
+
+// The types a branch must hold are those a plan's creates and updates write,
+// each once: a link writes nothing, and a type this release doesn't write is
+// the executor's to refuse.
+func TestWrittenTypes(t *testing.T) {
+	t.Parallel()
+	p := store.Plan{Operations: []store.PlanOperation{
+		{Seq: 1, Kind: "link", ObjectType: "dcim.manufacturer"},
+		{Seq: 2, Kind: "create", ObjectType: "dcim.devicetype"},
+		{Seq: 3, Kind: "create", ObjectType: "dcim.frontporttemplate"},
+		{Seq: 4, Kind: "update", ObjectType: "dcim.devicetype"},
+		{Seq: 5, Kind: "create", ObjectType: "dcim.widget"},
+	}}
+	var got []string
+	for _, typ := range writtenTypes(p, dcim.Specs()) {
+		got = append(got, typ.Name)
+		if typ.Name == "dcim.frontporttemplate" && !slices.Contains(typ.Nested, "dcim.porttemplatemapping") {
+			t.Errorf("dcim.frontporttemplate's nested models = %q", typ.Nested)
+		}
+	}
+	if want := []string{"dcim.devicetype", "dcim.frontporttemplate"}; !slices.Equal(got, want) {
+		t.Errorf("writtenTypes = %q, want %q", got, want)
 	}
 }
 

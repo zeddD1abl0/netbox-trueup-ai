@@ -505,6 +505,17 @@ func (c *Client) canWrite(ctx context.Context, t ObjectType) error {
 	if err := checkEndpoint(t.Endpoint); err != nil {
 		return err
 	}
+	return c.CheckBranched(ctx, []ObjectType{t})
+}
+
+// CheckBranched checks, for a client bound to a branch, that netbox-branching
+// branches each of types and their Nested models, as each write checks before
+// it is sent, reading which models it branches unless a write or an earlier
+// check has. On main it reads nothing. A caller that records a write as
+// started before sending it calls this first, so that the write sends no
+// other request before its own; it returns ErrNotBranched, wrapped, for a type
+// the branch doesn't hold.
+func (c *Client) CheckBranched(ctx context.Context, types []ObjectType) error {
 	if c.branch == nil {
 		return nil
 	}
@@ -512,6 +523,17 @@ func (c *Client) canWrite(ctx context.Context, t ObjectType) error {
 	if err != nil {
 		return err
 	}
+	for _, t := range types {
+		if err := c.notBranched(t, branched); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// notBranched returns ErrNotBranched, wrapped, if branched, the models
+// netbox-branching branches, lacks t or one of its Nested models.
+func (c *Client) notBranched(t ObjectType, branched map[string]bool) error {
 	missing := unbranched(t, branched)
 	switch {
 	case len(missing) == 0:

@@ -630,6 +630,16 @@ func (e applyEnv) begin(ctx context.Context, cfg *config.Config, url string, run
 		if nb, err = e.nb.InBranch(ctx, b); err != nil {
 			return store.ApplyStarted{}, nil, fmt.Errorf("write through branch %s: %w", cell(b.Name), err)
 		}
+		// Read what the branch holds now, not as the first write is sent,
+		// once it is recorded as started: recovery waits for the write
+		// itself from then.
+		err = nb.CheckBranched(ctx, writtenTypes(p, e.specs))
+		switch {
+		case errors.Is(err, netbox.ErrNotBranched):
+			return store.ApplyStarted{}, nil, nothingWritten("plan %d can't be applied in branch %s: %w", planID, cell(b.Name), err)
+		case err != nil:
+			return store.ApplyStarted{}, nil, fmt.Errorf("write through branch %s: %w", cell(b.Name), err)
+		}
 	}
 	configured := map[string]bool{}
 	for _, s := range cfg.Settings.Sources {
@@ -662,6 +672,24 @@ func (e applyEnv) begin(ctx context.Context, cfg *config.Config, url string, run
 		return store.ApplyStarted{}, nil, err
 	}
 	return started, nb, nil
+}
+
+// writtenTypes are the object types p's creates and updates write, each
+// once. A type this release doesn't write is left out: the executor refuses
+// its operation before sending anything.
+func writtenTypes(p store.Plan, specs []*model.Spec) []netbox.ObjectType {
+	types := apply.TypesOf(specs)
+	seen := map[string]bool{}
+	var out []netbox.ObjectType
+	for _, op := range p.Operations {
+		t, ok := types[op.ObjectType]
+		if op.Kind == "link" || !ok || seen[t.Name] {
+			continue
+		}
+		seen[t.Name] = true
+		out = append(out, t)
+	}
+	return out
 }
 
 // applier applies to nb, a client in run's target, as e's person.
