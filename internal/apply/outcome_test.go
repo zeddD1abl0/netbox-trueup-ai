@@ -144,6 +144,34 @@ func TestApplySettlesAfterWaiting(t *testing.T) {
 	}
 }
 
+// An apply that may have lost its lock while it waited to settle a write
+// records nothing of it, leaving it started for recovery.
+func TestApplyLosesTheLockSettling(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	id := h.record(h.ops())
+	h.nb.fault = faultAt(0, uncertainMade)
+	a := h.applier(h.s)
+	l := &lock{ApplyLock: a.Lock}
+	a.Lock = l
+	a.Settle = 0 // DefaultSettle
+	a.Sleep = func(context.Context, time.Duration) error {
+		l.lost.Store(true)
+		return nil
+	}
+	if _, err := a.Execute(t.Context(), h.begin(h.s, id)); err == nil || !strings.Contains(err.Error(), "stopped after settling operation 1") ||
+		!strings.Contains(err.Error(), "may no longer hold the apply lock") {
+		t.Errorf("Execute = %v", err)
+	}
+	if _, p := h.plan(id); p.State != store.PlanApplying || p.Operations[0].Result != store.OpStarted {
+		t.Errorf("plan %s, operation 1 %s", p.State, p.Operations[0].Result)
+	}
+	if r := h.recover(id); r.State != store.PlanFailed || r.StoppedAt != 1 {
+		t.Errorf("Recover = %+v", r)
+	}
+	h.checkRecorded(id)
+}
+
 // A write whose outcome NetBox can't be read to settle stays uncertain.
 func TestApplyCantSettle(t *testing.T) {
 	t.Parallel()

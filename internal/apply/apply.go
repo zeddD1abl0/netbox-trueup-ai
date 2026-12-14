@@ -596,6 +596,10 @@ func (ex *execution) finish(ctx context.Context, ops []store.PlanOperation, bodi
 		if results, serr = ex.settle(ctx, ops, bodies, etag, false); serr != nil {
 			return nil, fmt.Errorf("plan %d: %w", ex.plan.ID, serr)
 		}
+		// Waiting to settle may have outlasted the lock, as in recovery.
+		if err := ex.a.Lock.Check(ctx); err != nil {
+			return nil, fmt.Errorf("plan %d: stopped after settling operation %d, which NetBox may have made, since this process may no longer hold the apply lock: %w", ex.plan.ID, ops[0].Seq, err)
+		}
 		for i := range results {
 			results[i].note = strings.TrimSpace(text + "; " + results[i].note)
 		}
