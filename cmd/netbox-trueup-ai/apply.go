@@ -89,7 +89,8 @@ Exit codes:
      superseded or applied, or of another NetBox; another apply of the
      NetBox running; or a plan that no longer holds.
   5  The apply stopped part way, or the plan given had been interrupted and
-     was recovered: what was written is recorded; plan again.`,
+     was recovered, short of applied: what was written is recorded; plan
+     again.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var planID int64
 			switch {
@@ -132,6 +133,19 @@ Exit codes:
 	addOutputFlag(cmd, &out)
 	cmd.Flags().BoolVar(&recover, "recover", false, "recover every interrupted apply of the NetBox, by reading NetBox, and apply nothing")
 	return cmd
+}
+
+// afterApply reports a failure to release what applying held, the apply
+// lock or the database, which ending the process releases anyway: as a
+// warning with the result, once the apply has one, since what it did is
+// recorded and its exit code says how it went; joined to the error
+// otherwise.
+func afterApply(result *applyResultJSON, err, releaseErr error) error {
+	if err != nil {
+		return errors.Join(err, releaseErr)
+	}
+	result.Warnings = append(result.Warnings, warningJSON{Message: releaseErr.Error()})
+	return nil
 }
 
 // applySignals returns a context that an interrupt doesn't end, and a
@@ -270,7 +284,7 @@ func (a *app) applyPlan(ctx context.Context, cfg *config.Config, url string, pla
 	}
 	defer func() {
 		if closeErr := db.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
+			err = afterApply(&result, err, closeErr)
 		}
 	}()
 	by, err := a.by(ctx)
@@ -301,7 +315,7 @@ func (a *app) applyPlan(ctx context.Context, cfg *config.Config, url string, pla
 	}
 	defer func() {
 		if unlockErr := lock.Unlock(); unlockErr != nil {
-			err = errors.Join(err, fmt.Errorf("release the apply lock: %w", unlockErr))
+			err = afterApply(&result, err, fmt.Errorf("release the apply lock: %w", unlockErr))
 		}
 	}()
 	env := applyEnv{db: db, nb: c, branching: cfg.Settings.NetBox.Branching, lock: lock, by: by, specs: dcim.Specs(), logger: a.logger}
@@ -315,12 +329,21 @@ func (a *app) applyPlan(ctx context.Context, cfg *config.Config, url string, pla
 		return result, nil
 	}
 	for _, r := range recovered {
-		if r.Plan.ID == planID {
-			// The plan given was itself interrupted: recovered, it can't
-			// be applied again.
-			result.code, result.err = exitApplyStopped, fmt.Errorf("plan %d's apply was interrupted, and is recovered: plan again", planID)
-			return result, env.fill(ctx, &result, planID)
+		if r.Plan.ID != planID {
+			continue
 		}
+		// The plan given was itself interrupted: recovered, it can't be
+		// applied again. It is applied if every write was made and
+		// recorded, and only its end wasn't.
+		if err := env.fill(ctx, &result, planID); err != nil {
+			return applyResultJSON{}, err
+		}
+		if r.Plan.State == store.PlanApplied {
+			result.OK = true
+		} else {
+			result.code, result.err = exitApplyStopped, fmt.Errorf("plan %d's apply was interrupted, and is recovered: plan again", planID)
+		}
+		return result, nil
 	}
 	started, nb, err := env.begin(ctx, cfg, url, run, planID, stop)
 	if err != nil {
@@ -500,7 +523,7 @@ func (e applyEnv) recoverPlan(ctx context.Context, run store.Run, planID int64) 
 			started = append(started, op.Seq)
 		}
 	}
-	nb := e.nb
+	nb, gone := e.nb, false
 	if run.BranchSchemaID != "" {
 		if !e.branching {
 			return recoveredJSON{}, usageError{fmt.Errorf("plan %d is of branch %s, and netbox.branching is off: turn it on to recover it", planID, cell(run.BranchName))}
@@ -509,7 +532,8 @@ func (e applyEnv) recoverPlan(ctx context.Context, run store.Run, planID int64) 
 		switch {
 		case errors.Is(err, netbox.ErrNoBranch):
 			// Main holds what the branch wrote only if it was merged before
-			// it was deleted; reading main tells.
+			// it was deleted, which reading main can't confirm.
+			gone = true
 		case err != nil:
 			return recoveredJSON{}, err
 		case b.Status == branchMerged || b.Status == branchArchived:
@@ -523,7 +547,7 @@ func (e applyEnv) recoverPlan(ctx context.Context, run store.Run, planID int64) 
 		}
 	}
 	e.logger.Warn("recovering an apply that was interrupted, by reading NetBox", "plan", planID, "writes", len(started))
-	res, err := e.applier(nb, run, nil).Recover(ctx, run, p)
+	res, err := e.applier(nb, run, nil).Recover(ctx, run, p, gone)
 	if err != nil {
 		return recoveredJSON{}, err
 	}

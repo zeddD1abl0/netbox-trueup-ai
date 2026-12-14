@@ -3,6 +3,7 @@ package apply
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -233,8 +234,11 @@ func TestRecover(t *testing.T) {
 			if p.State != store.PlanApplying || p.Operations[len(tt.results)-1].Result != store.OpStarted {
 				t.Fatalf("plan %s, operation %d %s", p.State, len(tt.results), p.Operations[len(tt.results)-1].Result)
 			}
+			// It stopped at the first write left started.
+			at := p.Operations[slices.IndexFunc(p.Operations, func(op store.PlanOperation) bool { return op.Result == store.OpStarted })].Seq
 			r := h.recover(id)
-			if r.State != store.PlanFailed || r.StopReason != store.StopInterrupted {
+			if r.State != store.PlanFailed || r.StopReason != store.StopInterrupted || r.StoppedAt != at ||
+				r.StopError != fmt.Sprintf("its apply was interrupted while operation %d was sent", at) {
 				t.Errorf("Recover = %+v", r)
 			}
 			want := slices.Concat(tt.results, all("", 8-len(tt.results)))
@@ -264,28 +268,46 @@ func TestRecover(t *testing.T) {
 // Recovery that can't read NetBox changes nothing.
 func TestRecoverCantRead(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, false)
-	id := h.record(h.ops())
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	h.nb.fault = faultAt(0, uncertainMade)
-	h.nb.onWrite = func(fakeWrite) { cancel() }
-	if _, err := h.applier(h.s).Execute(ctx, h.begin(h.s, id)); err == nil {
-		t.Fatal("Execute succeeded")
+	for _, c := range []struct {
+		name string
+		// write is the write interrupted, counted from 0; op its
+		// operation's index.
+		write, op int
+	}{
+		{name: "a create", write: 0, op: 0},
+		{name: "an update", write: 3, op: 4},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, false)
+			id := h.record(h.ops())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			h.nb.fault = faultAt(c.write, uncertainMade)
+			writes := 0
+			h.nb.onWrite = func(fakeWrite) {
+				if writes++; writes == c.write+1 {
+					cancel()
+				}
+			}
+			if _, err := h.applier(h.s).Execute(ctx, h.begin(h.s, id)); err == nil {
+				t.Fatal("Execute succeeded")
+			}
+			h.nb.readErr = func(string) error { return errors.New("NetBox is down") }
+			run, p := h.plan(id)
+			if _, err := h.applier(h.s).Recover(t.Context(), run, p, false); err == nil || !strings.Contains(err.Error(), "NetBox is down") {
+				t.Errorf("Recover = %v", err)
+			}
+			if _, after := h.plan(id); after.State != store.PlanApplying || after.Operations[c.op].Result != store.OpStarted {
+				t.Errorf("plan %s, operation %d %s", after.State, c.op+1, after.Operations[c.op].Result)
+			}
+			h.nb.readErr = nil
+			if r := h.recover(id); r.State != store.PlanFailed {
+				t.Errorf("Recover = %+v", r)
+			}
+			h.checkRecorded(id)
+		})
 	}
-	h.nb.readErr = func(string) error { return errors.New("NetBox is down") }
-	run, p := h.plan(id)
-	if _, err := h.applier(h.s).Recover(t.Context(), run, p); err == nil || !strings.Contains(err.Error(), "NetBox is down") {
-		t.Errorf("Recover = %v", err)
-	}
-	if _, after := h.plan(id); after.State != store.PlanApplying || after.Operations[0].Result != store.OpStarted {
-		t.Errorf("plan %s, operation 1 %s", after.State, after.Operations[0].Result)
-	}
-	h.nb.readErr = nil
-	if r := h.recover(id); r.State != store.PlanFailed {
-		t.Errorf("Recover = %+v", r)
-	}
-	h.checkRecorded(id)
 }
 
 // Only a plan applying can be recovered.
@@ -294,7 +316,7 @@ func TestRecoverRefusesAPlanNotApplying(t *testing.T) {
 	h := newHarness(t, false)
 	id := h.record(h.ops())
 	run, p := h.plan(id)
-	if _, err := h.applier(h.s).Recover(t.Context(), run, p); err == nil {
+	if _, err := h.applier(h.s).Recover(t.Context(), run, p, false); err == nil {
 		t.Error("Recover recovered a plan ready to apply")
 	}
 }
@@ -326,7 +348,7 @@ func TestRecoverSettlesABatchTogether(t *testing.T) {
 		waited = append(waited, d)
 		return nil
 	}
-	if _, err := a.Recover(t.Context(), run, p); err != nil {
+	if _, err := a.Recover(t.Context(), run, p, false); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
 	if len(waited) != 1 || waited[0] <= DefaultSettle-time.Second || waited[0] > DefaultSettle {
@@ -334,6 +356,74 @@ func TestRecoverSettlesABatchTogether(t *testing.T) {
 	}
 	if diff := cmp.Diff(append(all(store.OpSucceeded, 2), append(all(store.OpUncertain, 2), all("", 4)...)...), h.results(id)); diff != "" {
 		t.Errorf("results (-want +got):\n%s", diff)
+	}
+	h.checkRecorded(id)
+}
+
+// An apply that recorded every write it sent, but not its end, is recovered
+// as it ended: applied, or stopped where its writes say.
+func TestRecoverWhereTheWritesSay(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		fault  func([]fakeWrite) fault
+		change func(h *harness)
+		state  string
+		reason string
+		at     int64
+	}{
+		{name: "every write made", state: store.PlanApplied},
+		{name: "a write refused", fault: faultAt(2, refused), state: store.PlanFailed, reason: store.StopRefused, at: 3},
+		{name: "a write not sent", fault: faultAt(0, notSent), state: store.PlanFailed, reason: store.StopNotSent, at: 1},
+		{name: "a write uncertain", fault: faultAt(0, uncertainNotMade), state: store.PlanFailed, reason: store.StopUncertain, at: 1},
+		{
+			name:   "an object changed",
+			change: func(h *harness) { h.nb.edit("dcim.devicetype", h.b, map[string]any{"comments": "edited"}) },
+			state:  store.PlanStale, reason: store.StopStale, at: 5,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, false)
+			id := h.record(h.ops())
+			h.nb.fault = c.fault
+			if c.change != nil {
+				c.change(h)
+			}
+			if _, err := h.applier(endFailingStore{h.s}).Execute(t.Context(), h.begin(h.s, id)); err == nil {
+				t.Fatal("Execute succeeded")
+			}
+			r := h.recover(id)
+			if r.State != c.state || r.StopReason != c.reason || r.StoppedAt != c.at {
+				t.Errorf("Recover = %s, %s at %d; want %s, %s at %d", r.State, r.StopReason, r.StoppedAt, c.state, c.reason, c.at)
+			}
+			h.checkRecorded(id)
+		})
+	}
+}
+
+// An answer recovery can't settle by, which reading again won't change,
+// leaves the write uncertain rather than stopping recovery for good.
+func TestRecoverCantSettle(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	id := h.record(h.ops())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h.nb.fault = faultAt(0, uncertainMade)
+	h.nb.onWrite = func(fakeWrite) { cancel() }
+	if _, err := h.applier(h.s).Execute(ctx, h.begin(h.s, id)); err == nil {
+		t.Fatal("Execute succeeded")
+	}
+	h.nb.mu.Lock()
+	for _, o := range h.nb.objects["dcim.manufacturer"] {
+		o["description"] = 7
+	}
+	h.nb.mu.Unlock()
+	r := h.recover(id)
+	_, p := h.plan(id)
+	if op := p.Operations[0]; r.StopReason != store.StopInterrupted || op.Result != store.OpUncertain || !strings.Contains(op.Error, "NetBox's answer couldn't settle it") {
+		t.Errorf("Recover = %+v; operation 1 is %s: %s", r, op.Result, op.Error)
 	}
 	h.checkRecorded(id)
 }

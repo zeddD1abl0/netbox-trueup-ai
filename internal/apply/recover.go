@@ -17,9 +17,12 @@ import (
 // with a plan.recovered event. Writes sent together are settled together. It
 // reads a.NetBox, which the caller points at main when the plan's branch has
 // been merged or has gone: main then holds what the branch wrote only if it
-// was merged. It reads all it needs before it records anything, and returns
-// an error, changing nothing, if NetBox can't be read.
-func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan) (Result, error) {
+// was merged. A branch gone, branchGone, can't say whether it was, so a
+// write main holds as it was sent, which someone may have made there, is
+// recorded as uncertain, with no link. It reads all it needs before it
+// records anything, and returns an error, changing nothing, if NetBox can't
+// be read.
+func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan, branchGone bool) (Result, error) {
 	if p.State != store.PlanApplying {
 		return Result{}, fmt.Errorf("plan %d is %s, not applying", p.ID, p.State)
 	}
@@ -58,6 +61,11 @@ func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan) (Res
 		if results[g], err = ex.settle(ctx, ops, bodies, etag, true); err != nil {
 			return Result{}, fmt.Errorf("plan %d: %w", p.ID, err)
 		}
+		for i, r := range results[g] {
+			if branchGone && r.result == store.OpSucceeded {
+				results[g][i] = settled{result: store.OpUncertain, note: "its branch has gone, and main holds it as it was sent, which the branch's merge may have made, or someone in main"}
+			}
+		}
 		// Later bodies may name the objects these made.
 		for i, op := range ops {
 			if results[g][i].result == store.OpSucceeded {
@@ -74,12 +82,14 @@ func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan) (Res
 			return ex.result, err
 		}
 	}
-	s := stop{state: store.PlanFailed, reason: store.StopInterrupted, text: "its apply was interrupted"}
+	s := recordedEnd(p.Operations)
 	if len(groups) > 0 {
-		s.at = groups[0][0].Seq
-		s.text = fmt.Sprintf("its apply was interrupted while operation %d was sent", s.at)
+		s = stop{
+			state: store.PlanFailed, reason: store.StopInterrupted, at: groups[0][0].Seq,
+			text: fmt.Sprintf("its apply was interrupted while operation %d was sent", groups[0][0].Seq),
+		}
 	}
-	details, err := json.Marshal(map[string]any{"results": ex.result.Results})
+	details, err := json.Marshal(map[string]any{"results": ex.result.Results, "branch_gone": branchGone})
 	if err != nil {
 		return ex.result, err
 	}
@@ -93,4 +103,31 @@ func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan) (Res
 		return ex.result, err
 	}
 	return ex.result, nil
+}
+
+// recordedEnd is the end of an apply that recorded the outcome of every write
+// it sent, but not its end, as when recording the end failed: where the
+// operations recorded say it stopped, as the executor stops at the first
+// that didn't succeed, with the error the store requires it to have;
+// applied, if every one succeeded; or interrupted between writes.
+func recordedEnd(ops []store.PlanOperation) stop {
+	for _, op := range ops {
+		s := stop{state: store.PlanFailed, at: op.Seq, text: op.Error}
+		switch op.Result {
+		case store.OpSucceeded:
+			continue
+		case store.OpStale:
+			s.state, s.reason = store.PlanStale, store.StopStale
+		case store.OpRefused:
+			s.reason = store.StopRefused
+		case store.OpNotSent:
+			s.reason = store.StopNotSent
+		case store.OpUncertain, store.OpNotMade:
+			s.reason = store.StopUncertain
+		default:
+			return stop{state: store.PlanFailed, reason: store.StopInterrupted, text: "its apply was interrupted"}
+		}
+		return s
+	}
+	return stop{state: store.PlanApplied}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -593,12 +594,59 @@ func TestApplyRecovers(t *testing.T) {
 	}
 }
 
+// A plan whose every write was made and recorded, but not its end, is
+// recovered as applied: apply says so, with 0, and writes nothing.
+func TestApplyRecoversAnApplyThatWroteEverything(t *testing.T) {
+	t.Parallel()
+	nb, env, dataDir, configure := planned(t)
+	interruptAfterWriting(t, dataDir, 1)
+	out := runApplyJSON(t, configure, env, exitOK, "apply", "1")
+	if !out.OK || out.Plan == nil || out.Plan.State != store.PlanApplied || out.Stopped != nil ||
+		len(out.Recovered) != 1 || out.Recovered[0].Plan.State != store.PlanApplied || out.Recovered[0].Stopped != nil {
+		t.Errorf("apply 1 = %+v", out)
+	}
+	if diff := cmp.Diff(map[string]int{store.OpSucceeded: 2}, out.Counts); diff != "" {
+		t.Errorf("counts (-want +got):\n%s", diff)
+	}
+	if w := nb.writesReceived(); len(w) != 0 {
+		t.Errorf("writes = %q", w)
+	}
+}
+
 // interrupt begins applying plan planID, and records its first operation as
 // started, as an apply killed while it was sent leaves it.
 func interrupt(t *testing.T, dataDir string, planID int64) {
 	t.Helper()
 	s := openStoreIn(t, dataDir)
-	by := testBy
+	p := beginApplying(t, s, planID)
+	startWrite(t, s, planID, p.Operations[0])
+}
+
+// interruptAfterWriting begins applying plan planID, and records each of its
+// operations as made, as an apply whose end couldn't be recorded leaves it.
+func interruptAfterWriting(t *testing.T, dataDir string, planID int64) {
+	t.Helper()
+	s := openStoreIn(t, dataDir)
+	p := beginApplying(t, s, planID)
+	for _, op := range p.Operations {
+		d := store.WriteDone{Seq: op.Seq, Result: store.OpSucceeded}
+		if op.Kind != "link" {
+			action, event := startWrite(t, s, planID, op)
+			d.Event = &audit.Event{By: testBy, Action: action, Result: audit.Succeeded, Completes: event, PlanID: planID, Details: json.RawMessage(`{}`)}
+		}
+		if op.Kind == "create" {
+			d.WrittenID = 2000 + op.Seq
+		}
+		if _, err := s.CompleteWrites(t.Context(), testBy, store.WritesDone{PlanID: planID, Writes: []store.WriteDone{d}}); err != nil {
+			t.Fatalf("CompleteWrites: %v", err)
+		}
+	}
+}
+
+// beginApplying begins applying plan planID, as apply does once the plan
+// holds, and returns the plan.
+func beginApplying(t *testing.T, s store.Store, planID int64) store.Plan {
+	t.Helper()
 	p, err := s.Plan(t.Context(), planID)
 	if err != nil {
 		t.Fatal(err)
@@ -610,20 +658,29 @@ func interrupt(t *testing.T, dataDir string, planID int64) {
 	url := runs[slices.IndexFunc(runs, func(r store.Run) bool { return r.ID == p.RunID })].NetBoxURL
 	if _, err := s.BeginApply(t.Context(), store.ApplyStart{
 		PlanID: planID, NetBoxURL: url, Verify: func(store.ApplyState) error { return nil },
-		Event: audit.Event{By: by, Action: audit.PlanApplied, Result: audit.Started, PlanID: planID, Details: json.RawMessage(`{}`)},
+		Event: audit.Event{By: testBy, Action: audit.PlanApplied, Result: audit.Started, PlanID: planID, Details: json.RawMessage(`{}`)},
 	}); err != nil {
 		t.Fatalf("BeginApply: %v", err)
 	}
+	return p
+}
+
+// startWrite records operation op of plan planID as started, and returns
+// its event's action and ID.
+func startWrite(t *testing.T, s store.Store, planID int64, op store.PlanOperation) (audit.Action, int64) {
+	t.Helper()
 	action := audit.ObjectUpdated
-	if p.Operations[0].Kind == "create" {
+	if op.Kind == "create" {
 		action = audit.ObjectCreated
 	}
-	if _, err := s.StartWrites(t.Context(), store.WritesStart{
-		PlanID: planID, Seqs: []int64{1},
-		Events: []audit.Event{{By: by, Action: action, Result: audit.Started, PlanID: planID, Details: json.RawMessage(`{}`)}},
-	}); err != nil {
+	events, err := s.StartWrites(t.Context(), store.WritesStart{
+		PlanID: planID, Seqs: []int64{op.Seq},
+		Events: []audit.Event{{By: testBy, Action: action, Result: audit.Started, PlanID: planID, Details: json.RawMessage(`{}`)}},
+	})
+	if err != nil {
 		t.Fatalf("StartWrites: %v", err)
 	}
+	return action, events[0]
 }
 
 func TestHistory(t *testing.T) {
@@ -909,9 +966,10 @@ func TestApplyInABranchRefusedHintsNothing(t *testing.T) {
 }
 
 // Recovering an apply in a branch merged, archived or deleted reads main,
-// which holds what the branch wrote only if it was merged: in a branch
-// deleted unmerged, the write wasn't made; in one deleted once merged, it
-// was. A branch that isn't ready, or netbox.branching off, stops recovery.
+// which holds what the branch wrote only if it was merged: a write main
+// hasn't got wasn't made. A branch deleted can't say whether it was merged,
+// so a write main holds is uncertain. A branch that isn't ready, or
+// netbox.branching off, stops recovery.
 func TestApplyRecoversInABranch(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -920,7 +978,7 @@ func TestApplyRecoversInABranch(t *testing.T) {
 		want   string
 	}{
 		{status: "gone", want: "1 create dcim.manufacturer not_made"},
-		{status: "gone", merged: true, want: "1 create dcim.manufacturer succeeded #5"},
+		{status: "gone", merged: true, want: "1 create dcim.manufacturer uncertain"},
 		{status: "merged", merged: true, want: "1 create dcim.manufacturer succeeded #5"},
 		{status: "archived", want: "1 create dcim.manufacturer not_made"},
 	} {
@@ -948,6 +1006,14 @@ func TestApplyRecoversInABranch(t *testing.T) {
 			}
 			if diff := cmp.Diff([]string{c.want}, opResults(out.Recovered[0].Operations)); diff != "" {
 				t.Errorf("recovered (-want +got):\n%s", diff)
+			}
+			// plan.recovered says whether the branch had gone.
+			var details struct {
+				BranchGone *bool `json:"branch_gone"`
+			}
+			page := auditLog(t, env, "--action", "plan.recovered")
+			if len(page.Events) != 1 || json.Unmarshal(page.Events[0].Details, &details) != nil || details.BranchGone == nil || *details.BranchGone != (c.status == "gone") {
+				t.Errorf("plan.recovered events = %+v", page.Events)
 			}
 		})
 	}
@@ -982,5 +1048,21 @@ func TestAbandonNamesWhatItCan(t *testing.T) {
 	if r.code != exitOK || !strings.Contains(r.stdout, "Link #2 to an object of type dcim.gadget, which only the branch held, was removed") ||
 		!strings.Contains(r.stderr, "a link given back can't be named") {
 		t.Errorf("run abandon: exit code %d\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// A failure to release what applying held is a warning once the apply has
+// its result, which is printed with its exit code, and an error otherwise.
+func TestAfterApply(t *testing.T) {
+	t.Parallel()
+	release := errors.New("release the apply lock: connection reset")
+	r := applyResultJSON{OK: true, Warnings: []warningJSON{}}
+	if err := afterApply(&r, nil, release); err != nil || len(r.Warnings) != 1 || r.Warnings[0].Message != release.Error() || !r.OK {
+		t.Errorf("afterApply after a result = %v, %+v", err, r)
+	}
+	failed := errors.New("plan 1: read NetBox")
+	r = applyResultJSON{Warnings: []warningJSON{}}
+	if err := afterApply(&r, failed, release); !errors.Is(err, failed) || !errors.Is(err, release) || len(r.Warnings) != 0 {
+		t.Errorf("afterApply after an error = %v, %+v", err, r)
 	}
 }

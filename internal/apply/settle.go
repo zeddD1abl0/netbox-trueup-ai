@@ -15,6 +15,13 @@ import (
 // errStop ends a listing early.
 var errStop = errors.New("stop")
 
+// readError is a failure to read NetBox, which may pass, unlike an answer
+// that can't be settled by, which won't.
+type readError struct{ err error }
+
+func (e readError) Error() string { return e.err.Error() }
+func (e readError) Unwrap() error { return e.err }
+
 // settle reads NetBox to tell what became of writes whose outcome was
 // uncertain, sent together, with their bodies as sent and, for an update,
 // the ETag it sent (or "" where it isn't known): a create made shows in a
@@ -22,7 +29,8 @@ var errStop = errors.New("stop")
 // not made leaves the object's ETag as it was, and one made leaves the
 // object holding what was sent. A batch is made whole or not at all, so one
 // that shows otherwise is uncertain throughout. With strict, a failure to
-// read NetBox is returned; otherwise it leaves the write uncertain.
+// read NetBox is returned; otherwise it leaves the write uncertain, as an
+// answer that can't be settled by always does.
 func (ex *execution) settle(ctx context.Context, ops []store.PlanOperation, bodies []json.RawMessage, etag string, strict bool) ([]settled, error) {
 	out := make([]settled, len(ops))
 	for i, op := range ops {
@@ -39,10 +47,14 @@ func (ex *execution) settle(ctx context.Context, ops []store.PlanOperation, bodi
 		default:
 			return nil, fmt.Errorf("operation %d is a %s, which sends nothing to settle; please report it", op.Seq, op.Kind)
 		}
-		if err != nil {
-			if strict {
-				return nil, fmt.Errorf("settle operation %d: %w", op.Seq, err)
-			}
+		var rerr readError
+		switch {
+		case err == nil:
+		case !errors.As(err, &rerr):
+			s = settled{result: store.OpUncertain, note: "NetBox's answer couldn't settle it: " + errorText(err)}
+		case strict:
+			return nil, fmt.Errorf("settle operation %d: %w", op.Seq, err)
+		default:
 			s = settled{result: store.OpUncertain, note: "NetBox couldn't be read to settle it: " + errorText(err)}
 		}
 		out[i] = s
@@ -83,7 +95,7 @@ func (ex *execution) settleCreate(ctx context.Context, t netbox.ObjectType, op s
 			return nil
 		})
 		if err != nil && !errors.Is(err, errStop) {
-			return settled{}, fmt.Errorf("look for the %s: %w", op.ObjectType, err)
+			return settled{}, readError{fmt.Errorf("look for the %s: %w", op.ObjectType, err)}
 		}
 		switch len(found) {
 		case 0:
@@ -146,7 +158,7 @@ func uniqueQuery(spec *model.Spec, u model.Unique, fields map[string]json.RawMes
 func (ex *execution) settleUpdate(ctx context.Context, t netbox.ObjectType, op store.PlanOperation, body json.RawMessage, etag string) (settled, error) {
 	raw, found, err := ex.read(ctx, ex.a.NetBox, t, op.NetBoxID)
 	if err != nil {
-		return settled{}, err
+		return settled{}, readError{err}
 	}
 	if !found {
 		return settled{result: store.OpUncertain, note: "NetBox no longer has the object"}, nil

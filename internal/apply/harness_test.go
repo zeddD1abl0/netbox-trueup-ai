@@ -389,6 +389,14 @@ func (h *harness) checkRecorded(planID int64) {
 	}
 }
 
+// endFailingStore is a store whose EndApply fails, as when the process
+// stops once every write is recorded.
+type endFailingStore struct{ store.Store }
+
+func (endFailingStore) EndApply(context.Context, store.ApplyEnd) error {
+	return errors.New("the database went away")
+}
+
 // failingStore is a store whose nth CompleteWrites fails, as when the
 // process stops between a write and its record.
 type failingStore struct {
@@ -408,8 +416,15 @@ func (f *failingStore) CompleteWrites(ctx context.Context, by audit.By, w store.
 // process would.
 func (h *harness) recover(planID int64) Result {
 	h.t.Helper()
+	return h.recoverGone(planID, false)
+}
+
+// recoverGone recovers a plan left applying, as recover does, its branch
+// gone if branchGone.
+func (h *harness) recoverGone(planID int64, branchGone bool) Result {
+	h.t.Helper()
 	run, p := h.plan(planID)
-	r, err := h.applier(h.s).Recover(h.t.Context(), run, p)
+	r, err := h.applier(h.s).Recover(h.t.Context(), run, p, branchGone)
 	if err != nil {
 		h.t.Fatalf("Recover: %v", err)
 	}
