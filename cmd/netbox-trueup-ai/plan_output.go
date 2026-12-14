@@ -477,7 +477,7 @@ func stopReasonText(reason string) string {
 	case store.StopNotSent:
 		return "since a write couldn't be sent"
 	case store.StopUncertain:
-		return "since NetBox couldn't be read to tell whether a write was made"
+		return "since NetBox's answer to a write was lost, and NetBox was read again to tell whether it was made"
 	case store.StopInterrupted:
 		return "since it was interrupted, and was recovered"
 	case store.StopStopped:

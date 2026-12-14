@@ -21,7 +21,8 @@ import (
 // write main holds as it was sent, which someone may have made there, is
 // recorded as uncertain, with no link. It reads all it needs before it
 // records anything, and returns an error, changing nothing, if NetBox can't
-// be read.
+// be read, or if, after waiting to read it, this process may no longer hold
+// the apply lock.
 func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan, branchGone bool) (Result, error) {
 	if p.State != store.PlanApplying {
 		return Result{}, fmt.Errorf("plan %d is %s, not applying", p.ID, p.State)
@@ -47,7 +48,7 @@ func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan, bran
 	for g, ops := range groups {
 		bodies := make([]json.RawMessage, len(ops))
 		for i, op := range ops {
-			if bodies[i], err = withIDs(op.Body, ex.ids()); err != nil {
+			if bodies[i], err = withIDs(op.Body, ex.ids); err != nil {
 				return Result{}, fmt.Errorf("plan %d: operation %d: %w", p.ID, op.Seq, err)
 			}
 		}
@@ -69,9 +70,13 @@ func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan, bran
 		// Later bodies may name the objects these made.
 		for i, op := range ops {
 			if results[g][i].result == store.OpSucceeded {
-				ex.written[op.Seq] = results[g][i].written
+				ex.wrote(op.Seq, results[g][i].written)
 			}
 		}
+	}
+	// Waiting to settle may have outlasted the lock.
+	if err := a.Lock.Check(ctx); err != nil {
+		return Result{}, fmt.Errorf("plan %d: recovery stopped before recording anything, since this process may no longer hold the apply lock: %w", p.ID, err)
 	}
 	for g, ops := range groups {
 		events := make([]int64, len(ops))
@@ -91,7 +96,7 @@ func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan, bran
 	}
 	details, err := json.Marshal(map[string]any{"results": ex.result.Results, "branch_gone": branchGone})
 	if err != nil {
-		return ex.result, err
+		return ex.result, fmt.Errorf("plan %d: write its recovery's details: %w", p.ID, err)
 	}
 	recovered := audit.Event{By: a.By, Action: audit.PlanRecovered, Result: audit.Succeeded, PlanID: p.ID, Details: details}
 	ex.result.State, ex.result.StopReason, ex.result.StoppedAt, ex.result.StopError = s.state, s.reason, s.at, s.text

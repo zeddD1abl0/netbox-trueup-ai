@@ -310,6 +310,36 @@ func TestRecoverCantRead(t *testing.T) {
 	}
 }
 
+// Recovery that may have lost the apply lock while it waited to settle
+// records nothing.
+func TestRecoverWithoutTheLock(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	id := h.record(h.ops())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h.nb.fault = faultAt(0, uncertainMade)
+	h.nb.onWrite = func(fakeWrite) { cancel() }
+	if _, err := h.applier(h.s).Execute(ctx, h.begin(h.s, id)); err == nil {
+		t.Fatal("Execute succeeded")
+	}
+	a := h.applier(h.s)
+	l := &lock{ApplyLock: a.Lock}
+	l.lost.Store(true)
+	a.Lock = l
+	run, p := h.plan(id)
+	if _, err := a.Recover(t.Context(), run, p, false); err == nil || !strings.Contains(err.Error(), "may no longer hold the apply lock") {
+		t.Errorf("Recover = %v", err)
+	}
+	if _, after := h.plan(id); after.State != store.PlanApplying || after.Operations[0].Result != store.OpStarted {
+		t.Errorf("plan %s, operation 1 %s", after.State, after.Operations[0].Result)
+	}
+	if r := h.recover(id); r.State != store.PlanFailed {
+		t.Errorf("Recover = %+v", r)
+	}
+	h.checkRecorded(id)
+}
+
 // Only a plan applying can be recovered.
 func TestRecoverRefusesAPlanNotApplying(t *testing.T) {
 	t.Parallel()

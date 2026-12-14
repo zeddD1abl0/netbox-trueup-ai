@@ -138,6 +138,9 @@ type execution struct {
 	links   map[int64]store.Link
 	loads   []store.SourceLoad
 	written map[int64]netbox.Written
+	// ids are the IDs of the objects written, by operation, as withIDs
+	// takes them, kept with written.
+	ids     map[int64]int64
 	reached int
 	result  Result
 }
@@ -209,11 +212,11 @@ func (a *Applier) Execute(ctx context.Context, started store.ApplyStarted) (Resu
 func (a *Applier) newExecution(ctx context.Context, run store.Run, p store.Plan, eventID int64) (*execution, error) {
 	all, err := a.Store.Links(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("plan %d: %w", p.ID, err)
 	}
 	ex := &execution{
 		a: a, run: run, plan: p, eventID: eventID, message: Message(p.ID, a.By), links: map[int64]store.Link{},
-		written: map[int64]netbox.Written{}, result: Result{PlanID: p.ID, Results: map[string]int{}},
+		written: map[int64]netbox.Written{}, ids: map[int64]int64{}, result: Result{PlanID: p.ID, Results: map[string]int{}},
 	}
 	for _, l := range all {
 		if l.NetBoxURL == run.NetBoxURL {
@@ -226,7 +229,7 @@ func (a *Applier) newExecution(ctx context.Context, run store.Run, p store.Plan,
 	for _, op := range p.Operations {
 		if op.Result == store.OpSucceeded && op.Kind != "link" {
 			// Recovery reads the writes that succeeded before.
-			ex.written[op.Seq] = netbox.Written{ID: op.WrittenID}
+			ex.wrote(op.Seq, netbox.Written{ID: op.WrittenID})
 		}
 	}
 	return ex, nil
@@ -251,15 +254,14 @@ func (ex *execution) typ(op store.PlanOperation) (netbox.ObjectType, error) {
 	return t, nil
 }
 
-// ids are the IDs the creates done gave, by their operations.
-func (ex *execution) ids() map[int64]int64 {
-	out := make(map[int64]int64, len(ex.written))
-	for seq, w := range ex.written {
-		if w.ID > 0 {
-			out[seq] = w.ID
-		}
+// wrote keeps what operation seq's write gave: its object's ID, as later
+// bodies' placeholders take it, and its ETag, as a later update's etag_from
+// takes it.
+func (ex *execution) wrote(seq int64, w netbox.Written) {
+	ex.written[seq] = w
+	if w.ID > 0 {
+		ex.ids[seq] = w.ID
 	}
-	return out
 }
 
 // batch chooses the creates to send in one request, starting with ops[0]: a
@@ -269,7 +271,7 @@ func (ex *execution) ids() map[int64]int64 {
 // none. It returns them with their bodies, placeholders replaced.
 func (ex *execution) batch(ops []store.PlanOperation) ([]store.PlanOperation, []json.RawMessage, error) {
 	first := ops[0]
-	body, err := withIDs(first.Body, ex.ids())
+	body, err := withIDs(first.Body, ex.ids)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -299,7 +301,7 @@ func (ex *execution) batch(ops []store.PlanOperation) ([]store.PlanOperation, []
 // one of the batch, which withIDs refuses. One whose body can't be read
 // starts a batch of its own, which fails it.
 func (ex *execution) batchBody(op store.PlanOperation) (json.RawMessage, bool) {
-	b, err := withIDs(op.Body, ex.ids())
+	b, err := withIDs(op.Body, ex.ids)
 	return b, err == nil
 }
 
@@ -341,7 +343,7 @@ func (ex *execution) update(ctx context.Context, op store.PlanOperation) (*stop,
 	if err != nil {
 		return nil, err
 	}
-	body, err := withIDs(op.Body, ex.ids())
+	body, err := withIDs(op.Body, ex.ids)
 	if err != nil {
 		return ex.notSent(ctx, op, err)
 	}
@@ -535,7 +537,7 @@ func (ex *execution) startWrites(ctx context.Context, ops []store.PlanOperation,
 		}
 		raw, err := json.Marshal(details)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("plan %d: operation %d's event: %w", ex.plan.ID, op.Seq, err)
 		}
 		w.Seqs = append(w.Seqs, op.Seq)
 		w.Events = append(w.Events, audit.Event{
@@ -656,7 +658,7 @@ func (ex *execution) record(ctx context.Context, ops []store.PlanOperation, even
 		}
 		raw, err := json.Marshal(details)
 		if err != nil {
-			return err
+			return fmt.Errorf("plan %d: operation %d's event: %w", ex.plan.ID, op.Seq, err)
 		}
 		id := op.NetBoxID
 		if d.WrittenID != 0 {
@@ -668,7 +670,7 @@ func (ex *execution) record(ctx context.Context, ops []store.PlanOperation, even
 		}
 		done = append(done, d)
 		if r.result == store.OpSucceeded {
-			ex.written[op.Seq] = r.written
+			ex.wrote(op.Seq, r.written)
 			if l, ok := ex.linkOf(op, d.WrittenID); ok {
 				links = append(links, l)
 			}
