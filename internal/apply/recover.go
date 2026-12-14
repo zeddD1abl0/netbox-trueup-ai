@@ -123,7 +123,8 @@ func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan, bran
 // it sent, but not its end, as when recording the end failed: where the
 // operations recorded say it stopped, as the executor stops at the first
 // that didn't succeed, with the error the store requires it to have;
-// applied, if every one succeeded; or interrupted between writes.
+// applied, if every one succeeded; or interrupted between writes, at the
+// first not reached, as a stop between writes is.
 func recordedEnd(ops []store.PlanOperation) stop {
 	for _, op := range ops {
 		s := stop{state: store.PlanFailed, at: op.Seq, text: op.Error}
@@ -139,7 +140,7 @@ func recordedEnd(ops []store.PlanOperation) stop {
 		case store.OpUncertain, store.OpNotMade:
 			s.reason = store.StopUncertain
 		default:
-			return stop{state: store.PlanFailed, reason: store.StopInterrupted, text: "its apply was interrupted"}
+			s.reason, s.text = store.StopInterrupted, "its apply was interrupted"
 		}
 		return s
 	}

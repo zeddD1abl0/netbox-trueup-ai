@@ -149,7 +149,12 @@ func writeAppliedObjects(b *strings.Builder, r applyResultJSON) string {
 			b.WriteString("\n")
 			wrote = true
 		}
+		// stopped is the object the apply stopped at; partly one it
+		// stopped before finishing, at another or between writes.
 		verb := "stopped"
+		if stopped == nil {
+			verb = "partly"
+		}
 		if stopped == nil && succeeded == len(o.Operations) {
 			switch sync.PlanAction(o.Action) {
 			case sync.PlanCreate:

@@ -529,7 +529,7 @@ func TestApplyStoppedAsAsked(t *testing.T) {
 			return 0, nil, false
 		}
 		r := runCLIApp(t, nil, func(a *app) { configure(a); a.stopApply = stop }, env, "apply", "1")
-		want := "stopped  device type Huawei / NE8000-X8 #11  1 of 2 operations succeeded; the rest weren't reached\n"
+		want := "partly   device type Huawei / NE8000-X8 #11  1 of 2 operations succeeded; the rest weren't reached\n"
 		if r.code != exitFailure || !strings.Contains(r.stdout, want) {
 			t.Errorf("apply 1: exit code %d\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
 		}

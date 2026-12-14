@@ -168,7 +168,7 @@ func TestApplyStopsWithoutRecording(t *testing.T) {
 				t.Fatalf("the plan is %s", p.State)
 			}
 			r := h.recover(id)
-			if r.State != store.PlanFailed || r.StopReason != store.StopInterrupted || r.StoppedAt != 0 {
+			if r.State != store.PlanFailed || r.StopReason != store.StopInterrupted || r.StoppedAt != 3 {
 				t.Errorf("Recover = %+v", r)
 			}
 			if diff := cmp.Diff(append(all(store.OpSucceeded, 2), all("", 6)...), h.results(id)); diff != "" {

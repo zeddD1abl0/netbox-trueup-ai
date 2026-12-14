@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -181,18 +182,31 @@ func (a *app) applySignals(parent context.Context) (ctx context.Context, stop <-
 		sig = make(chan os.Signal, 2)
 	}
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	// mu keeps done from stopping listening while the goroutine listens
+	// again, which would leave sig listening.
+	var mu sync.Mutex
+	listening := true
 	quit := make(chan struct{})
 	go func() {
 		select {
 		case <-sig:
 		case <-parent.Done():
 			// The command's own handler heard the first interrupt,
-			// perhaps before this one listened. If this one heard it
-			// too, it has it by now: it is the same interrupt.
-			select {
-			case <-sig:
-			default:
+			// perhaps before this one listened. os/signal hands an
+			// interrupt to each handler in turn, so this one may yet be
+			// handed the same interrupt, until Stop returns, after which
+			// it is handed nothing more: stop listening, drop what it
+			// was handed, and listen again for a second interrupt.
+			mu.Lock()
+			if listening {
+				signal.Stop(sig)
+				select {
+				case <-sig:
+				default:
+				}
+				signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 			}
+			mu.Unlock()
 		case <-quit:
 			return
 		}
@@ -205,7 +219,10 @@ func (a *app) applySignals(parent context.Context) (ctx context.Context, stop <-
 		}
 	}()
 	return ctx, stopped, func() {
+		mu.Lock()
+		listening = false
 		signal.Stop(sig)
+		mu.Unlock()
 		close(quit)
 		cancel()
 	}
