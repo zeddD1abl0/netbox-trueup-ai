@@ -158,6 +158,56 @@ func TestApplyCantSettle(t *testing.T) {
 	h.checkRecorded(id)
 }
 
+// A create is looked for by each of its uniqueness rules: one that finds
+// nothing, as when NetBox keeps a value otherwise than it was sent, doesn't
+// make it not made while another finds it.
+func TestApplySettlesByEveryRule(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	id := h.record(h.ops())
+	h.nb.fault = faultAt(0, uncertainMade)
+	a := h.applier(h.s)
+	a.Settle = 0 // DefaultSettle
+	a.Sleep = func(context.Context, time.Duration) error {
+		// Found by its slug, not its name.
+		h.nb.mu.Lock()
+		defer h.nb.mu.Unlock()
+		for _, o := range h.nb.objects["dcim.manufacturer"] {
+			if o["name"] == "AT&T" {
+				o["name"] = "AT&T Inc."
+			}
+		}
+		return nil
+	}
+	r := h.apply(a, id)
+	_, p := h.plan(id)
+	if op := p.Operations[0]; r.StopReason != store.StopUncertain || op.Result != store.OpUncertain || !strings.Contains(op.Error, "NetBox has such an object, but not as it was sent") {
+		t.Errorf("Execute = %+v; operation 1 = %s, %q", r, op.Result, op.Error)
+	}
+	h.checkRecorded(id)
+}
+
+// A create is settled only by what NetBox keeps unique: one of a type with
+// no spec, or whose body sets no uniqueness rule's fields, stays uncertain.
+func TestSettleCreateWithoutARule(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	ex := &execution{a: h.applier(h.s)}
+	for _, c := range []struct{ typ, body, note string }{
+		{typ: "dcim.interfacetemplate", body: `{"type":"1000base-t"}`, note: "the body sets no fields NetBox keeps unique"},
+		{typ: "dcim.gadget", body: `{"name":"Gadget"}`, note: "dcim.gadget has no spec to settle it by"},
+	} {
+		op := store.PlanOperation{Seq: 1, Kind: "create", ObjectType: c.typ}
+		s, err := ex.settleCreate(t.Context(), netbox.ObjectType{Name: c.typ, Endpoint: "/api/dcim/interface-templates/"}, op, json.RawMessage(c.body))
+		if err != nil || s.result != store.OpUncertain || !strings.Contains(s.note, c.note) {
+			t.Errorf("settleCreate(%s, %s) = %+v, %v", c.typ, c.body, s, err)
+		}
+	}
+	if h.nb.reads != 0 {
+		t.Errorf("NetBox was read %d times", h.nb.reads)
+	}
+}
+
 // A refusal's WriteError is the Result's Err, for the command to explain.
 func TestApplyRefusalIsTheResultsError(t *testing.T) {
 	t.Parallel()

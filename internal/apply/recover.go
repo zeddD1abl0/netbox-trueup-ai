@@ -98,6 +98,13 @@ func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan, bran
 	if err != nil {
 		return ex.result, fmt.Errorf("plan %d: write its recovery's details: %w", p.ID, err)
 	}
+	// The apply's end counts every operation reached, those recorded before
+	// it was interrupted too.
+	for _, op := range p.Operations {
+		if op.Result != "" && op.Result != store.OpStarted {
+			ex.result.Results[op.Result]++
+		}
+	}
 	recovered := audit.Event{By: a.By, Action: audit.PlanRecovered, Result: audit.Succeeded, PlanID: p.ID, Details: details}
 	ex.result.State, ex.result.StopReason, ex.result.StoppedAt, ex.result.StopError = s.state, s.reason, s.at, s.text
 	end, err := ex.endOf(s, []audit.Event{recovered})

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store/sqlite"
@@ -386,6 +388,35 @@ func (h *harness) checkRecorded(planID int64) {
 		if completes[id] != 1 {
 			h.t.Errorf("event %d was completed %d times", id, completes[id])
 		}
+	}
+}
+
+// checkCounts checks that a plan's end, r and its plan.applied completion,
+// counts each operation reached by its result, as recorded.
+func (h *harness) checkCounts(planID int64, r Result) {
+	h.t.Helper()
+	want := map[string]int{}
+	for _, res := range h.results(planID) {
+		if res != "" {
+			want[res]++
+		}
+	}
+	if diff := cmp.Diff(want, r.Results); diff != "" {
+		h.t.Errorf("Results (-want +got):\n%s", diff)
+	}
+	ends := 0
+	for _, e := range h.events(planID) {
+		if e.Action != audit.PlanApplied || e.Completes == 0 {
+			continue
+		}
+		ends++
+		var end struct{ Results map[string]int }
+		if err := json.Unmarshal(e.Details, &end); err != nil || !cmp.Equal(want, end.Results) {
+			h.t.Errorf("plan.applied's completion = %s, %v", e.Details, err)
+		}
+	}
+	if ends != 1 {
+		h.t.Errorf("%d plan.applied completions", ends)
 	}
 }
 

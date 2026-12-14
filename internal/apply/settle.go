@@ -71,7 +71,8 @@ func (ex *execution) settle(ctx context.Context, ops []store.PlanOperation, bodi
 }
 
 // settleCreate looks for the object a create would have made, by the
-// fields of one of its type's uniqueness rules that the body sets.
+// fields of each of its type's uniqueness rules that the body sets: the
+// first that finds one settles it, and only none finding any is not made.
 func (ex *execution) settleCreate(ctx context.Context, t netbox.ObjectType, op store.PlanOperation, body json.RawMessage) (settled, error) {
 	spec := model.SpecOf(ex.a.Specs, op.ObjectType)
 	if spec == nil {
@@ -81,11 +82,13 @@ func (ex *execution) settleCreate(ctx context.Context, t netbox.ObjectType, op s
 	if err := json.Unmarshal(body, &fields); err != nil {
 		return settled{}, fmt.Errorf("its body isn't a JSON object: %w", err)
 	}
+	looked := false
 	for _, u := range spec.Unique {
 		q, ok := uniqueQuery(spec, u, fields)
 		if !ok {
 			continue
 		}
+		looked = true
 		var found []json.RawMessage
 		err := ex.a.NetBox.List(ctx, t.Endpoint, q, func(raw json.RawMessage) error {
 			found = append(found, raw)
@@ -99,7 +102,9 @@ func (ex *execution) settleCreate(ctx context.Context, t netbox.ObjectType, op s
 		}
 		switch len(found) {
 		case 0:
-			return settled{result: store.OpNotMade, note: "NetBox has no such object"}, nil
+			// Another rule may find it, if NetBox keeps a value otherwise
+			// than it was sent.
+			continue
 		case 1:
 			ok, err := matches(ex.a.Specs, op.ObjectType, body, found[0])
 			if err != nil {
@@ -117,7 +122,10 @@ func (ex *execution) settleCreate(ctx context.Context, t netbox.ObjectType, op s
 			return settled{result: store.OpUncertain, note: "NetBox has more than one such object"}, nil
 		}
 	}
-	return settled{result: store.OpUncertain, note: "the body sets no fields NetBox keeps unique, to look for it by"}, nil
+	if !looked {
+		return settled{result: store.OpUncertain, note: "the body sets no fields NetBox keeps unique, to look for it by"}, nil
+	}
+	return settled{result: store.OpNotMade, note: "NetBox has no such object"}, nil
 }
 
 // uniqueQuery is a listing's filters for the fields of a uniqueness rule, as

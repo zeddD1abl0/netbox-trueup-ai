@@ -241,6 +241,7 @@ func TestRecover(t *testing.T) {
 				r.StopError != fmt.Sprintf("its apply was interrupted while operation %d was sent", at) {
 				t.Errorf("Recover = %+v", r)
 			}
+			h.checkCounts(id, r)
 			want := slices.Concat(tt.results, all("", 8-len(tt.results)))
 			if diff := cmp.Diff(want, h.results(id)); diff != "" {
 				t.Errorf("results (-want +got):\n%s", diff)
@@ -427,6 +428,7 @@ func TestRecoverWhereTheWritesSay(t *testing.T) {
 			if r.State != c.state || r.StopReason != c.reason || r.StoppedAt != c.at {
 				t.Errorf("Recover = %s, %s at %d; want %s, %s at %d", r.State, r.StopReason, r.StoppedAt, c.state, c.reason, c.at)
 			}
+			h.checkCounts(id, r)
 			h.checkRecorded(id)
 		})
 	}
