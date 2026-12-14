@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -15,9 +16,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/apply"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/netbox"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
@@ -557,9 +560,30 @@ func TestApplyWhileAnotherApplies(t *testing.T) {
 	}
 }
 
+// settleWaits makes apply record the waits before it settles a write, rather
+// than wait them.
+func settleWaits(configure func(*app)) (func(*app), func() []time.Duration) {
+	var mu sync.Mutex
+	var waits []time.Duration
+	return func(a *app) {
+			configure(a)
+			a.settleSleep = func(_ context.Context, d time.Duration) error {
+				mu.Lock()
+				defer mu.Unlock()
+				waits = append(waits, d)
+				return nil
+			}
+		}, func() []time.Duration {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(waits)
+		}
+}
+
 func TestApplyRecovers(t *testing.T) {
 	t.Parallel()
 	nb, env, dataDir, configure := planned(t)
+	configure, waits := settleWaits(configure)
 	// Nothing to recover.
 	r := runCLIApp(t, nil, configure, env, "apply", "--recover")
 	if want := "No apply of " + nb.srv.URL + " was interrupted: there is nothing to recover.\n"; r.code != exitOK || r.stdout != want {
@@ -574,6 +598,11 @@ func TestApplyRecovers(t *testing.T) {
 	}
 	if w := nb.writesReceived(); len(w) != 0 {
 		t.Errorf("writes = %q", w)
+	}
+	// It waited, from the write's start, for the client's timeout,
+	// netbox.timeout, to have ended it, and to settle.
+	if w := waits(); len(w) != 1 || w[0] <= apply.DefaultSettle+25*time.Second || w[0] > apply.DefaultSettle+30*time.Second {
+		t.Errorf("recovery waited %v", w)
 	}
 	page := auditLog(t, env, "--action", "plan.recovered")
 	if len(page.Events) != 1 || *page.Events[0].PlanID != 1 {
@@ -985,6 +1014,7 @@ func TestApplyRecoversInABranch(t *testing.T) {
 		t.Run(fmt.Sprintf("%s, merged %t", c.status, c.merged), func(t *testing.T) {
 			t.Parallel()
 			nb, env, dataDir, configure := branchPlanned(t)
+			configure, _ = settleWaits(configure)
 			interrupt(t, dataDir, 1)
 			var sent struct{ Name, Slug string }
 			if err := json.Unmarshal(openStoreInPlan(t, dataDir, 1).Operations[0].Body, &sent); err != nil {
@@ -1048,6 +1078,32 @@ func TestAbandonNamesWhatItCan(t *testing.T) {
 	if r.code != exitOK || !strings.Contains(r.stdout, "Link #2 to an object of type dcim.gadget, which only the branch held, was removed") ||
 		!strings.Contains(r.stderr, "a link given back can't be named") {
 		t.Errorf("run abandon: exit code %d\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// An apply that ended without recording its end says how far it had got, and
+// that recovery ends it.
+func TestExecuteError(t *testing.T) {
+	t.Parallel()
+	failed := errors.New("end an apply: the database went away")
+	refused := &netbox.WriteError{Outcome: netbox.Refused, StatusCode: http.StatusForbidden}
+	for _, c := range []struct {
+		res  apply.Result
+		want string
+	}{
+		{res: apply.Result{}, want: "apply plan 4: end an apply"},
+		{res: apply.Result{State: store.PlanApplied}, want: "apply plan 4, once every operation was applied: end an apply"},
+		{res: apply.Result{State: store.PlanFailed, StoppedAt: 2, StopError: "NetBox refused it"}, want: "apply plan 4, once it stopped at operation 2: NetBox refused it: end an apply"},
+		{
+			res:  apply.Result{State: store.PlanFailed, StoppedAt: 2, StopError: "NetBox refused it", Err: refused},
+			want: "apply plan 4, once it stopped at operation 2: NetBox refused it. Main may be protected",
+		},
+	} {
+		err := executeError(4, c.res, failed)
+		if !errors.Is(err, failed) || !strings.HasPrefix(err.Error(), c.want) ||
+			!strings.HasSuffix(err.Error(), "; the plan is left applying, and 'netbox-trueup-ai apply --recover' ends it, reading NetBox to settle any write sent but not recorded") {
+			t.Errorf("executeError(%+v) = %v", c.res, err)
+		}
 	}
 }
 

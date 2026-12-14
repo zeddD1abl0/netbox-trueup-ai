@@ -115,6 +115,10 @@ func TestApplySettlesAfterWaiting(t *testing.T) {
 	h.nb.onWrite = func(w fakeWrite) {
 		if w.kind == "update" && w.typ == "dcim.devicetype" {
 			reads = h.nb.reads
+			// The wait counts from when the write failed, not from its
+			// start: NetBox may still be making a write the client
+			// gave up on.
+			time.Sleep(1500 * time.Millisecond)
 		}
 	}
 	r := h.apply(a, id)
@@ -205,6 +209,43 @@ func TestSettleCreateWithoutARule(t *testing.T) {
 	}
 	if h.nb.reads != 0 {
 		t.Errorf("NetBox was read %d times", h.nb.reads)
+	}
+}
+
+// Writes sent together are made whole or not at all: settled otherwise, each
+// is uncertain, keeping what was found of it.
+func TestBatchSettled(t *testing.T) {
+	t.Parallel()
+	ops := []store.PlanOperation{{Seq: 3}, {Seq: 4}, {Seq: 5}}
+	made := settled{result: store.OpSucceeded, note: "NetBox has it, as it was sent"}
+	notMade := settled{result: store.OpNotMade, note: "NetBox has no such object"}
+	unread := settled{result: store.OpUncertain, note: "NetBox couldn't be read to settle it: timeout"}
+	mix := "NetBox shows some of the batch made and some not, though it makes a batch whole or not at all"
+	for _, c := range []struct {
+		name string
+		in   []settled
+		want []string
+	}{
+		{name: "all made", in: []settled{made, made, made}, want: []string{"succeeded: NetBox has it, as it was sent", "succeeded: NetBox has it, as it was sent", "succeeded: NetBox has it, as it was sent"}},
+		{name: "some made", in: []settled{made, notMade, made}, want: []string{"uncertain: " + mix, "uncertain: " + mix, "uncertain: " + mix}},
+		{name: "one unsettled", in: []settled{made, unread, notMade}, want: []string{
+			"uncertain: NetBox has it, as it was sent, but operation 4 of its batch couldn't be settled, and NetBox makes a batch whole or not at all",
+			"uncertain: NetBox couldn't be read to settle it: timeout",
+			"uncertain: NetBox has no such object, but operation 4 of its batch couldn't be settled, and NetBox makes a batch whole or not at all",
+		}},
+		{name: "two unsettled", in: []settled{unread, made, unread}, want: []string{
+			"uncertain: NetBox couldn't be read to settle it: timeout",
+			"uncertain: NetBox has it, as it was sent, but operation 3 of its batch couldn't be settled, and NetBox makes a batch whole or not at all",
+			"uncertain: NetBox couldn't be read to settle it: timeout",
+		}},
+	} {
+		var got []string
+		for _, s := range batchSettled(ops, slices.Clone(c.in)) {
+			got = append(got, s.result+": "+s.note)
+		}
+		if diff := cmp.Diff(c.want, got); diff != "" {
+			t.Errorf("%s (-want +got):\n%s", c.name, diff)
+		}
 	}
 }
 

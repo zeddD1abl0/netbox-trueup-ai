@@ -65,10 +65,14 @@ type Applier struct {
 	// Name names an operation's object for its audit events and progress,
 	// such as Dell / PowerEdge R640; nil names it by its identity's JSON.
 	Name func(store.PlanOperation) string
-	// Settle is how long to wait, from a write's start, before reading NetBox
-	// to settle an uncertain outcome: DefaultSettle if 0, or no wait if
-	// negative.
+	// Settle is how long to wait, after a write whose outcome is uncertain
+	// failed, before reading NetBox to settle it: DefaultSettle if 0, or no
+	// wait if negative.
 	Settle time.Duration
+	// Timeout is how long the client lets a request take, netbox.timeout:
+	// recovery, which can't tell when a write it settles failed, waits
+	// Settle from its start and Timeout.
+	Timeout time.Duration
 	// Stop, once closed, stops the apply before its next write.
 	Stop <-chan struct{}
 	// Progress, if not nil, is told of each operation's result.
@@ -316,7 +320,6 @@ func (ex *execution) create(ctx context.Context, ops []store.PlanOperation, bodi
 	if err != nil {
 		return nil, err
 	}
-	start := time.Now()
 	var written []netbox.Written
 	if len(ops) == 1 {
 		var w netbox.Written
@@ -333,7 +336,7 @@ func (ex *execution) create(ctx context.Context, ops []store.PlanOperation, bodi
 	if err == nil && len(written) != len(ops) {
 		err = fmt.Errorf("NetBox's client gave %d objects for %d creates; please report it", len(written), len(ops))
 	}
-	return ex.finish(ctx, ops, bodies, events, start, written, err, "")
+	return ex.finish(ctx, ops, bodies, events, written, err, "")
 }
 
 // update sends an update, after checking what NetBox holds of the nested
@@ -368,9 +371,8 @@ func (ex *execution) update(ctx context.Context, op store.PlanOperation) (*stop,
 	if err != nil {
 		return nil, err
 	}
-	start := time.Now()
 	w, err := ex.a.NetBox.Update(ctx, t, op.NetBoxID, etag, body, ex.message)
-	return ex.finish(ctx, []store.PlanOperation{op}, []json.RawMessage{body}, events, start, []netbox.Written{w}, err, etag)
+	return ex.finish(ctx, []store.PlanOperation{op}, []json.RawMessage{body}, events, []netbox.Written{w}, err, etag)
 }
 
 // nestedChanged reads, for an update that replaces an object's nested
@@ -552,7 +554,7 @@ func (ex *execution) startWrites(ctx context.Context, ops []store.PlanOperation,
 // it, settling one that is uncertain by reading NetBox, and says whether the
 // apply stops.
 func (ex *execution) finish(ctx context.Context, ops []store.PlanOperation, bodies []json.RawMessage, events []int64,
-	start time.Time, written []netbox.Written, err error, etag string,
+	written []netbox.Written, err error, etag string,
 ) (*stop, error) {
 	results := make([]settled, len(ops))
 	var s *stop
@@ -587,7 +589,7 @@ func (ex *execution) finish(ctx context.Context, ops []store.PlanOperation, bodi
 			return nil, fmt.Errorf("plan %d: stopped while operation %d was sent, which NetBox may have made: %w", ex.plan.ID, ops[0].Seq, ctx.Err())
 		}
 		text := errorText(err)
-		if err := ex.wait(ctx, start); err != nil {
+		if err := ex.wait(ctx, time.Now()); err != nil {
 			return nil, fmt.Errorf("plan %d: stopped while settling operation %d, which NetBox may have made: %w", ex.plan.ID, ops[0].Seq, err)
 		}
 		var serr error
@@ -769,13 +771,16 @@ func (ex *execution) endOf(s stop, others []audit.Event) (store.ApplyEnd, error)
 	}, nil
 }
 
-// wait waits until the settle time has passed since start.
-func (ex *execution) wait(ctx context.Context, start time.Time) error {
+// wait waits until the settle time has passed since from.
+func (ex *execution) wait(ctx context.Context, from time.Time) error {
 	d := ex.a.Settle
-	if d == 0 {
+	switch {
+	case d < 0:
+		return nil
+	case d == 0:
 		d = DefaultSettle
 	}
-	d -= time.Since(start)
+	d -= time.Since(from)
 	if d <= 0 {
 		return nil
 	}

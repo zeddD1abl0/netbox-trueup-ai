@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/model"
@@ -18,6 +19,25 @@ var errStop = errors.New("stop")
 // readError is a failure to read NetBox, which may pass, unlike an answer
 // that can't be settled by, which won't.
 type readError struct{ err error }
+
+// passes says whether a failure to read NetBox may pass, so that reading
+// again may settle a write: any but an answer from NetBox itself that will be
+// the same next time, such as 400 for a filter naming an object NetBox
+// hasn't got, which a parent deleted since gives, or one made in a branch
+// deleted since. NetBox busy or failing (408, 429, 5xx), or refusing the
+// token (401, 403), which its operator can put right, may pass, as may an
+// answer from something in front of it.
+func passes(err error) bool {
+	var se *netbox.StatusError
+	if !errors.As(err, &se) || !se.FromNetBox() {
+		return true
+	}
+	switch se.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return true
+	}
+	return se.StatusCode < 400 || se.StatusCode >= 500
+}
 
 func (e readError) Error() string { return e.err.Error() }
 func (e readError) Unwrap() error { return e.err }
@@ -59,15 +79,33 @@ func (ex *execution) settle(ctx context.Context, ops []store.PlanOperation, bodi
 		}
 		out[i] = s
 	}
-	for i := 1; i < len(out); i++ {
-		if out[i].result != out[0].result {
-			for j := range out {
-				out[j] = settled{result: store.OpUncertain, note: "NetBox shows some of the batch made and some not, though it makes a batch whole or not at all"}
-			}
-			break
+	return batchSettled(ops, out), nil
+}
+
+// batchSettled is the outcome of writes sent together, as each was settled: a
+// batch is made whole or not at all, so one that NetBox shows some of made
+// and some not is uncertain throughout, and one some of which couldn't be
+// settled is uncertain throughout too, each keeping what was found of it.
+func batchSettled(ops []store.PlanOperation, out []settled) []settled {
+	mixed, unsettled := false, int64(0)
+	for i, s := range out {
+		mixed = mixed || s.result != out[0].result
+		if s.result == store.OpUncertain && unsettled == 0 {
+			unsettled = ops[i].Seq
 		}
 	}
-	return out, nil
+	if !mixed {
+		return out
+	}
+	for j, s := range out {
+		switch {
+		case unsettled == 0:
+			out[j] = settled{result: store.OpUncertain, note: "NetBox shows some of the batch made and some not, though it makes a batch whole or not at all"}
+		case s.result != store.OpUncertain:
+			out[j] = settled{result: store.OpUncertain, note: fmt.Sprintf("%s, but operation %d of its batch couldn't be settled, and NetBox makes a batch whole or not at all", s.note, unsettled)}
+		}
+	}
+	return out
 }
 
 // settleCreate looks for the object a create would have made, by the
@@ -83,6 +121,7 @@ func (ex *execution) settleCreate(ctx context.Context, t netbox.ObjectType, op s
 		return settled{}, fmt.Errorf("its body isn't a JSON object: %w", err)
 	}
 	looked := false
+	var answer error
 	for _, u := range spec.Unique {
 		q, ok := uniqueQuery(spec, u, fields)
 		if !ok {
@@ -98,7 +137,13 @@ func (ex *execution) settleCreate(ctx context.Context, t netbox.ObjectType, op s
 			return nil
 		})
 		if err != nil && !errors.Is(err, errStop) {
-			return settled{}, readError{fmt.Errorf("look for the %s: %w", op.ObjectType, err)}
+			err = fmt.Errorf("look for the %s: %w", op.ObjectType, err)
+			if passes(err) {
+				return settled{}, readError{err}
+			}
+			// Another rule may find it.
+			answer = err
+			continue
 		}
 		switch len(found) {
 		case 0:
@@ -122,7 +167,10 @@ func (ex *execution) settleCreate(ctx context.Context, t netbox.ObjectType, op s
 			return settled{result: store.OpUncertain, note: "NetBox has more than one such object"}, nil
 		}
 	}
-	if !looked {
+	switch {
+	case answer != nil:
+		return settled{}, answer
+	case !looked:
 		return settled{result: store.OpUncertain, note: "the body sets no fields NetBox keeps unique, to look for it by"}, nil
 	}
 	return settled{result: store.OpNotMade, note: "NetBox has no such object"}, nil
@@ -166,7 +214,10 @@ func uniqueQuery(spec *model.Spec, u model.Unique, fields map[string]json.RawMes
 func (ex *execution) settleUpdate(ctx context.Context, t netbox.ObjectType, op store.PlanOperation, body json.RawMessage, etag string) (settled, error) {
 	raw, found, err := ex.read(ctx, ex.a.NetBox, t, op.NetBoxID)
 	if err != nil {
-		return settled{}, readError{err}
+		if passes(err) {
+			return settled{}, readError{err}
+		}
+		return settled{}, err
 	}
 	if !found {
 		return settled{result: store.OpUncertain, note: "NetBox no longer has the object"}, nil

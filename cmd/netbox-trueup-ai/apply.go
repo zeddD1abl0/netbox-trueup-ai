@@ -135,6 +135,23 @@ Exit codes:
 	return cmd
 }
 
+// executeError is the error of an apply that ended without recording its
+// end, err, with how far it had got, res: the plan is left applying, for
+// recovery to end it.
+func executeError(planID int64, res apply.Result, err error) error {
+	how := ""
+	switch {
+	case res.State == store.PlanApplied:
+		how = ", once every operation was applied"
+	case res.State != "":
+		how = fmt.Sprintf(", once it stopped at operation %d: %s", res.StoppedAt, res.StopError)
+		if hint := protectionHint(res.Err); hint != "" {
+			how += ". " + hint
+		}
+	}
+	return fmt.Errorf("apply plan %d%s: %w; the plan is left applying, and 'netbox-trueup-ai apply --recover' ends it, reading NetBox to settle any write sent but not recorded", planID, how, err)
+}
+
 // afterApply reports a failure to release what applying held, the apply
 // lock or the database, which ending the process releases anyway: as a
 // warning with the result, once the apply has one, since what it did is
@@ -318,7 +335,10 @@ func (a *app) applyPlan(ctx context.Context, cfg *config.Config, url string, pla
 			err = afterApply(&result, err, fmt.Errorf("release the apply lock: %w", unlockErr))
 		}
 	}()
-	env := applyEnv{db: db, nb: c, branching: cfg.Settings.NetBox.Branching, lock: lock, by: by, specs: dcim.Specs(), logger: a.logger}
+	env := applyEnv{
+		db: db, nb: c, branching: cfg.Settings.NetBox.Branching, lock: lock, by: by, specs: dcim.Specs(), logger: a.logger,
+		timeout: cfg.Settings.NetBox.Timeout, sleep: a.settleSleep,
+	}
 	recovered, err := env.recoverAll(ctx, url)
 	result.Recovered = recovered
 	if err != nil {
@@ -354,7 +374,7 @@ func (a *app) applyPlan(ctx context.Context, cfg *config.Config, url string, pla
 	res, err := applier.Execute(ctx, started)
 	result.elapsed = time.Since(began)
 	if err != nil {
-		return applyResultJSON{}, fmt.Errorf("apply plan %d: %w; whatever was sent is recorded as started, and 'netbox-trueup-ai apply --recover' settles it by reading NetBox", planID, err)
+		return applyResultJSON{}, executeError(planID, res, err)
 	}
 	if err := env.fill(ctx, &result, planID); err != nil {
 		return applyResultJSON{}, err
@@ -482,6 +502,10 @@ type applyEnv struct {
 	by        audit.By
 	specs     []*model.Spec
 	logger    *slog.Logger
+	// timeout is netbox.timeout, which recovery waits out.
+	timeout time.Duration
+	// sleep, if set, waits before settling, in place of a timer.
+	sleep func(ctx context.Context, d time.Duration) error
 }
 
 // recoverAll recovers every interrupted apply of the NetBox url, oldest
@@ -630,7 +654,7 @@ func (e applyEnv) begin(ctx context.Context, cfg *config.Config, url string, run
 // applier applies to nb, a client in run's target, as e's person.
 func (e applyEnv) applier(nb *netbox.Client, run store.Run, stop <-chan struct{}) *apply.Applier {
 	a := &apply.Applier{
-		Store: e.db, NetBox: nb, Specs: e.specs, Types: apply.TypesOf(e.specs), By: e.by, Lock: e.lock, Stop: stop,
+		Store: e.db, NetBox: nb, Specs: e.specs, Types: apply.TypesOf(e.specs), By: e.by, Lock: e.lock, Stop: stop, Timeout: e.timeout, Sleep: e.sleep,
 		Name:     func(op store.PlanOperation) string { return operationName(e.specs, op) },
 		Progress: progressLogger(e.logger),
 	}

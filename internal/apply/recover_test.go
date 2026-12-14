@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/netbox"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 )
 
@@ -341,6 +343,121 @@ func TestRecoverWithoutTheLock(t *testing.T) {
 	h.checkRecorded(id)
 }
 
+// A create is settled by what NetBox answers: an answer that will be the
+// same when read again, such as 400 for a filter naming an object NetBox
+// hasn't got, leaves it uncertain, and another rule may yet find it; a
+// failure to read that may pass stops recovery, changing nothing.
+func TestRecoverSettlesByNetBoxsAnswer(t *testing.T) {
+	t.Parallel()
+	answer := func(code int, fromNetBox bool) *netbox.StatusError {
+		e := &netbox.StatusError{Path: "/api/dcim/manufacturers/", StatusCode: code, Message: "Select a valid choice."}
+		if fromNetBox {
+			e.APIVersion = "4.7"
+		}
+		return e
+	}
+	for _, c := range []struct {
+		name string
+		err  *netbox.StatusError
+		// times is how many listings it fails: 1 lets the slug's rule look.
+		times  int
+		result string
+		note   string
+	}{
+		{name: "400 for each rule", err: answer(http.StatusBadRequest, true), times: 2, result: store.OpUncertain, note: "NetBox's answer couldn't settle it: "},
+		{name: "400 for the name's rule", err: answer(http.StatusBadRequest, true), times: 1, result: store.OpSucceeded},
+		{name: "404", err: answer(http.StatusNotFound, true), times: 2, result: store.OpUncertain, note: "NetBox's answer couldn't settle it: "},
+		{name: "403", err: answer(http.StatusForbidden, true), times: 2},
+		{name: "503", err: answer(http.StatusServiceUnavailable, true), times: 2},
+		{name: "429", err: answer(http.StatusTooManyRequests, true), times: 2},
+		{name: "400 from a proxy", err: answer(http.StatusBadRequest, false), times: 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, false)
+			id := h.record(h.ops())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			h.nb.fault = faultAt(0, uncertainMade)
+			h.nb.onWrite = func(fakeWrite) { cancel() }
+			if _, err := h.applier(h.s).Execute(ctx, h.begin(h.s, id)); err == nil {
+				t.Fatal("Execute succeeded")
+			}
+			failed := 0
+			h.nb.readErr = func(endpoint string) error {
+				if endpoint != "/api/dcim/manufacturers/" || failed == c.times {
+					return nil
+				}
+				failed++
+				return c.err
+			}
+			run, p := h.plan(id)
+			_, err := h.applier(h.s).Recover(t.Context(), run, p, false)
+			_, after := h.plan(id)
+			op := after.Operations[0]
+			switch {
+			case c.result == "":
+				if err == nil || after.State != store.PlanApplying || op.Result != store.OpStarted {
+					t.Errorf("Recover = %v; plan %s, operation 1 %s", err, after.State, op.Result)
+				}
+				// Once NetBox can be read, it is recovered.
+				h.nb.readErr = nil
+				h.recover(id)
+			case err != nil || op.Result != c.result || !strings.Contains(op.Error, c.note):
+				t.Errorf("Recover = %v; operation 1 %s: %s", err, op.Result, op.Error)
+			}
+			h.checkRecorded(id)
+		})
+	}
+}
+
+// An update is settled by what NetBox answers too: an answer reading again
+// won't change leaves it uncertain; a failure that may pass stops recovery.
+func TestRecoverSettlesAnUpdateByNetBoxsAnswer(t *testing.T) {
+	t.Parallel()
+	for _, code := range []int{http.StatusBadRequest, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, false)
+			id := h.record(h.ops())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			h.nb.fault = faultAt(3, uncertainMade)
+			writes := 0
+			h.nb.onWrite = func(fakeWrite) {
+				if writes++; writes == 4 {
+					cancel()
+				}
+			}
+			if _, err := h.applier(h.s).Execute(ctx, h.begin(h.s, id)); err == nil {
+				t.Fatal("Execute succeeded")
+			}
+			h.nb.readErr = func(endpoint string) error {
+				if endpoint != "/api/dcim/device-types/" {
+					return nil
+				}
+				return &netbox.StatusError{Path: endpoint, StatusCode: code, Message: "no", APIVersion: "4.7"}
+			}
+			run, p := h.plan(id)
+			_, err := h.applier(h.s).Recover(t.Context(), run, p, false)
+			_, after := h.plan(id)
+			op := after.Operations[4]
+			if code == http.StatusBadRequest {
+				if err != nil || op.Result != store.OpUncertain || !strings.Contains(op.Error, "NetBox's answer couldn't settle it: ") {
+					t.Errorf("Recover = %v; operation 5 %s: %s", err, op.Result, op.Error)
+				}
+			} else {
+				if err == nil || op.Result != store.OpStarted {
+					t.Errorf("Recover = %v; operation 5 %s", err, op.Result)
+				}
+				h.nb.readErr = nil
+				h.recover(id)
+			}
+			h.checkRecorded(id)
+		})
+	}
+}
+
 // Only a plan applying can be recovered.
 func TestRecoverRefusesAPlanNotApplying(t *testing.T) {
 	t.Parallel()
@@ -374,6 +491,8 @@ func TestRecoverSettlesABatchTogether(t *testing.T) {
 	run, p := h.plan(id)
 	a := h.applier(h.s)
 	a.Settle = 0 // DefaultSettle
+	// The process may have ended as late as the client's timeout.
+	a.Timeout = 30 * time.Second
 	var waited []time.Duration
 	a.Sleep = func(_ context.Context, d time.Duration) error {
 		waited = append(waited, d)
@@ -382,8 +501,28 @@ func TestRecoverSettlesABatchTogether(t *testing.T) {
 	if _, err := a.Recover(t.Context(), run, p, false); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
-	if len(waited) != 1 || waited[0] <= DefaultSettle-time.Second || waited[0] > DefaultSettle {
+	if len(waited) != 1 || waited[0] <= DefaultSettle+a.Timeout-time.Second || waited[0] > DefaultSettle+a.Timeout {
 		t.Errorf("recovery waited %v", waited)
+	}
+	// A negative Settle waits for nothing, the timeout included.
+	h2 := newHarness(t, false)
+	id2 := h2.record(h2.ops())
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	defer cancel2()
+	h2.nb.fault = faultAt(0, uncertainMade)
+	h2.nb.onWrite = func(fakeWrite) { cancel2() }
+	if _, err := h2.applier(h2.s).Execute(ctx2, h2.begin(h2.s, id2)); err == nil {
+		t.Fatal("Execute succeeded")
+	}
+	run2, p2 := h2.plan(id2)
+	b := h2.applier(h2.s)
+	b.Timeout = 30 * time.Second
+	b.Sleep = func(_ context.Context, d time.Duration) error {
+		t.Errorf("recovery waited %v with a negative Settle", d)
+		return nil
+	}
+	if _, err := b.Recover(t.Context(), run2, p2, false); err != nil {
+		t.Fatalf("Recover: %v", err)
 	}
 	if diff := cmp.Diff(append(all(store.OpSucceeded, 2), append(all(store.OpUncertain, 2), all("", 4)...)...), h.results(id)); diff != "" {
 		t.Errorf("results (-want +got):\n%s", diff)

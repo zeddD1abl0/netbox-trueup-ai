@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -35,6 +36,9 @@ type app struct {
 	// an apply before its next write, as the first interrupt does. Only
 	// tests set it.
 	stopApply chan struct{}
+	// settleSleep, if set, stands for apply's waits before it reads NetBox
+	// to settle a write, taking how long it would wait. Only tests set it.
+	settleSleep func(ctx context.Context, d time.Duration) error
 
 	// Set by loadConfig.
 	logger    *slog.Logger

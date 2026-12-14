@@ -56,7 +56,9 @@ func (a *Applier) Recover(ctx context.Context, run store.Run, p store.Plan, bran
 		if ops[0].Kind == "update" && ops[0].ETagFrom == 0 {
 			etag = ops[0].ETag
 		}
-		if err := ex.wait(ctx, ops[0].StartedAt); err != nil {
+		// The process ended at some point while the write was sent, as
+		// late as the client's timeout.
+		if err := ex.wait(ctx, ops[0].StartedAt.Add(a.Timeout)); err != nil {
 			return Result{}, err
 		}
 		if results[g], err = ex.settle(ctx, ops, bodies, etag, true); err != nil {
