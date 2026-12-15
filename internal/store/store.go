@@ -126,8 +126,9 @@ type Store interface {
 	// (docs/adr/0040-plan-in-runs-against-main-or-a-branch.md), or with
 	// ErrApplying while a plan of the run is being applied or its apply was
 	// interrupted. A plan in a branch records the branch open, with the name
-	// and NetBox ID read, and fails with ErrBranchEnded if it was recorded
-	// merged, archived or deleted.
+	// and NetBox ID read, fails with ErrBranchEnded if it was recorded
+	// merged or archived, and records one recorded deleted open again, with
+	// branch.restored (PlanRecorded.Restored).
 	RecordPlan(ctx context.Context, by audit.By, run PlanRun) (PlanRecorded, error)
 	// Runs returns every run, open ones first, then the latest, each with
 	// its plans, and its branch as TrueUp records it.

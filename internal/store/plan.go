@@ -198,6 +198,9 @@ type PlanRecorded struct {
 	// run's plan it superseded, or 0.
 	PlanID     int64
 	Superseded int64
+	// Restored is the branch's record before the plan, when it was recorded
+	// deleted and is open again (RunTarget), or nil.
+	Restored *RecordedBranch
 }
 
 // RunEnd chooses a run to finish or abandon: by its ID, of the NetBox

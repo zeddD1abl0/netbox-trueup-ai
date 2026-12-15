@@ -128,6 +128,10 @@ const (
 	BranchMerged   Action = "branch.merged"
 	BranchReverted Action = "branch.reverted"
 	BranchDeleted  Action = "branch.deleted"
+	// BranchRestored is a branch recorded deleted that a plan found in
+	// NetBox again, ready, and recorded open: NetBox answers alike for a
+	// branch deleted and one the token can't see.
+	BranchRestored Action = "branch.restored"
 )
 
 // Result is how an action ended. Its values are part of the CLI's JSON
@@ -253,7 +257,7 @@ func (r Result) Known() bool { return r == Succeeded || r == Failed || r == Star
 // Actions returns the actions this release records, sorted.
 func Actions() []Action {
 	return []Action{
-		BranchCreated, BranchDeleted, BranchMerged, BranchReverted, LinkAdded, LinkPrimaryChanged, LinkPromoted, LinkRemoved,
+		BranchCreated, BranchDeleted, BranchMerged, BranchRestored, BranchReverted, LinkAdded, LinkPrimaryChanged, LinkPromoted, LinkRemoved,
 		LinkReverted, ObjectCreated, ObjectUpdated, PlanApplied, PlanBuilt, PlanRecovered, RequestAdded, RequestWithdrawn,
 		RunAbandoned, RunFinished, RunStarted, SourceAdded, SourceNewVersion, SourceReconfigured, SourceRemoved,
 	}

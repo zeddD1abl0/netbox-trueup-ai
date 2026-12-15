@@ -140,21 +140,25 @@ func putBranch(ctx context.Context, q *sqlitedb.Queries, b store.RecordedBranch,
 }
 
 // recordRunBranch records the branch a plan's run is in, open, with the name
-// and NetBox ID the plan read, and returns its record, or refuses one
-// recorded merged, archived or deleted (ErrBranchEnded).
-func recordRunBranch(ctx context.Context, q *sqlitedb.Queries, t store.Target) (store.RecordedBranch, error) {
+// and NetBox ID the plan read, and returns its record, with its record
+// before if it was recorded deleted and is open again, or refuses one
+// recorded merged or archived (store.RunTarget).
+func recordRunBranch(ctx context.Context, q *sqlitedb.Queries, t store.Target) (b store.RecordedBranch, restored *store.RecordedBranch, err error) {
 	was, err := getBranch(ctx, q, t.NetBoxURL, t.BranchSchemaID)
 	if err != nil {
-		return store.RecordedBranch{}, err
+		return store.RecordedBranch{}, nil, err
 	}
-	b, err := store.RunTarget(t, was)
+	b, reopened, err := store.RunTarget(t, was)
 	if err != nil {
-		return store.RecordedBranch{}, err
+		return store.RecordedBranch{}, nil, err
 	}
 	if b, err = b.Prepare(); err != nil {
-		return store.RecordedBranch{}, err
+		return store.RecordedBranch{}, nil, err
 	}
-	return b, putBranch(ctx, q, b, was)
+	if reopened {
+		restored = was
+	}
+	return b, restored, putBranch(ctx, q, b, was)
 }
 
 // attachBranches gives each run of items that is in a branch its branch's

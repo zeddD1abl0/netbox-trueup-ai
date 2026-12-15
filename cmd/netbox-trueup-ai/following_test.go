@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
+	trueupsync "github.com/zeddD1abl0/netbox-trueup-ai/internal/sync"
 )
 
 // branchApplied is branchPlanned with plan 1 applied in branch lab, which
@@ -149,9 +151,10 @@ func TestFollowDeletedBranch(t *testing.T) {
 	}
 }
 
-// A branch recorded deleted takes no plans, even if NetBox has it again,
-// restored from a backup.
-func TestFollowedDeletionRefusesPlans(t *testing.T) {
+// A branch recorded deleted that NetBox has again, ready, is open again
+// once planned in: NetBox hides a branch the token can't see as if it were
+// deleted, and a NetBox can be restored from a backup.
+func TestFollowedDeletionReopens(t *testing.T) {
 	t.Parallel()
 	nb, env, _, configure := branchPlanned(t)
 	nb.deleteBranch("abcd1234")
@@ -161,10 +164,54 @@ func TestFollowedDeletionRefusesPlans(t *testing.T) {
 	nb.mu.Lock()
 	nb.branches = append(nb.branches, nbBranch(1, "lab", "abcd1234", "ready"))
 	nb.mu.Unlock()
+	out := runPlanJSON(t, configure, env, exitOK, "plan", "--branch", "lab")
+	want := "branch lab was recorded deleted in NetBox"
+	if out.Run == nil || out.Run.ID != 2 || !slices.ContainsFunc(out.Warnings, func(w warningJSON) bool { return strings.HasPrefix(w.Message, want) }) {
+		t.Errorf("plan --branch lab restored = run %+v, warnings %+v; want run 2 and %q", out.Run, out.Warnings, want)
+	}
+	if b := out.Run.NetBox.Branch; b == nil || b.State == nil || *b.State != store.BranchOpen {
+		t.Errorf("run 2's branch = %+v, want it open", b)
+	}
+	if run := runOne(t, env); run.State != store.RunAbandoned {
+		t.Errorf("run 1 = %+v, want it abandoned still", run)
+	}
+	if n := eventCount(t, env, "branch.restored"); n != 1 {
+		t.Errorf("%d branch.restored events, want 1", n)
+	}
+}
+
+// A branch recorded merged takes no plans while following can't read what
+// became of it.
+func TestFollowedMergeRefusesPlans(t *testing.T) {
+	t.Parallel()
+	nb, env, dataDir, configure := branchPlanned(t)
+	var url string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "TRUEUP_NETBOX_URL="); ok {
+			url = v
+		}
+	}
+	merged := trueupsync.BranchNow{Found: true, ID: 1, Name: "lab", Status: "merged", MergedAt: time.Now(), MergedBy: "alice"}
+	_, err := openStoreIn(t, dataDir).FollowBranch(t.Context(), testBy, store.BranchFollow{
+		NetBoxURL: url, SchemaID: "abcd1234",
+		Decide: func(st store.FollowState) (store.FollowChange, error) {
+			return trueupsync.FollowBranch(st, merged, trueupsync.MainHolds{}, time.Now())
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// NetBox has it, ready, as after a revert, but following can't read it.
+	nb.mu.Lock()
+	nb.unlisted = map[string]bool{"abcd1234": true}
+	nb.byID = func(int) (int, any, bool) {
+		return http.StatusForbidden, map[string]any{"detail": "You do not have permission to perform this action."}, true
+	}
+	nb.mu.Unlock()
 	r := runCLIApp(t, nil, configure, env, "plan", "--branch", "lab")
-	want := "branch lab is recorded deleted, as TrueUp last found it, and no run can start in it"
+	want := "branch lab is recorded merged, as TrueUp last found it, and no run can start in it"
 	if r.code != exitPlanNothing || !strings.Contains(r.stderr, want) {
-		t.Errorf("plan --branch lab restored: exit code %d, want %d and %q\nstderr: %s", r.code, exitPlanNothing, want, r.stderr)
+		t.Errorf("plan --branch lab: exit code %d, want %d and %q\nstderr: %s", r.code, exitPlanNothing, want, r.stderr)
 	}
 }
 

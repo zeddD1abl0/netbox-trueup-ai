@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +81,54 @@ func TestGiveBackReason(t *testing.T) {
 	} {
 		if got := GiveBackReason(RecordedBranch{State: state}); got != want {
 			t.Errorf("GiveBackReason(%s) = %q, want %q", state, got, want)
+		}
+	}
+}
+
+func TestRunTarget(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)
+	target := Target{NetBoxURL: "https://netbox.example.com", BranchSchemaID: "lab00001", BranchID: 7, BranchName: "lab-2"}
+	rec := func(state string, f func(*RecordedBranch)) *RecordedBranch {
+		b := RecordedBranch{NetBoxURL: target.NetBoxURL, SchemaID: "lab00001", ID: 7, Name: "lab", State: state}
+		f(&b)
+		return &b
+	}
+	none := func(*RecordedBranch) {}
+	open := *rec(BranchOpen, func(b *RecordedBranch) { b.Name = "lab-2" })
+	for _, tt := range []struct {
+		name     string
+		was      *RecordedBranch
+		want     RecordedBranch
+		restored bool
+		ended    bool
+	}{
+		{name: "new", want: open},
+		{name: "open", was: rec(BranchOpen, none), want: open},
+		{
+			name: "open, created by TrueUp, after a revert", was: rec(BranchOpen, func(b *RecordedBranch) { b.CreatedAt, b.RevertedAt = at, at }),
+			want: *rec(BranchOpen, func(b *RecordedBranch) { b.Name, b.CreatedAt, b.RevertedAt = "lab-2", at, at }),
+		},
+		{name: "merged", was: rec(BranchMerged, func(b *RecordedBranch) { b.MergedAt = at }), ended: true},
+		{name: "archived", was: rec(BranchArchived, func(b *RecordedBranch) { b.MergedAt, b.EndedAt = at, at }), ended: true},
+		{name: "deleted", was: rec(BranchDeleted, func(b *RecordedBranch) { b.EndedAt = at }), want: open, restored: true},
+		{
+			name: "deleted after it was merged", was: rec(BranchDeleted, func(b *RecordedBranch) { b.MergedAt, b.MergedBy, b.EndedAt = at, "alice", at }),
+			want: open, restored: true,
+		},
+	} {
+		got, restored, err := RunTarget(target, tt.was)
+		if tt.ended {
+			if !errors.Is(err, ErrBranchEnded) {
+				t.Errorf("%s: RunTarget = %+v, %v, want ErrBranchEnded", tt.name, got, err)
+			}
+			continue
+		}
+		if err != nil || !got.Same(tt.want) || restored != tt.restored {
+			t.Errorf("%s: RunTarget = %+v, %v, %v; want %+v, restored %v", tt.name, got, restored, err, tt.want, tt.restored)
+		}
+		if err := got.Check(); err != nil {
+			t.Errorf("%s: RunTarget's branch doesn't check: %v", tt.name, err)
 		}
 	}
 }

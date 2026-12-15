@@ -107,7 +107,7 @@ Exit codes:
      nothing, nothing chosen is linked or requested, or a source was loaded,
      or the links changed, while the plan was built; or a plan of the
      NetBox is being applied, or its apply was interrupted; or the branch
-     was merged, archived or deleted, as TrueUp last found it.
+     was merged, as TrueUp last found it.
   5  The plan was built, but some objects are blocked, orphaned, missing or
      in conflict, or some files are invalid, which leaves out what they
      define.`,
@@ -378,6 +378,15 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 	}
 	if err != nil {
 		return planResultJSON{}, err
+	}
+	if was := recorded.Restored; was != nil {
+		// NetBox answers alike for a branch deleted and one the token can't
+		// see: following may have taken a hidden branch for deleted.
+		w := fmt.Sprintf("branch %s was recorded deleted in NetBox, as TrueUp found it at %s, but NetBox has it, ready: it is open again, "+
+			"and its earlier runs stay as they ended. NetBox hides a branch the token can't view as if it were deleted, so check that "+
+			"the token's user can view every branch TrueUp runs in", cell(recorded.Run.BranchName), was.EndedAt.UTC().Format(time.RFC3339))
+		a.logger.Warn("a branch recorded deleted is open again: NetBox has it", "branch", recorded.Run.BranchName, "schema_id", was.SchemaID)
+		result.Warnings = append(result.Warnings, warningJSON{Message: w})
 	}
 	if recorded.PlanID != 0 {
 		result.Recorded = true

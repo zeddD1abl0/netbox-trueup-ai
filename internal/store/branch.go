@@ -39,9 +39,9 @@ const (
 	ReasonRunAbandoned = "run_abandoned"
 )
 
-// ErrBranchEnded says that a branch was recorded merged, archived or deleted,
+// ErrBranchEnded says that a branch was recorded merged or archived,
 // so no plan can be recorded in it.
-var ErrBranchEnded = errors.New("the branch was merged, archived or deleted in NetBox")
+var ErrBranchEnded = errors.New("the branch was merged or archived in NetBox")
 
 // RecordedBranch is a branch of a NetBox that TrueUp has run in or created,
 // as the database holds it.
@@ -441,17 +441,45 @@ func (c BranchCreated) Prepare() (BranchCreated, error) {
 // RunTarget returns the branch a plan's run records, as TrueUp records it
 // when the run is in it: open, with the name and NetBox ID the plan read,
 // keeping what it recorded before; or ErrBranchEnded if it was recorded
-// merged, archived or deleted. was is the branch's record, or nil.
-func RunTarget(t Target, was *RecordedBranch) (RecordedBranch, error) {
+// merged or archived. A branch recorded deleted is open again, and restored
+// says so: NetBox answers alike for a branch deleted and one the token
+// can't see, so a branch the plan found ready may have been hidden, or
+// restored from a backup. Its merge, if it was recorded merged before it
+// was deleted, is forgotten, since NetBox shows it unmerged now. was is the
+// branch's record, or nil.
+func RunTarget(t Target, was *RecordedBranch) (b RecordedBranch, restored bool, err error) {
 	if was == nil {
-		return RecordedBranch{NetBoxURL: t.NetBoxURL, SchemaID: t.BranchSchemaID, ID: t.BranchID, Name: t.BranchName, State: BranchOpen}, nil
+		return RecordedBranch{NetBoxURL: t.NetBoxURL, SchemaID: t.BranchSchemaID, ID: t.BranchID, Name: t.BranchName, State: BranchOpen}, false, nil
 	}
-	if Ended(was.State) {
-		return RecordedBranch{}, fmt.Errorf("%w: branch %s is recorded %s", ErrBranchEnded, printable(t.BranchName), was.State)
-	}
-	b := *was
+	b = *was
 	b.ID, b.Name = t.BranchID, t.BranchName
-	return b, nil
+	switch was.State {
+	case BranchMerged, BranchArchived:
+		return RecordedBranch{}, false, fmt.Errorf("%w: branch %s is recorded %s", ErrBranchEnded, printable(t.BranchName), was.State)
+	case BranchDeleted:
+		b.State, b.MergedAt, b.MergedBy, b.EndedAt = BranchOpen, time.Time{}, "", time.Time{}
+		return b, true, nil
+	}
+	return b, false, nil
+}
+
+// RestoredEvent returns branch.restored for a branch recorded deleted, was,
+// that a plan of run found in NetBox again and recorded open, b.
+func RestoredEvent(by audit.By, b, was RecordedBranch, run Run) (audit.Event, error) {
+	details := map[string]any{
+		"branch":     map[string]any{"schema_id": b.SchemaID, "id": b.ID, "name": b.Name},
+		"state":      b.State,
+		"deleted_at": was.EndedAt,
+		"run":        run.ID,
+	}
+	raw, err := json.Marshal(details)
+	if err != nil {
+		return audit.Event{}, fmt.Errorf("the details of %s: %w", audit.BranchRestored, err)
+	}
+	return audit.Event{
+		By: by, Action: audit.BranchRestored, Result: audit.Succeeded, Object: b.Name,
+		NetBoxURL: b.NetBoxURL, NetBoxBranch: b.SchemaID, RunID: run.ID, Details: raw,
+	}, nil
 }
 
 // CollectBranches returns what TrueUp records of a NetBox's branches, by

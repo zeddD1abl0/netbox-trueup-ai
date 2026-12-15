@@ -91,11 +91,11 @@ func (s *Store) RecordPlan(ctx context.Context, by audit.By, run store.PlanRun) 
 			}
 		}
 		if t.BranchSchemaID != "" {
-			b, err := recordRunBranch(ctx, q, t)
+			b, restored, err := recordRunBranch(ctx, q, t)
 			if err != nil {
 				return err
 			}
-			out.Run.Branch = &b
+			out.Run.Branch, out.Restored = &b, restored
 		}
 		p := run.Plan
 		p.RunID, p.State = out.Run.ID, store.PlanReady
@@ -105,6 +105,13 @@ func (s *Store) RecordPlan(ctx context.Context, by audit.By, run store.PlanRun) 
 		var events []audit.Event
 		if out.Started {
 			e, err := store.RunEvent(by, audit.RunStarted, out.Run, p.ID, p.ChangeRef, nil, "")
+			if err != nil {
+				return err
+			}
+			events = append(events, e)
+		}
+		if out.Restored != nil {
+			e, err := store.RestoredEvent(by, *out.Run.Branch, *out.Restored, out.Run)
 			if err != nil {
 				return err
 			}

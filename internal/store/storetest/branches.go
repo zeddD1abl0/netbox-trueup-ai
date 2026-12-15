@@ -18,7 +18,7 @@ import (
 
 // branchActions are the actions following and creating branches record.
 var branchActions = []audit.Action{
-	audit.BranchCreated, audit.BranchMerged, audit.BranchReverted, audit.BranchDeleted,
+	audit.BranchCreated, audit.BranchMerged, audit.BranchReverted, audit.BranchDeleted, audit.BranchRestored,
 	audit.LinkPromoted, audit.LinkReverted, audit.LinkRemoved, audit.RunFinished, audit.RunAbandoned,
 }
 
@@ -344,6 +344,39 @@ func testFollowDeleted(t *testing.T, s store.Store) {
 	}
 	if got := branchesOf(t, s); len(got) != 1 || got[0].State != store.BranchDeleted || got[0].EndedAt.IsZero() || got[0].Followed() {
 		t.Errorf("Branches = %+v, want lab deleted, no longer followed", got)
+	}
+
+	// A plan in it, found in NetBox again, reopens it: NetBox hides a branch
+	// the token can't see as if it were deleted.
+	deleted := branchesOf(t, s)[0].RecordedBranch
+	at = time.Now()
+	renamed := lab
+	renamed.BranchName = "lab-again"
+	recorded := recordPlan(t, s, planRun(renamed, links(t, s), planOf("CHG-11", f.lib)))
+	if !recorded.Started || recorded.Run.ID == f.run.ID || recorded.Restored == nil || !recorded.Restored.Same(deleted) {
+		t.Errorf("RecordPlan in a branch recorded deleted = %+v, want a run started, restoring %+v", recorded, deleted)
+	}
+	wantOpen := store.RecordedBranch{NetBoxURL: netboxURL, SchemaID: "lab00001", ID: lab.BranchID, Name: "lab-again", State: store.BranchOpen}
+	if b := recorded.Run.Branch; b == nil || !b.Same(wantOpen) {
+		t.Errorf("RecordPlan gives the run's branch as %+v, want %+v", b, wantOpen)
+	}
+	if got := branchesOf(t, s); len(got) != 1 || !got[0].Same(wantOpen) {
+		t.Errorf("Branches = %+v, want lab open again", got)
+	}
+	if run := runs(t, s)[1]; run.ID != f.run.ID || run.State != store.RunAbandoned {
+		t.Errorf("the run its deletion abandoned = %+v, want it abandoned still", run)
+	}
+	restored := listEvents(t, s, audit.Filter{Actions: []audit.Action{audit.BranchRestored}, Since: at}).Events
+	var rd map[string]any
+	if len(restored) != 1 || restored[0].RunID != recorded.Run.ID || restored[0].NetBoxBranch != "lab00001" || restored[0].Object != "lab-again" {
+		t.Fatalf("branch.restored events = %+v", restored)
+	}
+	if err := json.Unmarshal(restored[0].Details, &rd); err != nil || rd["state"] != "open" || rd["deleted_at"] == nil {
+		t.Errorf("branch.restored details = %s, %v", restored[0].Details, err)
+	}
+	// Then it is open, as any other.
+	if again := recordPlan(t, s, planRun(renamed, links(t, s), planOf("CHG-12", f.lib))); again.Restored != nil || again.Run.ID != recorded.Run.ID {
+		t.Errorf("RecordPlan again = %+v, want the same run, nothing restored", again)
 	}
 }
 
