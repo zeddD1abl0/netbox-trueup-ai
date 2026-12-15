@@ -307,6 +307,10 @@ func testPlansByTarget(t *testing.T, s store.Store) {
 	if renamed.Started || renamed.Run.ID != lab.Run.ID || renamed.Run.BranchName != "lab-2" || renamed.Superseded != lab.PlanID {
 		t.Errorf("RecordPlan in the branch renamed = %+v, want run %d, named lab-2", renamed, lab.Run.ID)
 	}
+	// RecordPlan gives the run's branch, as it records it now; main has none.
+	if b := renamed.Run.Branch; b == nil || b.Name != "lab-2" || b.SchemaID != "lab00001" || b.State != store.BranchOpen || inMainRun.Run.Branch != nil {
+		t.Errorf("RecordPlan gives the branches %+v and %+v, want lab-2's record and none for main", b, inMainRun.Run.Branch)
+	}
 	for _, end := range []store.RunEnd{
 		{NetBoxURL: netboxURL, BranchName: "lab", State: store.RunFinished},
 		{NetBoxURL: "https://none.example.com", State: store.RunFinished},
@@ -321,6 +325,9 @@ func testPlansByTarget(t *testing.T, s store.Store) {
 	if ended.Run.ID != lab.Run.ID || !cmp.Equal(ended.Plans, []int64{renamed.PlanID}) {
 		t.Errorf("EndRun of lab-2 = %+v, want run %d with plan %d", ended, lab.Run.ID, renamed.PlanID)
 	}
+	if b := ended.Run.Branch; b == nil || b.Name != "lab-2" || b.SchemaID != "lab00001" {
+		t.Errorf("EndRun of lab-2 gives the branch %+v, want its record", b)
+	}
 	// Two open runs of branches named alike: one is chosen by its ID.
 	b2 := store.Target{NetBoxURL: netboxURL, BranchSchemaID: "lab00002", BranchID: 8, BranchName: "lab-2"}
 	b3 := store.Target{NetBoxURL: netboxURL, BranchSchemaID: "lab00003", BranchID: 9, BranchName: "lab-2"}
@@ -331,12 +338,17 @@ func testPlansByTarget(t *testing.T, s store.Store) {
 	}
 	endRun(t, s, store.RunEnd{ID: r3.Run.ID, State: store.RunAbandoned})
 
+	// Each run in a branch has the branch's record: open, with the name and
+	// NetBox ID its latest plan read.
+	recorded := func(t store.Target) *store.RecordedBranch {
+		return &store.RecordedBranch{NetBoxURL: t.NetBoxURL, SchemaID: t.BranchSchemaID, ID: t.BranchID, Name: t.BranchName, State: store.BranchOpen}
+	}
 	wantRuns := []store.Run{
 		{ID: inMainRun.Run.ID, Target: mainOf, State: store.RunOpen},
 		{ID: other.Run.ID, Target: store.Target{NetBoxURL: "https://other.example.com"}, State: store.RunOpen},
-		{ID: r2.Run.ID, Target: b2, State: store.RunOpen},
-		{ID: r3.Run.ID, Target: b3, State: store.RunAbandoned},
-		{ID: lab.Run.ID, Target: branch("lab-2"), State: store.RunFinished},
+		{ID: r2.Run.ID, Target: b2, State: store.RunOpen, Branch: recorded(b2)},
+		{ID: r3.Run.ID, Target: b3, State: store.RunAbandoned, Branch: recorded(b3)},
+		{ID: lab.Run.ID, Target: branch("lab-2"), State: store.RunFinished, Branch: recorded(branch("lab-2"))},
 	}
 	all := runs(t, s)
 	for i := range all {

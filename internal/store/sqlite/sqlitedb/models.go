@@ -35,6 +35,19 @@ type AuditEvent struct {
 	ChangeRef     sql.NullString
 }
 
+type Branch struct {
+	NetboxUrl  string
+	SchemaID   string
+	NetboxID   int64
+	Name       string
+	State      string
+	CreatedAt  sql.NullString
+	MergedAt   sql.NullString
+	MergedBy   sql.NullString
+	RevertedAt sql.NullString
+	EndedAt    sql.NullString
+}
+
 type Comparison struct {
 	Source         string
 	DefinitionID   int64

@@ -35,6 +35,19 @@ type AuditEvent struct {
 	ChangeRef     pgtype.Text
 }
 
+type Branch struct {
+	NetboxUrl  string
+	SchemaID   string
+	NetboxID   int64
+	Name       string
+	State      string
+	CreatedAt  pgtype.Timestamptz
+	MergedAt   pgtype.Timestamptz
+	MergedBy   pgtype.Text
+	RevertedAt pgtype.Timestamptz
+	EndedAt    pgtype.Timestamptz
+}
+
 type Comparison struct {
 	Source         string
 	SourceVersion  string

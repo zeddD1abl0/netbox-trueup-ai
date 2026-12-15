@@ -104,7 +104,14 @@ func Run(t *testing.T, open Open) {
 		{"applies refused, and what applying refuses", testApplyRefusals},
 		{"applying a plan in a branch, and abandoning its run", testApplyInBranch},
 		{"abandoning a run of a branch keeps what other runs linked", testAbandonKeepsOtherRuns},
+		{"abandoning a run of a branch gives back what it linked again", testAbandonRelinked},
 		{"the apply lock", testApplyLock},
+		{"branches", testBranches},
+		{"following a branch merged, and reverted", testFollowMerged},
+		{"following a branch deleted", testFollowDeleted},
+		{"following refused, and what it refuses", testFollowRefusals},
+		{"concurrent follows take turns", testConcurrentFollows},
+		{"creating a branch", testBranchCreate},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

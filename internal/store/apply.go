@@ -373,16 +373,23 @@ func (l Link) InOtherBranch() bool {
 }
 
 // RevertEvent is the event of a link to an object only a branch held, given
-// back when the branch's run is abandoned (Reverting): link.reverted for one
-// that is a request again, or link.removed for one removed.
-func RevertEvent(by audit.By, run Run, planID int64, changeRef string, was Link, remove bool, name string) (audit.Event, error) {
+// back (Reverting): link.reverted for one that is a request again, or
+// link.removed for one removed. It names the plan whose apply made the link,
+// and its run, and why it was given back: reason, ReasonRunAbandoned, with
+// the run abandoned, or ReasonBranchMerged or ReasonBranchDeleted, for a
+// branch whose main hasn't got the object.
+func RevertEvent(by audit.By, made BranchLink, remove bool, name, reason string, abandoned int64) (audit.Event, error) {
+	was := made.Link
 	action := audit.LinkReverted
-	details := map[string]any{"link": was.ID, "follows": was.Follows, "linked_at": was.LinkedAt, "branch_only": true, "run_abandoned": run.ID}
+	details := map[string]any{"link": was.ID, "follows": was.Follows, "linked_at": was.LinkedAt, "branch_only": true, "reason": reason}
 	if remove {
 		action = audit.LinkRemoved
 	}
 	if !was.RequestedAt.IsZero() {
 		details["requested_at"] = was.RequestedAt
+	}
+	if abandoned != 0 {
+		details["run_abandoned"] = abandoned
 	}
 	raw, err := json.Marshal(details)
 	if err != nil {
@@ -391,27 +398,22 @@ func RevertEvent(by audit.By, run Run, planID int64, changeRef string, was Link,
 	return audit.Event{
 		By: by, Action: action, Result: audit.Succeeded, Source: was.Follows.Source, ObjectType: was.ObjectType, Object: name,
 		NetBoxURL: was.NetBoxURL, NetBoxBranch: was.BranchSchemaID, NetBoxID: was.NetBoxID,
-		RunID: run.ID, PlanID: planID, ChangeRef: changeRef, Details: raw,
+		RunID: made.RunID, PlanID: made.PlanID, ChangeRef: made.ChangeRef, Details: raw,
 	}, nil
 }
 
-// RevertChange returns how abandoning a run gives back a link to an object
-// only its branch held, as a change, and its event.
-func RevertChange(by audit.By, end RunEnd, run Run, planID int64, changeRef string, was Link) (LinkChange, audit.Event, error) {
-	name := was.Object
-	if end.Name != nil {
-		name = end.Name(was)
-	}
-	if !isText(name) || name == "" {
-		name = was.Object
-	}
+// RevertChange returns how a link to an object only a branch held is given
+// back, as a change, and its event (RevertEvent), named by name, or by its
+// object's JSON if name is nil.
+func RevertChange(by audit.By, made BranchLink, name func(Link) string, reason string, abandoned int64) (LinkChange, audit.Event, error) {
+	was := made.Link
+	n := linkName(was, name)
 	back, remove := Reverting(was)
-	e, err := RevertEvent(by, run, planID, changeRef, was, remove, name)
+	e, err := RevertEvent(by, made, remove, n, reason, abandoned)
 	if err != nil {
 		return LinkChange{}, audit.Event{}, err
 	}
-	w := was
-	return LinkChange{Link: back, Remove: remove, Name: name, Was: &w}, e, nil
+	return LinkChange{Link: back, Remove: remove, Name: n, Was: &was}, e, nil
 }
 
 // ApplyLockKey names a NetBox's apply lock: the first four bytes of its URL's

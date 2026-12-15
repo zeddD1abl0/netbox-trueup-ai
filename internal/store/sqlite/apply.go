@@ -362,5 +362,8 @@ func (s *Store) Writes(ctx context.Context, f store.WriteFilter) ([]store.Write,
 		}
 		out[i] = store.Write{Run: run, PlanID: r.PlanID, PlanState: r.PlanState, ChangeRef: r.ChangeRef.String, Operation: op}
 	}
+	if err := attachBranches(ctx, s.q, out, func(w *store.Write) *store.Run { return &w.Run }); err != nil {
+		return nil, fmt.Errorf("list the writes: %w", err)
+	}
 	return out, nil
 }

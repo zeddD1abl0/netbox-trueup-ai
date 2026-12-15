@@ -81,6 +81,13 @@ func (s *Store) RecordPlan(ctx context.Context, by audit.By, run store.PlanRun) 
 				out.Superseded = ended[0]
 			}
 		}
+		if t.BranchSchemaID != "" {
+			b, err := recordRunBranch(ctx, q, t)
+			if err != nil {
+				return err
+			}
+			out.Run.Branch = &b
+		}
 		p := run.Plan
 		p.RunID, p.State = out.Run.ID, store.PlanReady
 		if p.ID, err = insertPlan(ctx, q, p); err != nil {
@@ -88,7 +95,7 @@ func (s *Store) RecordPlan(ctx context.Context, by audit.By, run store.PlanRun) 
 		}
 		var events []audit.Event
 		if out.Started {
-			e, err := store.RunEvent(by, audit.RunStarted, out.Run, p.ID, p.ChangeRef, nil)
+			e, err := store.RunEvent(by, audit.RunStarted, out.Run, p.ID, p.ChangeRef, nil, "")
 			if err != nil {
 				return err
 			}
@@ -212,6 +219,11 @@ func (s *Store) EndRun(ctx context.Context, by audit.By, end store.RunEnd) (stor
 		if err := checkApplying(ctx, q, run.NetBoxURL, run.ID); err != nil {
 			return err
 		}
+		if run.BranchSchemaID != "" {
+			if run.Branch, err = getBranch(ctx, q, run.NetBoxURL, run.BranchSchemaID); err != nil {
+				return err
+			}
+		}
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		n, err := q.EndRun(ctx, sqlitedb.EndRunParams{State: end.State, EndedAt: sql.NullString{String: now.Format(timeLayout), Valid: true}, ID: r.ID})
 		if err != nil {
@@ -235,28 +247,28 @@ func (s *Store) EndRun(ctx context.Context, by audit.By, end store.RunEnd) (stor
 			}
 			planID, changeRef = p.ID, p.ChangeRef.String
 		}
-		e, err := store.RunEvent(by, store.EndAction(end.State), run, planID, changeRef, plans)
+		e, err := store.RunEvent(by, store.EndAction(end.State), run, planID, changeRef, plans, "")
 		if err != nil {
 			return err
 		}
 		out = store.RunEnded{Run: run, Plans: plans}
 		events := []audit.Event{e}
 		if end.State == store.RunAbandoned && run.BranchSchemaID != "" {
-			rows, err := q.ListRunBranchLinks(ctx, sqlitedb.ListRunBranchLinksParams{NetboxUrl: run.NetBoxURL, BranchSchemaID: nullString(run.BranchSchemaID), RunID: run.ID})
-			if err != nil {
-				return fmt.Errorf("read the links its applies made to objects only its branch holds: %w", err)
-			}
-			links, err := linksOf(rows)
+			links, err := branchLinks(ctx, q, run.NetBoxURL, run.BranchSchemaID)
 			if err != nil {
 				return err
 			}
 			for _, l := range links {
-				c, e, err := store.RevertChange(by, end, run, planID, changeRef, l)
+				if l.RunID != run.ID {
+					// Another run of the branch made it, and finished.
+					continue
+				}
+				c, e, err := store.RevertChange(by, l, end.Name, store.ReasonRunAbandoned, run.ID)
 				if err != nil {
 					return err
 				}
 				if err := applyLinkChange(ctx, q, &c); err != nil {
-					return fmt.Errorf("give back link #%d: %w", l.ID, err)
+					return fmt.Errorf("give back link #%d: %w", l.Link.ID, err)
 				}
 				out.Reverted = append(out.Reverted, c)
 				events = append(events, e)
@@ -335,7 +347,7 @@ func (s *Store) Runs(ctx context.Context) ([]store.Run, error) {
 			}
 			out[i].Plans = byRun[r.ID]
 		}
-		return nil
+		return attachBranches(ctx, q, out, func(r *store.Run) *store.Run { return r })
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the runs: %w", err)
