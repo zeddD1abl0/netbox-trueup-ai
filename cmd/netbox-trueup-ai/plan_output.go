@@ -491,9 +491,10 @@ func writePlanText(w io.Writer, r planResultJSON) error {
 	if r.Superseded != nil {
 		fmt.Fprintf(&b, "It supersedes plan %d.\n", *r.Superseded)
 	}
-	if r.Run != nil && r.Run.NetBox.Branch != nil {
-		if text := branchStateText(r.Run.NetBox.Branch); text != "open" {
-			fmt.Fprintf(&b, "Its branch is %s.\n", text)
+	// A branch's state is worth saying when it isn't plainly open.
+	if r.Run != nil {
+		if br := r.Run.NetBox.Branch; br != nil && (br.State == nil || *br.State != store.BranchOpen || br.RevertedAt != nil || br.MergedAt != nil) {
+			fmt.Fprintf(&b, "Its branch is %s.\n", branchStateText(br))
 		}
 	}
 	switch {

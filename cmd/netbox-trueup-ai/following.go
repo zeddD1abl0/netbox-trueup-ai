@@ -374,16 +374,3 @@ func linkNamer(specs []*model.Spec) func(store.Link) string {
 		return auditName(l.ObjectType, identity)
 	}
 }
-
-// findListed finds a branch by its schema ID in a list following read, or
-// reads the list again if following read none or its list hasn't got it,
-// since a list can be cut short by a branch created or deleted while it was
-// read, failing with netbox.ErrNoBranch.
-func findListed(ctx context.Context, c *netbox.Client, f branchesFollowed, schemaID string) (netbox.Branch, error) {
-	for _, b := range f.List {
-		if b.SchemaID == schemaID {
-			return b, nil
-		}
-	}
-	return findBranchBySchema(ctx, c, schemaID)
-}

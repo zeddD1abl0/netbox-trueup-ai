@@ -501,3 +501,64 @@ func TestFollowingStopsWhenTheDatabaseFails(t *testing.T) {
 		t.Errorf("%d links in the branch, want 2: nothing followed", n)
 	}
 }
+
+// plan says its branch's state only when it isn't plainly open.
+func TestPlanTextSaysTheBranchsState(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)
+	state := func(s string) *string { return &s }
+	for _, tt := range []struct {
+		name   string
+		branch runBranchJSON
+		want   string
+	}{
+		{"open", runBranchJSON{State: state(store.BranchOpen)}, ""},
+		{"open, created by TrueUp", runBranchJSON{State: state(store.BranchOpen), CreatedByTrueUp: true}, ""},
+		{"reverted", runBranchJSON{State: state(store.BranchOpen), RevertedAt: &at}, "Its branch is open, its merge reverted 2026-12-15T09:30:00Z.\n"},
+		{"merged", runBranchJSON{State: state(store.BranchMerged), MergedAt: &at, CreatedByTrueUp: true}, "Its branch is merged, merged 2026-12-15T09:30:00Z, created by TrueUp.\n"},
+	} {
+		tt.branch.ID, tt.branch.Name, tt.branch.SchemaID = 1, "lab", "abcd1234"
+		r := planResultJSON{Recorded: true, Run: &runJSON{ID: 1, State: store.RunOpen, NetBox: runNetBoxJSON{URL: "https://netbox.example.com", Branch: &tt.branch}}}
+		id := int64(1)
+		r.Plan.ID, r.Plan.State, r.Plan.NetBox.URL = &id, store.PlanReady, "https://netbox.example.com"
+		var b strings.Builder
+		if err := writePlanText(&b, r); err != nil {
+			t.Fatalf("%s: writePlanText: %v", tt.name, err)
+		}
+		if got := b.String(); tt.want == "" && strings.Contains(got, "Its branch is") || !strings.Contains(got, tt.want) {
+			t.Errorf("%s: plan printed\n%s\nwant %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// apply reads its run's branch afresh, not from the list following read.
+func TestApplyReadsItsBranchNow(t *testing.T) {
+	t.Parallel()
+	nb, env, _, configure := branchPlanned(t)
+	nb.mu.Lock()
+	nb.byID = func(id int) (int, any, bool) {
+		return http.StatusOK, nbBranch(id, "lab", "abcd1234", "merging"), id == 1
+	}
+	nb.mu.Unlock()
+	r := runCLIApp(t, nil, configure, env, "apply", "1")
+	want := "plan 1 can't be applied now: branch lab is merging, not ready"
+	if r.code != exitApplyNothing || !strings.Contains(r.stderr, want) || len(nb.writesReceived()) != 0 {
+		t.Errorf("apply 1: exit code %d, %d writes, want %q\nstderr: %s", r.code, len(nb.writesReceived()), want, r.stderr)
+	}
+}
+
+// apply finds its run's branch by its schema ID when its ID names another.
+func TestApplyFindsItsBranchBySchema(t *testing.T) {
+	t.Parallel()
+	nb, env, _, configure := branchPlanned(t)
+	nb.mu.Lock()
+	nb.byID = func(id int) (int, any, bool) {
+		return http.StatusOK, nbBranch(id, "other", "zzzz9999", "ready"), id == 1
+	}
+	nb.mu.Unlock()
+	runApplyJSON(t, configure, env, exitOK, "apply", "1")
+	writes := nb.writesReceived()
+	if len(writes) == 0 || slices.ContainsFunc(writes, func(w string) bool { return !strings.Contains(w, " in abcd1234 ") }) {
+		t.Errorf("apply wrote %d writes, want each in lab:\n%q", len(writes), writes)
+	}
+}
