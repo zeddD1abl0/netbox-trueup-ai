@@ -4,7 +4,7 @@ This directory runs a throwaway NetBox 4.7.2 on your machine, for integration te
 
 - `compose.yaml`, the only definition of the stack: PostgreSQL, Valkey and NetBox from [netbox-docker](https://github.com/netbox-community/netbox-docker)'s image, in two profiles (below);
 - `branching/`, the image of the `branching` profile: netbox-docker's image with [netbox-branching](https://github.com/netboxlabs/netbox-branching) added;
-- the `netboxtest` Go package, which starts that stack for tests with [testcontainers-go](https://golang.testcontainers.org), provisions an API token, seeds NetBox with test data, and creates branches;
+- the `netboxtest` Go package, which starts that stack for tests with [testcontainers-go](https://golang.testcontainers.org), provisions an API token, seeds NetBox with test data, and creates, merges, reverts, archives and deletes branches;
 - `cmd/netbox-token`, which provisions a token for the stack `make netbox-up` starts.
 
 ## Two profiles
@@ -111,9 +111,10 @@ Tests create what they need through `netboxtest`, not TrueUp's own NetBox client
 In the `branching` profile, tests can work in netbox-branching's branches:
 
 - `nb.CreateBranch(ctx, name, description)` creates a branch, as the superuser, and returns once it is ready. NetBox's worker provisions it in a background job, a copy of main that takes a second or two here. It checks the worker first, so that a stopped one makes no branch, and fails with the job's error if provisioning fails, with the end of the worker's log if the worker stops, and with the job's state if the branch isn't ready within 2 minutes or when `ctx` ends; such a branch stays in NetBox, named in the error. It refuses at once in the `stock` profile.
+- `nb.MergeBranch(ctx, branch)`, `nb.RevertBranch(ctx, branch)`, `nb.ArchiveBranch(ctx, branch)` and `nb.DeleteBranch(ctx, branch)` do to a branch what a person does in NetBox, as the superuser, through netbox-branching's API, so that tests can see what TrueUp makes of it. A merge and a revert run as jobs in NetBox's worker: each checks the worker first, waits for the job to end, 2 minutes at most, fails with the job's error if it doesn't complete, and checks that the branch is then merged, or ready again. Archiving, which NetBox allows only for a merged branch, and deleting, which it allows for any, are immediate. Each refuses at once in the `stock` profile.
 - `nb.InBranch(branch)` returns a client whose `Post`, `Patch`, `Delete` and `Get` work as `nb`'s own do, but in the branch, with the `X-NetBox-Branch` header. What they change stays in the branch until someone merges it. netbox-branching branches only some models: the client refuses the paths it always serves from main, such as `/api/status/`, `/api/users/`, `/api/core/`, its own `/api/plugins/branching/`, and extras' custom fields and webhooks (`mainOnlyPaths` in `branch.go` lists them; `/api/plugins/branching/branchable-models/` lists every model a branch holds).
 
-TrueUp's own client finds branches and reads through them in `internal/netbox` (writes come later); these are for seeding and checking. Nothing here merges a branch: TrueUp never merges, a person does, in NetBox ([ADR 0033](../../docs/adr/0033-runs-against-main-or-a-chosen-branch.md)).
+TrueUp's own client finds branches, reads and writes through them, and creates them, in `internal/netbox`; these are for seeding and checking. TrueUp never merges, reverts, archives or deletes a branch: a person does, in NetBox, and these helpers stand in for that person ([ADR 0033](../../docs/adr/0033-runs-against-main-or-a-chosen-branch.md), [ADR 0042](../../docs/adr/0042-follow-a-runs-branch-and-create-branches.md)).
 
 ### The reaper
 

@@ -254,6 +254,89 @@ func TestBranch(t *testing.T) {
 	}
 }
 
+// TestBranchLifecycle does to branches what people do in NetBox: a merge
+// brings what a branch created to main, with its IDs; a revert takes it out
+// again; a merge again brings it back; archiving keeps it; and deleting a
+// branch unmerged leaves main without what it held.
+func TestBranchLifecycle(t *testing.T) {
+	t.Parallel()
+	requireBranching(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	// inMain reads a manufacturer from main by ID, reporting whether it is
+	// there.
+	inMain := func(id int) bool {
+		t.Helper()
+		err := nb.Get(ctx, fmt.Sprintf("/api/dcim/manufacturers/%d/", id), nil, nil)
+		var ae *answerError
+		if errors.As(err, &ae) && ae.status == http.StatusNotFound {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return true
+	}
+	made := func(b Branch, slug string) int {
+		t.Helper()
+		var created struct {
+			ID int `json:"id"`
+		}
+		if err := nb.InBranch(b).Post(ctx, "/api/dcim/manufacturers/", map[string]string{"name": slug, "slug": slug}, &created); err != nil {
+			t.Fatal(err)
+		}
+		return created.ID
+	}
+
+	merged, err := nb.CreateBranch(ctx, unique("netboxtest-merged"), "TestBranchLifecycle in internal/netboxtest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := made(merged, unique("merged"))
+	if err := nb.MergeBranch(ctx, merged); err != nil {
+		t.Fatalf("MergeBranch: %v", err)
+	}
+	if !inMain(id) {
+		t.Errorf("main hasn't got manufacturer #%d after the merge", id)
+	}
+	if err := nb.MergeBranch(ctx, merged); err == nil || !strings.Contains(err.Error(), "NetBox answered 400") {
+		t.Errorf("MergeBranch of a merged branch = %v, want NetBox's refusal", err)
+	}
+	if err := nb.RevertBranch(ctx, merged); err != nil {
+		t.Fatalf("RevertBranch: %v", err)
+	}
+	if inMain(id) {
+		t.Errorf("main has manufacturer #%d after the revert", id)
+	}
+	if err := nb.MergeBranch(ctx, merged); err != nil {
+		t.Fatalf("MergeBranch again: %v", err)
+	}
+	if err := nb.ArchiveBranch(ctx, merged); err != nil {
+		t.Fatalf("ArchiveBranch: %v", err)
+	}
+	if !inMain(id) {
+		t.Errorf("main hasn't got manufacturer #%d after the archive", id)
+	}
+
+	deleted, err := nb.CreateBranch(ctx, unique("netboxtest-deleted"), "TestBranchLifecycle in internal/netboxtest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id = made(deleted, unique("deleted"))
+	if err := nb.ArchiveBranch(ctx, deleted); err == nil || !strings.Contains(err.Error(), "NetBox answered 400") {
+		t.Errorf("ArchiveBranch of an unmerged branch = %v, want NetBox's refusal", err)
+	}
+	if err := nb.DeleteBranch(ctx, deleted); err != nil {
+		t.Fatalf("DeleteBranch: %v", err)
+	}
+	if inMain(id) {
+		t.Errorf("main has manufacturer #%d of a branch deleted unmerged", id)
+	}
+	if err := nb.Get(ctx, fmt.Sprintf("%s%d/", branchesPath, deleted.ID), nil, nil); err == nil {
+		t.Error("NetBox still has the branch deleted")
+	}
+}
+
 // TestCreateBranchReportsStoppedWorker checks that CreateBranch fails, with
 // the worker's log, when the worker has stopped, rather than waiting for a
 // branch nothing provisions. A container that exits at once stands in for the

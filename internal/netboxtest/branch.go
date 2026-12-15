@@ -1,6 +1,7 @@
 package netboxtest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -287,4 +288,151 @@ func (c *BranchClient) request(ctx context.Context, method, path string, query u
 		}
 	}
 	return c.nb.request(ctx, c.branch, method, path, query, body, out, want)
+}
+
+// jobState is the part of NetBox's answer about a background job that
+// MergeBranch and RevertBranch read.
+type jobState struct {
+	ID     int `json:"id"`
+	Status struct {
+		Value string `json:"value"`
+	} `json:"status"`
+	Error string `json:"error"`
+}
+
+// MergeBranch merges branch b into main, as a person would in NetBox, with
+// the superuser's token, and returns once NetBox's worker has merged it.
+// TrueUp never merges a branch (ADR 0033): tests merge one to see what TrueUp
+// does about it. MergeBranch fails if the merge's job fails, with its error,
+// or if the branch isn't merged once it ends.
+func (nb *NetBox) MergeBranch(ctx context.Context, b Branch) error {
+	return nb.branchJob(ctx, b, "merge", "merged", nb.checkWorker)
+}
+
+// RevertBranch reverts the merge of branch b, as a person would in NetBox,
+// and returns once NetBox's worker has reverted it, leaving the branch ready.
+func (nb *NetBox) RevertBranch(ctx context.Context, b Branch) error {
+	return nb.branchJob(ctx, b, "revert", "ready", nb.checkWorker)
+}
+
+// ArchiveBranch archives branch b, which must be merged, as a person would in
+// NetBox: NetBox drops its schema and keeps its record.
+func (nb *NetBox) ArchiveBranch(ctx context.Context, b Branch) error {
+	if err := nb.checkBranch(b); err != nil {
+		return fmt.Errorf("archive branch %q: %w", b.Name, err)
+	}
+	var st branchState
+	if err := nb.request(ctx, "", http.MethodPost, branchesPath+strconv.Itoa(b.ID)+"/archive/", nil, nil, &st, http.StatusOK); err != nil {
+		return fmt.Errorf("archive branch %q: %w", b.Name, err)
+	}
+	if st.Status.Value != "archived" {
+		return fmt.Errorf("archive branch %q: NetBox answered that it is %q, not archived", b.Name, st.Status.Value)
+	}
+	return nil
+}
+
+// DeleteBranch deletes branch b, as a person would in NetBox: NetBox drops
+// its schema and its record, whatever its status.
+func (nb *NetBox) DeleteBranch(ctx context.Context, b Branch) error {
+	if err := nb.checkBranch(b); err != nil {
+		return fmt.Errorf("delete branch %q: %w", b.Name, err)
+	}
+	if err := nb.Delete(ctx, branchesPath+strconv.Itoa(b.ID)+"/"); err != nil {
+		return fmt.Errorf("delete branch %q: %w", b.Name, err)
+	}
+	return nil
+}
+
+// checkBranch fails unless this NetBox has netbox-branching and b is a
+// branch that CreateBranch could have returned.
+func (nb *NetBox) checkBranch(b Branch) error {
+	if nb.Profile != Branching {
+		return fmt.Errorf("this NetBox runs the %s profile, which has no netbox-branching; run the tests with %s=%s", nb.Profile, ProfileVariable, Branching)
+	}
+	if b.ID <= 0 {
+		return errors.New("the branch has no ID; use one that CreateBranch returned")
+	}
+	return nil
+}
+
+// branchJob asks NetBox to run action, merge or revert, on branch b, waits
+// for its job to end, for branchWait at most, checking with alive that the
+// worker runs, and checks that the branch's status is then want.
+func (nb *NetBox) branchJob(ctx context.Context, b Branch, action, want string, alive func(context.Context) error) error {
+	if err := nb.checkBranch(b); err != nil {
+		return fmt.Errorf("%s branch %q: %w", action, b.Name, err)
+	}
+	if err := alive(ctx); err != nil {
+		return fmt.Errorf("%s branch %q: %w", action, b.Name, err)
+	}
+	path := branchesPath + strconv.Itoa(b.ID) + "/"
+	var job jobState
+	if err := nb.request(ctx, "", http.MethodPost, path+action+"/", nil, map[string]bool{"commit": true}, &job, http.StatusOK); err != nil {
+		return fmt.Errorf("%s branch %q: %w", action, b.Name, err)
+	}
+	if job.ID <= 0 {
+		return fmt.Errorf("%s branch %q: NetBox's answer names no job", action, b.Name)
+	}
+	if err := nb.waitForJob(ctx, job, alive, branchWait); err != nil {
+		return fmt.Errorf("%s branch %q: %w", action, b.Name, err)
+	}
+	var st branchState
+	if err := nb.Get(ctx, path, nil, &st); err != nil {
+		return fmt.Errorf("%s branch %q: its job completed, but: %w", action, b.Name, err)
+	}
+	if st.Status.Value != want {
+		return fmt.Errorf("%s branch %q: its job completed, but the branch is %q, not %s", action, b.Name, st.Status.Value, want)
+	}
+	return nil
+}
+
+// waitForJob waits until job has ended, for limit at most, checking with
+// alive before each look that the worker, which runs it, still runs. It
+// fails unless the job completed, with the job's error.
+func (nb *NetBox) waitForJob(ctx context.Context, job jobState, alive func(context.Context) error, limit time.Duration) error {
+	waitCtx, cancel := context.WithTimeoutCause(ctx, limit, fmt.Errorf("it didn't end within %v", limit))
+	defer cancel()
+	tick := time.NewTicker(branchPoll)
+	defer tick.Stop()
+	path := "/api/core/jobs/" + strconv.Itoa(job.ID) + "/"
+	status := job.Status.Value
+	var lastErr error
+	for {
+		if err := alive(waitCtx); err != nil {
+			if waitCtx.Err() == nil {
+				return err
+			}
+		} else {
+			var st jobState
+			switch err := nb.Get(waitCtx, path, nil, &st); {
+			case err != nil:
+				if waitCtx.Err() == nil {
+					if !mayPass(err) {
+						return err
+					}
+					lastErr = err
+				}
+			default:
+				lastErr = nil
+				switch status = st.Status.Value; status {
+				case "completed":
+					return nil
+				case "pending", "scheduled", "running":
+				case "":
+					return fmt.Errorf("NetBox's answer about job %d has no status", job.ID)
+				default:
+					return fmt.Errorf("its job %d is %q, with the error %q", job.ID, status, st.Error)
+				}
+			}
+		}
+		select {
+		case <-waitCtx.Done():
+			why := context.Cause(waitCtx)
+			if lastErr != nil {
+				why = fmt.Errorf("%w; the last look failed: %w", why, lastErr)
+			}
+			return fmt.Errorf("its job %d is still %s: %w", job.ID, cmp.Or(status, "pending"), why)
+		case <-tick.C:
+		}
+	}
 }
