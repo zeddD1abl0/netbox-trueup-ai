@@ -16,6 +16,7 @@ import (
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/telemetry"
 )
 
@@ -43,6 +44,9 @@ type app struct {
 	// settleSleep, if set, stands for apply's waits before it reads NetBox
 	// to settle a write, taking how long it would wait. Only tests set it.
 	settleSleep func(ctx context.Context, d time.Duration) error
+	// wrapStore, if set, wraps the store openStore opens, so that a test
+	// can make what it records fail. Only tests set it.
+	wrapStore func(store.Store) store.Store
 
 	// Set by loadConfig.
 	logger    *slog.Logger

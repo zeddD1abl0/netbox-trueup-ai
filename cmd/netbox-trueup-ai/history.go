@@ -309,7 +309,7 @@ func writeHistoryText(w io.Writer, r historyJSON, limit int) error {
 				b.WriteString("\n")
 			}
 			last = wr.Plan
-			head := fmt.Sprintf("Plan %d of run %d, %s", wr.Plan, wr.Run, runTargetText(wr.Target.URL, wr.Target.Branch))
+			head := fmt.Sprintf("Plan %d of run %d, %s", wr.Plan, wr.Run, runTargetText(wr.Target.URL, wr.Target.Branch.ref()))
 			if wr.Approver != nil {
 				head += ", approved by " + cell(*wr.Approver)
 			}

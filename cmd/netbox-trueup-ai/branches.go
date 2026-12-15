@@ -46,9 +46,10 @@ func branchName(cmd *cobra.Command, value string, nb config.NetBox) (string, err
 }
 
 // inBranch returns a client that reads through NetBox's branch named name,
-// once NetBox has it and it is ready.
-func inBranch(ctx context.Context, c *netbox.Client, name string) (*netbox.Client, error) {
-	b, err := c.FindBranch(ctx, name)
+// once NetBox has it and it is ready. It finds the branch in the list
+// following read (followBranches), if it read one.
+func inBranch(ctx context.Context, c *netbox.Client, name string, f branchesFollowed) (*netbox.Client, error) {
+	b, err := findNamed(ctx, c, name, f)
 	switch {
 	case errors.Is(err, netbox.ErrNoBranch):
 		return nil, fmt.Errorf("NetBox has no branch %s: 'netbox-trueup-ai netbox branches' lists those TrueUp can use", strconv.Quote(name))
@@ -63,6 +64,19 @@ func inBranch(ctx context.Context, c *netbox.Client, name string) (*netbox.Clien
 		return nil, fmt.Errorf("read through branch %s: %w", strconv.Quote(name), err)
 	}
 	return bc, nil
+}
+
+// findNamed finds the branch named name, exactly, in the list following read,
+// or asks NetBox for it if following read none or its list hasn't got it,
+// since a list can be cut short by a branch created or deleted while it was
+// read, failing with netbox.ErrNoBranch.
+func findNamed(ctx context.Context, c *netbox.Client, name string, f branchesFollowed) (netbox.Branch, error) {
+	for _, b := range f.List {
+		if b.Name == name {
+			return b, nil
+		}
+	}
+	return c.FindBranch(ctx, name)
 }
 
 // withBranchHint adds to an error that is NetBox refusing a branch, which
@@ -115,6 +129,13 @@ main is all it lists, without reading NetBox's branches. With it on, main is
 listed only when netbox.protect_main is off. A branch that isn't ready, such
 as one being synchronized or merged, can't be used until it is again.
 
+With netbox.branching on, it first follows what became of the branches
+TrueUp records, as the commands that plan and apply do: a branch merged,
+archived or deleted in NetBox, or a merge reverted, is recorded, its runs
+and links following it (ADR 0042), and it says what it recorded. It marks
+the branches TrueUp created, with netbox.manage_branches on ("netbox
+branches create"), and each branch's latest run.
+
 Listing branches needs the view permission on netbox_branching.branch.
 
 Exit codes:
@@ -122,8 +143,11 @@ Exit codes:
   1  The command couldn't run: NetBox can't be reached, runs a release
      TrueUp doesn't support, refuses the token, or the token can't view
      its branches, or netbox.branching is on and NetBox hasn't
-     netbox-branching ` + netbox.SupportedBranching + `.x.
-  3  The configuration is invalid, or netbox.url or netbox.token isn't set.`,
+     netbox-branching ` + netbox.SupportedBranching + `.x; or TrueUp's
+     database can't be read.
+  3  The configuration is invalid, or netbox.url or netbox.token isn't set.
+  5  The targets are listed, but a branch TrueUp records couldn't be
+     followed: the warnings say why.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := a.loadConfig(cmd)
@@ -133,18 +157,24 @@ Exit codes:
 			if err := requireNetBox(cfg.Settings.NetBox); err != nil {
 				return err
 			}
-			result, err := listBranches(cmd.Context(), cfg, a, all)
+			listed, err := a.listBranches(cmd.Context(), cfg, all)
 			if err != nil {
 				return err
 			}
 			if out == outputJSON {
-				return writeJSON(cmd.OutOrStdout(), result)
+				err = writeJSON(cmd.OutOrStdout(), listed.result)
+			} else {
+				err = writeBranchesText(cmd.OutOrStdout(), listed.result, listed.followed, all)
 			}
-			return writeBranchesText(cmd.OutOrStdout(), result, all)
+			if err != nil {
+				return err
+			}
+			return listed.outcome
 		},
 	}
 	addOutputFlag(cmd, &out)
 	cmd.Flags().BoolVar(&all, "all", false, "list every branch, whatever its status, not only those that are ready")
+	cmd.AddCommand(newNetBoxBranchesCreateCommand(a))
 	return cmd
 }
 
@@ -165,7 +195,65 @@ type branchesJSON struct {
 	Branches []branchJSON `json:"branches"`
 	// NotReady counts the branches that aren't ready, by status.
 	NotReady map[string]int `json:"not_ready"`
-	Warnings []warningJSON  `json:"warnings"`
+	// Followed is what following recorded of the branches TrueUp records,
+	// one for each whose record changed (ADR 0042).
+	Followed []branchFollowedJSON `json:"followed"`
+	Warnings []warningJSON        `json:"warnings"`
+}
+
+// branchesListed is what netbox branches found: its result, what following
+// recorded, for text, and the error giving its exit code, or nil.
+type branchesListed struct {
+	result   branchesJSON
+	followed []branchChange
+	outcome  error
+}
+
+// branchFollowedJSON is what following recorded of one branch.
+type branchFollowedJSON struct {
+	SchemaID string `json:"schema_id"`
+	Name     string `json:"name"`
+	// State is the branch's state as TrueUp records it now: open, merged,
+	// archived or deleted, or null if it has no record of it.
+	State *string `json:"state"`
+	// Event is the branch's audit event, branch.merged, branch.reverted or
+	// branch.deleted, or null.
+	Event *string `json:"event"`
+	// LinksPromoted counts the links that serve every target now, since
+	// main holds their objects; LinksGivenBack those given back, since it
+	// hasn't got them.
+	LinksPromoted  int `json:"links_promoted"`
+	LinksGivenBack int `json:"links_given_back"`
+	// Run is the run following ended, finished or abandoned, or null.
+	Run *branchRunJSON `json:"run"`
+	// ComparisonsRemoved counts the comparisons recorded in the branch that
+	// were removed.
+	ComparisonsRemoved int64 `json:"comparisons_removed"`
+}
+
+// branchRunJSON is a run in a branch, and its state.
+type branchRunJSON struct {
+	ID    int64  `json:"id"`
+	State string `json:"state"`
+}
+
+func branchFollowedOf(c branchChange) branchFollowedJSON {
+	d := c.Followed
+	j := branchFollowedJSON{
+		SchemaID: c.SchemaID, Name: c.Name, LinksPromoted: len(d.Promoted), LinksGivenBack: len(d.GivenBack), ComparisonsRemoved: d.Comparisons,
+	}
+	if d.Branch.State != "" {
+		state := d.Branch.State
+		j.State = &state
+	}
+	if d.Event != "" {
+		event := string(d.Event)
+		j.Event = &event
+	}
+	if d.Run != nil {
+		j.Run = &branchRunJSON{ID: d.Run.ID, State: d.Run.State}
+	}
+	return j
 }
 
 type branchJSON struct {
@@ -178,28 +266,89 @@ type branchJSON struct {
 	Owner       *string    `json:"owner"`
 	Description string     `json:"description"`
 	LastSync    *time.Time `json:"last_sync"`
+	// CreatedByTrueUp says TrueUp created it (netbox branches create), and
+	// Run is its latest run, or null if none was started in it.
+	CreatedByTrueUp bool           `json:"created_by_trueup"`
+	Run             *branchRunJSON `json:"run"`
 }
 
-// listBranches connects to NetBox and lists the targets a run can have.
-func listBranches(ctx context.Context, cfg *config.Config, a *app, all bool) (branchesJSON, error) {
+// branchRowOf is a branch as NetBox gives it, for a listing.
+func branchRowOf(b netbox.Branch) branchJSON {
+	row := branchJSON{
+		ID: b.ID, Name: b.Name, SchemaID: b.SchemaID, Status: b.Status, Target: b.Ready(),
+		Owner: optional(b.Owner), Description: b.Description,
+	}
+	if !b.LastSync.IsZero() {
+		synced := b.LastSync
+		row.LastSync = &synced
+	}
+	return row
+}
+
+// listBranches connects to NetBox, follows the branches TrueUp records, and
+// lists the targets a run can have.
+func (a *app) listBranches(ctx context.Context, cfg *config.Config, all bool) (_ branchesListed, err error) {
 	nb := cfg.Settings.NetBox
 	c, err := connectNetBox(ctx, cfg, a.logger)
 	if err != nil {
-		return branchesJSON{}, err
+		return branchesListed{}, err
 	}
 	info := c.Info()
 	result := branchesJSON{
 		URL: info.URL, NetBoxVersion: info.Version,
 		Branching: nb.Branching, BranchingVersion: optional(info.BranchingVersion), ProtectMain: nb.ProtectMain,
 		Main:     !nb.Branching || !nb.ProtectMain,
-		Branches: []branchJSON{}, NotReady: map[string]int{}, Warnings: netboxWarnings(cfg, info),
+		Branches: []branchJSON{}, NotReady: map[string]int{}, Followed: []branchFollowedJSON{}, Warnings: netboxWarnings(cfg, info),
 	}
 	if !nb.Branching {
-		return result, nil
+		return branchesListed{result: result}, nil
 	}
-	branches, err := c.Branches(ctx)
+	db, _, err := a.openStore(ctx, cfg)
 	if err != nil {
-		return branchesJSON{}, fmt.Errorf("list NetBox's branches: %w", err)
+		return branchesListed{}, err
+	}
+	defer func() {
+		if closeErr := db.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	followed, err := a.followBranches(ctx, cfg, db, c, nil)
+	if err != nil {
+		return branchesListed{}, err
+	}
+	listed := branchesListed{followed: followed.Changes}
+	for _, ch := range followed.Changes {
+		result.Followed = append(result.Followed, branchFollowedOf(ch))
+	}
+	if len(followed.Warnings) > 0 {
+		result.Warnings = append(result.Warnings, followed.Warnings...)
+		listed.outcome = outcomeError{code: exitBranchesUnfollowed, err: errors.New("a branch TrueUp records couldn't be followed: the warnings say why")}
+	}
+	branches := followed.List
+	if !followed.Listed {
+		if branches, err = c.Branches(ctx); err != nil {
+			return branchesListed{}, fmt.Errorf("list NetBox's branches: %w", err)
+		}
+	}
+	records, err := db.Branches(ctx, info.URL)
+	if err != nil {
+		return branchesListed{}, fmt.Errorf("read the branches TrueUp records: %w", err)
+	}
+	created := map[string]bool{}
+	for _, r := range records {
+		created[r.SchemaID] = !r.CreatedAt.IsZero()
+	}
+	runs, err := db.Runs(ctx)
+	if err != nil {
+		return branchesListed{}, err
+	}
+	latest := map[string]*branchRunJSON{}
+	for _, r := range runs {
+		if r.NetBoxURL == info.URL && r.BranchSchemaID != "" {
+			if l := latest[r.BranchSchemaID]; l == nil || r.ID > l.ID {
+				latest[r.BranchSchemaID] = &branchRunJSON{ID: r.ID, State: r.State}
+			}
+		}
 	}
 	for _, b := range branches {
 		if !b.Ready() {
@@ -208,18 +357,17 @@ func listBranches(ctx context.Context, cfg *config.Config, a *app, all bool) (br
 				continue
 			}
 		}
-		row := branchJSON{
-			ID: b.ID, Name: b.Name, SchemaID: b.SchemaID, Status: b.Status, Target: b.Ready(),
-			Owner: optional(b.Owner), Description: b.Description,
-		}
-		if !b.LastSync.IsZero() {
-			synced := b.LastSync
-			row.LastSync = &synced
-		}
+		row := branchRowOf(b)
+		row.CreatedByTrueUp, row.Run = created[b.SchemaID], latest[b.SchemaID]
 		result.Branches = append(result.Branches, row)
 	}
-	return result, nil
+	listed.result = result
+	return listed, nil
 }
+
+// exitBranchesUnfollowed: netbox branches listed the targets, but couldn't
+// follow every branch TrueUp records.
+const exitBranchesUnfollowed = 5
 
 // netboxWarnings are the warnings about the NetBox settings, which loadConfig
 // has logged, and the client's, which Connect has logged.
@@ -258,7 +406,7 @@ func branchingText(branching bool, version *string, protectMain bool) string {
 	return text + "; main isn't protected (netbox.protect_main), so runs may use main or a branch"
 }
 
-func writeBranchesText(w io.Writer, r branchesJSON, all bool) error {
+func writeBranchesText(w io.Writer, r branchesJSON, followed []branchChange, all bool) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "NetBox:     %s, release %s\n", cell(r.URL), cell(r.NetBoxVersion))
 	fmt.Fprintf(&b, "Branching:  %s\n\n", branchingText(r.Branching, r.BranchingVersion, r.ProtectMain))
@@ -266,16 +414,16 @@ func writeBranchesText(w io.Writer, r branchesJSON, all bool) error {
 		b.WriteString("No branch is ready: create one in NetBox, or wait until one is.\n")
 	} else {
 		tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-		header := "TARGET\tNAME\tSCHEMA ID\tOWNER\tLAST SYNC\tDESCRIPTION"
+		header := "TARGET\tNAME\tSCHEMA ID\tOWNER\tLAST SYNC\tTRUEUP\tDESCRIPTION"
 		if all {
-			header = "TARGET\tNAME\tSCHEMA ID\tSTATUS\tOWNER\tLAST SYNC\tDESCRIPTION"
+			header = "TARGET\tNAME\tSCHEMA ID\tSTATUS\tOWNER\tLAST SYNC\tTRUEUP\tDESCRIPTION"
 		}
 		_, _ = fmt.Fprintln(tw, header)
 		if r.Main {
 			if all {
-				_, _ = fmt.Fprintln(tw, "main\t-\t-\t-\t-\t-\t-")
+				_, _ = fmt.Fprintln(tw, "main\t-\t-\t-\t-\t-\t-\t-")
 			} else {
-				_, _ = fmt.Fprintln(tw, "main\t-\t-\t-\t-\t-")
+				_, _ = fmt.Fprintln(tw, "main\t-\t-\t-\t-\t-\t-")
 			}
 		}
 		for _, br := range r.Branches {
@@ -292,10 +440,11 @@ func writeBranchesText(w io.Writer, r branchesJSON, all bool) error {
 			if br.Description != "" {
 				description = cell(br.Description)
 			}
+			trueup := trueUpText(br)
 			if all {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", target, cell(br.Name), br.SchemaID, cell(br.Status), owner, synced, description)
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", target, cell(br.Name), br.SchemaID, cell(br.Status), owner, synced, trueup, description)
 			} else {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", target, cell(br.Name), br.SchemaID, owner, synced, description)
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", target, cell(br.Name), br.SchemaID, owner, synced, trueup, description)
 			}
 		}
 		if err := tw.Flush(); err != nil {
@@ -313,6 +462,13 @@ func writeBranchesText(w io.Writer, r branchesJSON, all bool) error {
 		}
 		fmt.Fprintf(&b, "\n%d other %s ready: %s. --all lists them.\n", n, other, strings.Join(parts, ", "))
 	}
+	if len(followed) > 0 {
+		b.WriteString("\nFollowed in NetBox:\n")
+		for _, ch := range followed {
+			text, _ := branchFollowedText(ch)
+			fmt.Fprintf(&b, "  %s\n", text)
+		}
+	}
 	if len(r.Warnings) > 0 {
 		b.WriteString("\nWarnings:\n")
 		for _, warning := range r.Warnings {
@@ -323,6 +479,22 @@ func writeBranchesText(w io.Writer, r branchesJSON, all bool) error {
 		return fmt.Errorf("write output: %w", err)
 	}
 	return nil
+}
+
+// trueUpText says what TrueUp has to do with a branch, for its TRUEUP
+// column: whether it created it, and its latest run.
+func trueUpText(b branchJSON) string {
+	var parts []string
+	if b.CreatedByTrueUp {
+		parts = append(parts, "created")
+	}
+	if b.Run != nil {
+		parts = append(parts, fmt.Sprintf("run %d %s", b.Run.ID, b.Run.State))
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, ", ")
 }
 
 func countNotReady(byStatus map[string]int) int {

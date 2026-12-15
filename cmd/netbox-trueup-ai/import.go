@@ -474,6 +474,11 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	if err != nil {
 		return linksResult{}, err
 	}
+	// What became of the branches TrueUp follows, before links are read
+	// (ADR 0042).
+	if _, err := a.followBranches(ctx, cfg, db, c, &by); err != nil {
+		return linksResult{}, err
+	}
 	// By identity, as import and follow decide (ADR 0037), not as links
 	// claim objects.
 	found, err := a.compareObjects(ctx, cfg, db, c, sources, nil, sel, false, nil)
@@ -833,7 +838,7 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 		}
 		return []string{fmt.Sprintf("it is linked to NetBox's #%d, but this definition %s", d.Link.NetBoxID, now)}
 	case sync.WhyInBranch:
-		return []string{fmt.Sprintf("linked in branch %s, which alone holds its object, so main sees it requested: abandoning the run that linked it gives the request back, and once the branch is merged, unlinking it and importing again links main's object", d.Link.BranchSchemaID)}
+		return []string{fmt.Sprintf("linked in branch %s, which alone holds its object, so main sees it requested: once the branch is merged, the link serves main too, and if it is deleted unmerged, or its run abandoned, the request comes back", d.Link.BranchSchemaID)}
 	case sync.WhyInNetBox:
 		id := int64(0)
 		if o != nil {

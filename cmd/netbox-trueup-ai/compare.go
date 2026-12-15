@@ -474,8 +474,14 @@ func (a *app) runCompare(ctx context.Context, cfg *config.Config, sources []conf
 	if err != nil {
 		return compareJSON{}, err
 	}
+	// What became of the branches TrueUp follows, before their links and
+	// comparisons are read (ADR 0042).
+	followed, err := a.followBranches(ctx, cfg, db, c, nil)
+	if err != nil {
+		return compareJSON{}, err
+	}
 	if branch != "" {
-		if c, err = inBranch(ctx, c, branch); err != nil {
+		if c, err = inBranch(ctx, c, branch, followed); err != nil {
 			return compareJSON{}, err
 		}
 	}

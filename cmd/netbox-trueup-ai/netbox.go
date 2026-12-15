@@ -40,7 +40,9 @@ component templates, and with netbox.branching on, NetBox's branches. It
 reads at most one object of each type. Then check that the token can add
 and change every object type TrueUp writes, by asking NetBox with OPTIONS,
 which writes nothing: that needs the add and change permissions on them,
-and a token whose write_enabled is on.
+and a token whose write_enabled is on. With netbox.manage_branches on, it
+checks too that the token can create branches, which needs the add
+permission on netbox_branching.branch.
 
 With netbox.branching on, NetBox must have netbox-branching ` + netbox.SupportedBranching + `.x. With it off,
 NetBox having netbox-branching is a warning: TrueUp reads and writes main
@@ -161,7 +163,8 @@ type objectTypeJSON struct {
 	Endpoint   string `json:"endpoint"`
 	Readable   bool   `json:"readable"`
 	// CanAdd and CanChange say whether the token may add and change the
-	// type, or are null for a type TrueUp doesn't write.
+	// type, or are null for a type TrueUp doesn't write: branches, which
+	// it only adds, with netbox.manage_branches on, have CanAdd alone.
 	CanAdd    *bool `json:"can_add"`
 	CanChange *bool `json:"can_change"`
 	// Branched says whether the branch checked through holds the type and
@@ -192,7 +195,9 @@ func (r checkJSON) writeProblems() []string {
 	if r.WriteCheckError != nil {
 		problems = append(problems, "couldn't check what the token can write: "+*r.WriteCheckError)
 	}
-	written := 0
+	// written counts the types TrueUp adds, and changed those it changes:
+	// it never changes the branches it creates.
+	written, changed := 0, 0
 	for _, t := range r.ObjectTypes {
 		if t.CanAdd == nil {
 			continue
@@ -201,8 +206,11 @@ func (r checkJSON) writeProblems() []string {
 		if !*t.CanAdd {
 			cantAdd = append(cantAdd, t.ObjectType)
 		}
-		if !*t.CanChange {
-			cantChange = append(cantChange, t.ObjectType)
+		if t.CanChange != nil {
+			changed++
+			if !*t.CanChange {
+				cantChange = append(cantChange, t.ObjectType)
+			}
 		}
 		for _, u := range t.Unbranched {
 			if u != t.ObjectType {
@@ -221,7 +229,7 @@ func (r checkJSON) writeProblems() []string {
 		}
 		problem := fmt.Sprintf("the token can't add or change some of the %d object types TrueUp writes: grant its user %s",
 			written, strings.Join(grants, ", and "))
-		if len(cantAdd) == written && len(cantChange) == written {
+		if len(cantAdd) == written && len(cantChange) == changed {
 			problem += ". NetBox lets a token whose write_enabled is off add and change nothing, so check that too"
 		}
 		problems = append(problems, problem)
@@ -243,8 +251,9 @@ func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, b
 	if err != nil {
 		return checkJSON{}, err
 	}
+	mainClient := c
 	if branch != "" {
-		if c, err = inBranch(ctx, c, branch); err != nil {
+		if c, err = inBranch(ctx, c, branch, branchesFollowed{}); err != nil {
 			return checkJSON{}, err
 		}
 	}
@@ -270,6 +279,21 @@ func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, b
 	byType := make(map[string]netbox.WriteCheck, len(writes))
 	for _, w := range writes {
 		byType[w.Type.Name] = w
+	}
+	// With branch management on, TrueUp creates branches, in main's list
+	// of them, whatever branch it checks through (ADR 0042).
+	var addBranches *bool
+	if nb := cfg.Settings.NetBox; nb.Branching && nb.ManageBranches && writeErr == nil {
+		add, _, err := mainClient.CanWrite(ctx, netbox.BranchType.Endpoint)
+		switch {
+		case err == nil:
+			addBranches = &add
+		case ctx.Err() != nil:
+			return checkJSON{}, fmt.Errorf("check whether the token can create branches: %w", err)
+		default:
+			msg := err.Error()
+			writeErr = &msg
+		}
 	}
 
 	info := c.Info()
@@ -297,6 +321,10 @@ func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, b
 				t.Branched, t.Unbranched = &branched, w.Unbranched
 			}
 			result.Writable = result.Writable && w.CanAdd && w.CanChange && w.Branched()
+		}
+		if check.Type.Name == netbox.BranchType.Name && addBranches != nil {
+			t.CanAdd = addBranches
+			result.Writable = result.Writable && *addBranches
 		}
 		result.ObjectTypes = append(result.ObjectTypes, t)
 		result.Readable = result.Readable && check.Readable

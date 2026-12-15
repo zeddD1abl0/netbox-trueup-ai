@@ -52,7 +52,7 @@ func withBranches(nb *compareNetBox) {
 // variables given.
 func branchingEnv(t *testing.T, nb *compareNetBox, extra ...string) []string {
 	t.Helper()
-	return append(append(checkEnv(t, nb.srv, checkToken), "TRUEUP_NETBOX_BRANCHING=true"), extra...)
+	return append(append(checkEnv(t, nb.srv, checkToken), "TRUEUP_NETBOX_BRANCHING=true", "TRUEUP_DATA_DIR="+t.TempDir(), "TRUEUP_LOG_LEVEL=warn"), extra...)
 }
 
 func TestNetBoxBranchesText(t *testing.T) {
@@ -68,9 +68,9 @@ func TestNetBoxBranchesText(t *testing.T) {
 			name: "main protected",
 			want: `Branching:  on, netbox-branching 1.2.4; main is protected (netbox.protect_main), so runs use branches only
 
-TARGET  NAME  SCHEMA ID  OWNER  LAST SYNC             DESCRIPTION
-branch  lab   abcd1234   alice  2026-11-26T23:21:32Z  branch lab
-branch  Bare  ijkl9012   -      -                     -
+TARGET  NAME  SCHEMA ID  OWNER  LAST SYNC             TRUEUP  DESCRIPTION
+branch  lab   abcd1234   alice  2026-11-26T23:21:32Z  -       branch lab
+branch  Bare  ijkl9012   -      -                     -       -
 
 2 other branches aren't ready: 1 merged, 1 merging. --all lists them.
 `,
@@ -80,10 +80,10 @@ branch  Bare  ijkl9012   -      -                     -
 			env:  []string{"TRUEUP_NETBOX_PROTECT_MAIN=false"},
 			want: `Branching:  on, netbox-branching 1.2.4; main isn't protected (netbox.protect_main), so runs may use main or a branch
 
-TARGET  NAME  SCHEMA ID  OWNER  LAST SYNC             DESCRIPTION
-main    -     -          -      -                     -
-branch  lab   abcd1234   alice  2026-11-26T23:21:32Z  branch lab
-branch  Bare  ijkl9012   -      -                     -
+TARGET  NAME  SCHEMA ID  OWNER  LAST SYNC             TRUEUP  DESCRIPTION
+main    -     -          -      -                     -       -
+branch  lab   abcd1234   alice  2026-11-26T23:21:32Z  -       branch lab
+branch  Bare  ijkl9012   -      -                     -       -
 
 2 other branches aren't ready: 1 merged, 1 merging. --all lists them.
 `,
@@ -93,11 +93,11 @@ branch  Bare  ijkl9012   -      -                     -
 			args: []string{"--all"},
 			want: `Branching:  on, netbox-branching 1.2.4; main is protected (netbox.protect_main), so runs use branches only
 
-TARGET  NAME  SCHEMA ID  STATUS   OWNER  LAST SYNC             DESCRIPTION
-branch  lab   abcd1234   ready    alice  2026-11-26T23:21:32Z  branch lab
--       busy  efgh5678   merging  alice  2026-11-26T23:21:32Z  branch busy
-branch  Bare  ijkl9012   ready    -      -                     -
--       done  mnop3456   merged   alice  2026-11-26T23:21:32Z  branch done
+TARGET  NAME  SCHEMA ID  STATUS   OWNER  LAST SYNC             TRUEUP  DESCRIPTION
+branch  lab   abcd1234   ready    alice  2026-11-26T23:21:32Z  -       branch lab
+-       busy  efgh5678   merging  alice  2026-11-26T23:21:32Z  -       branch busy
+branch  Bare  ijkl9012   ready    -      -                     -       -
+-       done  mnop3456   merged   alice  2026-11-26T23:21:32Z  -       branch done
 `,
 		},
 	}
@@ -141,6 +141,7 @@ func TestNetBoxBranchesJSON(t *testing.T) {
 			{ID: 3, Name: "Bare", SchemaID: "ijkl9012", Status: "ready", Target: true},
 		},
 		NotReady: map[string]int{"merging": 1, "merged": 1},
+		Followed: []branchFollowedJSON{},
 		Warnings: []warningJSON{},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
@@ -150,7 +151,7 @@ func TestNetBoxBranchesJSON(t *testing.T) {
 	for _, field := range []string{
 		`"url"`, `"netbox_version"`, `"branching": true`, `"branching_version": "1.2.4"`, `"protect_main": true`, `"main": false`,
 		`"branches"`, `"id"`, `"name"`, `"schema_id"`, `"status"`, `"target"`, `"owner": null`, `"description"`, `"last_sync": null`,
-		`"not_ready"`, `"warnings": []`,
+		`"not_ready"`, `"warnings": []`, `"followed": []`, `"created_by_trueup": false`, `"run": null`,
 	} {
 		if !strings.Contains(r.stdout, field) {
 			t.Errorf("netbox branches -o json has no %s:\n%s", field, r.stdout)
@@ -170,8 +171,8 @@ func TestNetBoxBranchesWithBranchingOff(t *testing.T) {
 	want := "NetBox:     " + nb.srv.URL + `, release 4.7.2
 Branching:  off (netbox.branching), so main is the only target
 
-TARGET  NAME  SCHEMA ID  OWNER  LAST SYNC  DESCRIPTION
-main    -     -          -      -          -
+TARGET  NAME  SCHEMA ID  OWNER  LAST SYNC  TRUEUP  DESCRIPTION
+main    -     -          -      -          -       -
 
 Warnings:
   NetBox has netbox-branching 1.2.4, but netbox.branching is off, so TrueUp reads and writes main only: turn netbox.branching on to work in branches
