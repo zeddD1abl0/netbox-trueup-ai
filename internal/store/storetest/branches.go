@@ -451,8 +451,8 @@ func testFollowRefusals(t *testing.T, s store.Store) {
 			return store.FollowChange{EndRun: store.RunFinished, Reason: "bored"}, nil
 		}},
 	} {
-		if _, err := s.FollowBranch(t.Context(), By, store.BranchFollow{NetBoxURL: netboxURL, SchemaID: "lab00001", Decide: tt.decide}); err == nil {
-			t.Errorf("FollowBranch with %s succeeded", tt.name)
+		if _, err := s.FollowBranch(t.Context(), By, store.BranchFollow{NetBoxURL: netboxURL, SchemaID: "lab00001", Decide: tt.decide}); !errors.Is(err, store.ErrFollowRefused) {
+			t.Errorf("FollowBranch with %s = %v, want ErrFollowRefused", tt.name, err)
 		}
 	}
 	for _, f := range []store.BranchFollow{

@@ -167,12 +167,13 @@ func (f *follower) follow(ctx context.Context, r store.BranchRecord, bySchema ma
 	case errors.Is(err, store.ErrApplying):
 		f.warn(r.SchemaID, fmt.Sprintf("TrueUp's branches weren't followed: %v; wait for it to end, or if it was interrupted, recover it with 'netbox-trueup-ai apply --recover'", err))
 		return true, nil
-	case err != nil:
-		if ctx.Err() != nil {
-			return true, ctx.Err()
-		}
+	case errors.Is(err, store.ErrFollowRefused):
 		f.warn(r.SchemaID, fmt.Sprintf("branch %s wasn't followed: %v", name, err))
 		return false, nil
+	case err != nil && ctx.Err() != nil:
+		return true, ctx.Err()
+	case err != nil:
+		return true, fmt.Errorf("follow TrueUp's branches: record what became of branch %s: %w", name, err)
 	}
 	if done.Changed() || done.Branch.State != r.State {
 		change := branchChange{SchemaID: r.SchemaID, Name: name, Was: r.State, Followed: done}

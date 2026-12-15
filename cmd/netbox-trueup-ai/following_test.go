@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 	trueupsync "github.com/zeddD1abl0/netbox-trueup-ai/internal/sync"
 )
@@ -485,20 +487,52 @@ func (unreadableLinks) Links(context.Context) ([]store.Link, error) {
 	return nil, errors.New("database is locked")
 }
 
-// TrueUp's database failing is no warning: the command stops.
+// followFails is a store whose FollowBranch fails with err, recording
+// nothing.
+type followFails struct {
+	store.Store
+	err error
+}
+
+func (s followFails) FollowBranch(context.Context, audit.By, store.BranchFollow) (store.BranchFollowed, error) {
+	return store.BranchFollowed{}, s.err
+}
+
+// TrueUp's database failing is no warning: the command stops. A decision
+// the store refuses is one, and the command goes on.
 func TestFollowingStopsWhenTheDatabaseFails(t *testing.T) {
 	t.Parallel()
-	nb, env, configure := branchApplied(t)
-	nb.mergeLab()
-	r := runCLIApp(t, nil, func(a *app) {
-		configure(a)
-		a.wrapStore = func(s store.Store) store.Store { return unreadableLinks{s} }
-	}, env, "netbox", "branches")
-	if r.code != exitFailure || !strings.Contains(r.stderr, "follow TrueUp's branches: read its links: database is locked") {
-		t.Errorf("netbox branches: exit code %d\nstderr: %s", r.code, r.stderr)
-	}
-	if n := inBranchLinks(t, configure, env); n != 2 {
-		t.Errorf("%d links in the branch, want 2: nothing followed", n)
+	for _, tt := range []struct {
+		name  string
+		wrap  func(store.Store) store.Store
+		code  int
+		error string
+	}{
+		{"links unread", func(s store.Store) store.Store { return unreadableLinks{s} }, exitFailure, "follow TrueUp's branches: read its links: database is locked"},
+		{
+			"following unrecorded", func(s store.Store) store.Store { return followFails{s, errors.New("database is locked")} }, exitFailure,
+			"follow TrueUp's branches: record what became of branch lab: database is locked",
+		},
+		{
+			"following refused", func(s store.Store) store.Store { return followFails{s, fmt.Errorf("%w: no", store.ErrFollowRefused)} }, exitBranchesUnfollowed,
+			"branch lab wasn't followed: following decided no change TrueUp can record: no",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			nb, env, configure := branchApplied(t)
+			nb.mergeLab()
+			r := runCLIApp(t, nil, func(a *app) {
+				configure(a)
+				a.wrapStore = tt.wrap
+			}, env, "netbox", "branches")
+			if r.code != tt.code || !strings.Contains(r.stderr, tt.error) {
+				t.Errorf("netbox branches: exit code %d, want %d\nstderr: %s", r.code, tt.code, r.stderr)
+			}
+			if n := inBranchLinks(t, configure, env); n != 2 {
+				t.Errorf("%d links in the branch, want 2: nothing followed", n)
+			}
+		})
 	}
 }
 

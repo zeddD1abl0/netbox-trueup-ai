@@ -158,7 +158,8 @@ type Store interface {
 	// plan, removing the comparisons in it, and recording the branch, each
 	// with its event as by's action. It fails with ErrApplying, changing
 	// nothing, while a plan of the NetBox is being applied or its apply was
-	// interrupted.
+	// interrupted, and with ErrFollowRefused when f.Decide fails or its
+	// change is refused.
 	FollowBranch(ctx context.Context, by audit.By, f BranchFollow) (BranchFollowed, error)
 	// StartBranchCreate records a branch's create as started, before it is
 	// sent, and returns its event's ID.

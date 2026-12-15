@@ -43,6 +43,11 @@ const (
 // so no plan can be recorded in it.
 var ErrBranchEnded = errors.New("the branch was merged or archived in NetBox")
 
+// ErrFollowRefused is FollowBranch's error, recording nothing, when its
+// decision fails or makes a change CheckFollow refuses: the branch can be
+// followed again later, unlike when the database fails.
+var ErrFollowRefused = errors.New("following decided no change TrueUp can record")
+
 // RecordedBranch is a branch of a NetBox that TrueUp has run in or created,
 // as the database holds it.
 type RecordedBranch struct {

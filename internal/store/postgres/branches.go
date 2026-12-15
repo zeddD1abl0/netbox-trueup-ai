@@ -233,11 +233,11 @@ func (s *Store) FollowBranch(ctx context.Context, by audit.By, f store.BranchFol
 		}
 		c, err := f.Decide(st)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", store.ErrFollowRefused, err)
 		}
 		b, err := store.CheckFollow(f, st, c)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", store.ErrFollowRefused, err)
 		}
 		after := st.Record.RecordedBranch
 		if b != nil {
