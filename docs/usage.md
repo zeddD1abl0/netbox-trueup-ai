@@ -259,13 +259,14 @@ netbox-trueup-ai netbox branches
 NetBox:     https://netbox.example.com, release 4.7.2
 Branching:  on, netbox-branching 1.2.4; main is protected (netbox.protect_main), so runs use branches only
 
-TARGET  NAME              SCHEMA ID  OWNER  LAST SYNC             DESCRIPTION
-branch  lab-device-types  f3ih5j6p   alice  2026-11-26T23:21:32Z  New Juniper types
+TARGET  NAME              SCHEMA ID  OWNER   LAST SYNC             TRUEUP      DESCRIPTION
+branch  lab-device-types  f3ih5j6p   alice   2026-11-26T23:21:32Z  run 3 open  New Juniper types
+branch  chg0012345        k2mf8qzt   trueup  -                     created     Created by NetBox TrueUp AI for carol, change CHG0012345
 
 2 other branches aren't ready: 1 merged, 1 merging. --all lists them.
 ```
 
-`netbox branches` lists what a run can target: the branches that are ready, and main where `netbox.protect_main` is off, or `netbox.branching` is. `--all` lists every branch with its status, those that aren't ready marked `-` in TARGET. `--output json` prints `url`, `netbox_version`, `branching`, `branching_version`, `protect_main`, `main` (whether main is a target), `branches`, each with `id`, `name`, `schema_id`, `status`, `target`, `owner`, `description` and `last_sync`, `not_ready`, the count of the others by status, and `warnings`. It exits with 1 when the token can't view NetBox's branches, which needs the view permission on `netbox_branching.branch`.
+`netbox branches` lists what a run can target: the branches that are ready, and main where `netbox.protect_main` is off, or `netbox.branching` is. `--all` lists every branch with its status, those that aren't ready marked `-` in TARGET. TRUEUP says which branches TrueUp created, and the state of each one's latest run. `netbox branches` also follows TrueUp's branches first, as every command that connects does ([When a branch is merged or deleted](#when-a-branch-is-merged-or-deleted)), and lists what it recorded under `Followed in NetBox:`. `--output json` prints `url`, `netbox_version`, `branching`, `branching_version`, `protect_main`, `main` (whether main is a target), `branches`, each with `id`, `name`, `schema_id`, `status`, `target`, `owner`, `description`, `last_sync`, `created_by_trueup` and `run`, its latest run's `id` and `state`, or null, `not_ready`, the count of the others by status, `followed`, each branch following recorded, with its `schema_id`, `name`, `state`, `event`, `links_promoted`, `links_given_back`, the `run` it ended and `comparisons_removed`, and `warnings`. With `netbox.branching` on, it opens TrueUp's database, as every command that follows does, migrating it if it is older. It exits with 1 when the token can't view NetBox's branches, which needs the view permission on `netbox_branching.branch`, or TrueUp's database can't be opened or read, and with 5 when it listed them but couldn't follow every branch, which `warnings` explain.
 
 Then read through a branch by its name:
 
@@ -275,6 +276,22 @@ netbox-trueup-ai compare --branch lab-device-types
 ```
 
 `netbox check --branch` checks that every object type can be read, added and changed through the branch, and that the branch holds every type TrueUp writes, in an IN BRANCH column. `compare --branch` compares with what the branch holds, and says so: `NetBox:  https://netbox.example.com, release 4.7.2, branch "lab-device-types" (f3ih5j6p)`. Without `--branch`, and with branching on, it compares with main, even while main is protected, and says `main`. The branch must exist and be ready, or the command exits with 1; if it stops being ready while it is read, such as when someone starts merging it, the command stops with an error that says so. `--branch` with branching off exits with 2.
+
+### Create a branch
+
+With branch management on too, `netbox.manage_branches`, TrueUp creates branches for runs to plan in ([Branches](configuration.md#branches)). Without it, people create branches in NetBox, and TrueUp uses them.
+
+```sh
+export TRUEUP_NETBOX_MANAGE_BRANCHES=true
+netbox-trueup-ai netbox branches create chg0012345 --change CHG0012345
+```
+
+```text
+Created branch chg0012345 (k2mf8qzt) in https://netbox.example.com, owned by trueup.
+It is ready: 'netbox-trueup-ai plan --branch chg0012345' plans in it.
+```
+
+`netbox branches create NAME` creates the branch, with the description `Created by NetBox TrueUp AI for carol`, and the change reference `--change` gives, and waits until NetBox's worker has provisioned it, which copies main and takes seconds or minutes as NetBox grows: `--wait` at most, 10 minutes by default, and `--wait 0` not at all. A name NetBox has already is refused before anything is sent. The create is a write to NetBox: recorded as started before it is sent, sent once, never retried, and audited as `branch.created`. If its outcome is unknown, such as when it timed out, TrueUp looks the name up ten seconds after it was sent: a branch of that name owned by the token's user is the one it created. Plan in the branch as in any other; TrueUp never deletes a branch, so people delete the branches it created in NetBox once their runs are done. It exits with 0 when the branch is ready; 1 when the command failed; 2 for usage, such as a bad name, or `netbox.branching` or `netbox.manage_branches` off; 3 for configuration; 4 when NetBox refused it, or has a branch of that name, and nothing was created; and 5 when it was created but isn't ready, because its provisioning failed, is still running, or the wait was stopped, or when whether it was created is unknown. `--output json` prints `ok`, `url`, `created`, `ready`, `branch`, as `netbox branches` lists one, `request_id`, `change`, `waited`, in seconds, and `warnings`.
 
 ## Import and link
 
@@ -377,7 +394,7 @@ Review it again with 'netbox-trueup-ai run show'.
 - **Change references.** `--change` records a ticket's number or URL with the plan, and in its audit events: at most 100 characters, without control characters, line breaks or bidirectional controls. Each plan has only its own: a plan without `--change` has none, whatever the plan before it had.
 - **Choosing what to plan.** Source names, `--manufacturer` and `--model` narrow what is planned, as they narrow `compare`. A source that can't be read stops the plan.
 - **Branches.** With `netbox.branching` on, `--branch NAME` plans in that branch, which must be ready. While `netbox.protect_main` is on, main can't be planned in: name a branch. Links serve main and every branch alike.
-- **Exit codes.** 0 when the plan was built, and recorded unless it was empty with no run open; 2 for `--branch` with `netbox.branching` off, main protected with no branch named, or a `--change` that isn't a change reference; 4 when nothing was recorded: a source couldn't be read, a name matched nothing, nothing chosen is linked or requested, or a source was loaded, or the links changed, while the plan was built; 5 when the plan was built but some objects are blocked, orphaned, missing or in conflict, or some files are invalid, which leaves out what they define.
+- **Exit codes.** 0 when the plan was built, and recorded unless it was empty with no run open; 2 for `--branch` with `netbox.branching` off, main protected with no branch named, which with `netbox.manage_branches` on suggests `netbox branches create`, or a `--change` that isn't a change reference; 4 when nothing was recorded: a source couldn't be read, a name matched nothing, nothing chosen is linked or requested, or a source was loaded, or the links changed, while the plan was built, or the branch named was merged or deleted, as TrueUp last followed it; 5 when the plan was built but some objects are blocked, orphaned, missing or in conflict, or some files are invalid, which leaves out what they define.
 - **JSON.** `--output json` prints `ok`, `recorded`, `run`, `started`, `superseded`, `warnings` and `plan`: its `id`, `state`, `change`, `built_at`, `release`, `netbox`, `scope`, which is `linked` or `selection`, with the `sources`, `manufacturers` and `models` named, each empty where none is, `sources` with their loads, and their `files`, `invalid_files` and `problems` as `compare` gives them, `counts` by action and of operations, `objects`, each with `type`, `identity`, `name`, `action`, `netbox_id`, `link`, `definition`, `prerequisite`, `reasons`, `orphaned`, which says why as `compare` does, and the numbers of its `operations`, and `operations`, in the order to apply, each with `seq`, `kind`, `object_type`, `object`, `path`, `netbox_id`, `link_id`, `new_link`, `etag` or `etag_from`, `body`, exactly as it will be sent, and `changes`, each with `path`, `before` and `after`. A body refers to an object the plan creates as `{"$operation": N}`, which applying replaces with the ID that create gives.
 
 ### Review, finish and abandon runs
@@ -390,7 +407,7 @@ netbox-trueup-ai run finish
 netbox-trueup-ai run abandon 3
 ```
 
-`run list` lists the runs, open ones first, each with its target, state, times, who started it and its plans. `run show` prints a plan again from the database, as `plan` printed it, without reading NetBox: the plan ready to apply in main's open run, or in the run given by its ID, or in the open run of the branch `--branch` names; `--plan N` chooses another of its plans. A plan applied gives what became of each object and each operation; one superseded, or closed or abandoned with its run before it was applied, keeps what it did for each object, but not its operations. A run takes its branch's name from its latest plan, while each plan keeps the name it read. `run finish` ends a run and closes its plan unapplied; `run abandon` abandons both, and gives back the links its applies made to objects only the run's branch holds: each request linked there is a request again, and any other such link is removed. Links an earlier run of the branch made stay. Neither reads or writes NetBox, so either works when NetBox or the branch has gone, and the next plan of the target starts a new run. Each exits with 4 when no run, or no plan, matches, or a plan of the run is being applied, and with 2 when `--branch` names branches of several open runs, which a branch renamed can leave: name the run by its ID.
+`run list` lists the runs, open ones first, each with its target, its branch's state as TrueUp last found it (open, merged, archived or deleted, when and by whom it was merged, and whether TrueUp created it), its state, times, who started it and its plans. `run show` prints a plan again from the database, as `plan` printed it, without reading NetBox: the plan ready to apply in main's open run, or in the run given by its ID, or in the open run of the branch `--branch` names; `--plan N` chooses another of its plans. A plan applied gives what became of each object and each operation; one superseded, or closed or abandoned with its run before it was applied, keeps what it did for each object, but not its operations. A run takes its branch's name from its latest plan, while each plan keeps the name it read. `run finish` ends a run and closes its plan unapplied; `run abandon` abandons both, and gives back the links its applies made to objects only the run's branch holds: each request linked there is a request again, and any other such link is removed. Links an earlier run of the branch made stay. Neither reads or writes NetBox, so either works when NetBox or the branch has gone, and the next plan of the target starts a new run. Each exits with 4 when no run, or no plan, matches, or a plan of the run is being applied, and with 2 when `--branch` names branches of several open runs, which a branch renamed can leave: name the run by its ID.
 
 ## Apply
 
@@ -443,6 +460,20 @@ Plan 15 of run 4, main of https://netbox.example.com, approved by dave
 ```
 
 Source names, `--manufacturer` and `--model` choose writes by the definition each was planned from; `--run N`, `--plan N` and `--change REF` by plan; and `--since` and `--until` by when each was sent, as `audit` takes them. It lists the latest 100 that match; `--limit N` lists more or fewer, and `--limit 0` all of them. `--output json` prints `{"writes": [...], "more": ...}`, each write with its `at`, `plan`, `run`, `target`, `change`, `approver`, `seq`, `kind`, `object_type`, `object`, `name`, `path`, `netbox_id`, `result`, `error`, `request_id`, `changes`, `source` and `file`. `audit` says who did what, and `history` what TrueUp did to NetBox's objects.
+
+## When a branch is merged or deleted
+
+People merge, revert, archive and delete branches in NetBox; TrueUp never does. With `netbox.branching` on, `compare`, `import`, `follow`, `plan`, `apply`, `netbox branches` and `netbox branches create` first follow the branches TrueUp ran in or created, and log what they record on stderr:
+
+```text
+time=2026-12-15T09:40:12.123Z level=INFO msg="branch lab-device-types was merged in NetBox by alice: 2 links now serve every target; run 3 finished; 4 comparisons in it removed" branch=f3ih5j6p
+```
+
+- **Merged.** The objects the branch's plans created are main's now, with the IDs they had in the branch, so their links serve every target: `compare` in main finds them linked. The branch's open run is finished, with its ready plan, and its comparisons are removed. A branch NetBox archived, which it does only to a merged branch, is followed alike.
+- **Deleted.** Main is read by the IDs of the links only the branch held: those whose objects main holds serve every target, since the branch was merged before it was deleted; the rest are given back, as abandoning the run gives them back, so each request is planned again. The run is finished if the branch was merged, as far as main shows, and abandoned otherwise; a branch whose runs only updated objects main has leaves main nothing to show, so its run is abandoned, and the log says main can't tell.
+- **Reverted.** The revert is recorded, with a warning, and no links move: the objects the merge brought aren't in main now, so `compare` in main reports their links missing, until the branch is merged again.
+
+Following happens once: the next command finds nothing to do. While a plan of the NetBox is being applied, or its apply was interrupted, nothing is followed, and the warning names `apply --recover`. A branch being reverted is left until the revert ends. If NetBox's branches, or main, can't be read, the command warns and goes on: until a branch is followed, other targets see the links only it holds as the requests they were, and plans leave them out. A plan of a run that following finished or abandoned can't be applied, and a branch recorded merged or deleted takes no more plans. `run list` shows each run's branch as TrueUp last found it, and `audit --action branch.merged` lists the merges followed, with `link.promoted`, `link.reverted` and `link.removed` for the links each changed, each naming the plan that made the link.
 
 ## See who changed what
 
