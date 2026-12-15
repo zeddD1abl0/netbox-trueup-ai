@@ -140,6 +140,8 @@ func TestFollowBranch(t *testing.T) {
 			},
 		},
 		{"reverting", state(labRecord(store.BranchMerged), nil, false, links...), in("reverting"), store.FollowChange{}},
+		{"merged, now failed", state(labRecord(store.BranchMerged), nil, false, links...), in("failed"), store.FollowChange{}},
+		{"merged, now pending migrations", state(labRecord(store.BranchMerged), nil, false), in("pending-migrations"), store.FollowChange{}},
 		{
 			"archived after it was recorded merged", state(labRecord(store.BranchMerged), nil, false, branchLink(2, 23)), in("archived"),
 			store.FollowChange{
@@ -231,9 +233,14 @@ func TestFollowBranch(t *testing.T) {
 				t.Errorf("the store refuses the change: %v", err)
 			}
 			// NeedsFollowing may say yes to a branch with links main wasn't
-			// read for, but never no to a change.
-			if changes(got) && !sync.NeedsFollowing(tt.st.Record, tt.nb) {
+			// read for, but never no to a change; a branch that hasn't ended
+			// needs nothing of main, so it says yes only to a change.
+			needs := sync.NeedsFollowing(tt.st.Record, tt.nb)
+			if changes(got) && !needs {
 				t.Errorf("NeedsFollowing says no, but the change is %+v", got)
+			}
+			if !sync.FateOf(tt.nb).Ended() && needs && !changes(got) {
+				t.Errorf("NeedsFollowing says yes to a branch that hasn't ended, but nothing changes")
 			}
 		})
 	}

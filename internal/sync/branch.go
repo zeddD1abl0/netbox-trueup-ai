@@ -21,6 +21,7 @@ import (
 // NetBox's branch statuses that following tells apart (BranchStatusChoices
 // in netbox_branching/choices.py, 1.2.4).
 const (
+	statusReady     = "ready"
 	statusMerged    = "merged"
 	statusArchived  = "archived"
 	statusReverting = "reverting"
@@ -45,6 +46,8 @@ type Fate int
 const (
 	// FateOpen is a branch NetBox has and hasn't merged: it may be ready,
 	// syncing, merging, or anything else but merged, archived or reverting.
+	// A merged branch is reverted only once it is ready again, which is what
+	// a revert leaves it.
 	FateOpen Fate = iota
 	// FateReverting is a merged branch whose merge NetBox is undoing, which
 	// can fail and leave it merged: following waits for it to end.
@@ -109,7 +112,7 @@ func NeedsFollowing(r store.BranchRecord, nb BranchNow) bool {
 	fate := FateOf(nb)
 	switch {
 	case fate == FateOpen:
-		return r.State == store.BranchMerged
+		return r.State == store.BranchMerged && nb.Status == statusReady
 	case fate == FateReverting:
 		return false
 	case r.Links > 0 || r.Compared:
@@ -150,9 +153,11 @@ func endedState(fate Fate, was string) string {
 // records of it, what NetBox says of it now, and what main holds of its
 // links' objects, at now:
 //
-//   - a branch NetBox has, unmerged, that TrueUp recorded merged, was
+//   - a branch NetBox has ready, unmerged, that TrueUp recorded merged, was
 //     reverted: it is recorded open again, with branch.reverted, and its
-//     links stay as they are;
+//     links stay as they are; in any other unmerged status it is left as it
+//     is, since netbox-branching takes a merged branch only to reverting,
+//     ready or archived, and a status it can't reach that way is no revert;
 //   - a branch merged, archived or gone has each link only it holds whose
 //     object main holds promoted, and each whose object main hasn't got
 //     given back; links whose objects weren't read stay for the next time.
@@ -177,7 +182,7 @@ func FollowBranch(st store.FollowState, nb BranchNow, main MainHolds, now time.T
 	case FateReverting:
 		return store.FollowChange{}, nil
 	case FateOpen:
-		if rec.State != store.BranchMerged {
+		if rec.State != store.BranchMerged || nb.Status != statusReady {
 			return store.FollowChange{}, nil
 		}
 		b := rec

@@ -74,7 +74,7 @@ Chosen options: follow when a connecting command starts, decide each link by rea
   | archived | archived | decided by main | finished | removed | `branch.merged`, unless recorded merged already |
   | gone | deleted | decided by main | finished if main showed it merged, abandoned otherwise | removed | `branch.deleted`, saying whether main showed it merged |
   | reverting | unchanged | unchanged | unchanged | kept | none: following waits for the revert to end |
-  | anything else, recorded merged: a revert | open again | stay links for every target | none | kept | `branch.reverted` |
+  | ready, recorded merged: a revert | open again | stay links for every target | none | kept | `branch.reverted` |
   | anything else | unchanged | unchanged | unchanged | kept | none |
 
 - **Main decides each link.** For a branch merged, archived or gone, each link only it holds, every run's, whose object main has, read by ID, serves every target (`link.promoted`); one main hasn't got, such as an object deleted in the branch before the merge, is given back as abandoning its run gives it back: a request's link becomes the request again (`link.reverted`), and a link nothing requested is removed (`link.removed`). Promotion can't be wrong, since main has that type's ID only if a merge brought it; and a branch merged and then deleted before TrueUp looked is found merged. A gone branch is recorded merged if NetBox had said so, or if main holds any of its objects; a branch that only updated objects and was deleted unseen is recorded unmerged, a label only, since main is read afresh. Each link's event names the plan whose apply made the link, and its run, as `run abandon`'s now do too.
@@ -99,6 +99,6 @@ Chosen options: follow when a connecting command starts, decide each link by rea
 - Bad, because a command that connects pays a request for the list of branches whenever TrueUp records one to follow, and reads of main for each that has ended.
 - Bad, because a revert leaves links for every target to objects main hasn't got, missing until the branch is merged again, or for a person to unlink if it is deleted.
 - Bad, because a branch deleted unseen after updating objects only is recorded unmerged even if it was merged.
-- Bad, because a token that loses sight of a branch makes following take it for deleted, abandoning its run and giving back its links; the branch is reopened when next planned in, but the run stays abandoned.
+- Bad, because a token that loses sight of a branch makes following take it for deleted, abandoning its run and giving back its links; the branch is reopened when next planned in, but the run stays abandoned. Likewise a token whose view permission hides an object a merge brought to main makes following give back its link, as `compare` would find main without it: TrueUp sees NetBox only as its token does.
 - Bad, because branches TrueUp creates pile up until people delete them in NetBox.
 - Comparisons of branches that have ended, which [ADR 0036](0036-read-netbox-through-a-branch-named-on-the-command-line.md) left to pile up, are removed when the branch is followed.
