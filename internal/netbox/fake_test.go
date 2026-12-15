@@ -226,9 +226,34 @@ func (f *fakeNetBox) serve(w http.ResponseWriter, r *http.Request) {
 		f.writeJSON(w, http.StatusForbidden, map[string]any{"detail": "You do not have permission to perform this action."})
 	case f.objects[r.URL.Path] != nil:
 		f.list(w, r)
+	case f.detail(w, r):
 	default:
 		f.writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not found."})
 	}
+}
+
+// detail answers a GET of one object, by its endpoint and ID, as NetBox
+// does, with 404 for an ID it hasn't got, and reports whether the path names
+// one of the fake's endpoints and an ID.
+func (f *fakeNetBox) detail(w http.ResponseWriter, r *http.Request) bool {
+	trimmed, ok := strings.CutSuffix(r.URL.Path, "/")
+	slash := strings.LastIndex(trimmed, "/")
+	endpoint := trimmed[:slash+1]
+	id, err := strconv.ParseInt(trimmed[slash+1:], 10, 64)
+	if !ok || err != nil || f.objects[endpoint] == nil {
+		return false
+	}
+	if f.denied[endpoint] {
+		f.writeJSON(w, http.StatusForbidden, map[string]any{"detail": "You do not have permission to perform this action."})
+		return true
+	}
+	i := slices.IndexFunc(f.objects[endpoint], func(o map[string]any) bool { return o["id"] == id })
+	if i < 0 {
+		f.writeJSON(w, http.StatusNotFound, map[string]any{"detail": "No Object matches the given query."})
+		return true
+	}
+	f.writeJSON(w, http.StatusOK, f.render(f.objects[endpoint][i]))
+	return true
 }
 
 // options answers OPTIONS on a list endpoint as NetBox does, needing no
@@ -330,6 +355,15 @@ func (f *fakeNetBox) create(w http.ResponseWriter, r *http.Request, body []byte)
 		id := next + int64(i)
 		now := f.tick()
 		obj["id"], obj["url"], obj["created"], obj["last_updated"] = id, "http://netbox.example.com"+endpoint+strconv.FormatInt(id, 10)+"/", now, now
+		if endpoint == branchesPath {
+			// As netbox-branching makes a branch: new, owned by the
+			// token's user, with a schema ID of its own.
+			schemaID := fmt.Sprintf("new%05d", id)
+			obj["schema_id"], obj["status"] = schemaID, map[string]any{"value": "new", "label": "New"}
+			obj["owner"] = map[string]any{"id": 1, "username": "trueup", "display": "trueup"}
+			obj["merged_time"], obj["merged_by"], obj["last_sync"] = nil, nil, nil
+			f.branches[schemaID] = "new"
+		}
 		f.objects[endpoint] = append(f.objects[endpoint], obj)
 		f.changes = append(f.changes, change{action: "create", endpoint: endpoint, id: id, message: messages[i], branch: r.Header.Get(branchHeader)})
 		answers = append(answers, f.render(obj))

@@ -686,3 +686,198 @@ func TestBranchRefusalIsCleaned(t *testing.T) {
 		t.Errorf("List error = %v, want a refusal cut and redacted", err)
 	}
 }
+
+func TestBranchByID(t *testing.T) {
+	t.Parallel()
+	f := branchingFake(t)
+	testBranches(f)
+	f.mu.Lock()
+	merged := f.objects[branchesPath][3]
+	merged["merged_time"] = "2026-12-15T09:30:00.123456+01:00"
+	merged["merged_by"] = map[string]any{"id": 2, "username": "bob", "display": "bob"}
+	f.mu.Unlock()
+	c := connected(t, f, Options{Branching: true}, nil)
+
+	got, err := c.Branch(t.Context(), 5)
+	if err != nil {
+		t.Fatalf("Branch: %v", err)
+	}
+	want := Branch{
+		ID: 5, Name: "merged", SchemaID: "mnop3456", Status: "merged",
+		MergedTime: time.Date(2026, 12, 15, 8, 30, 0, 123456000, time.UTC), MergedBy: "bob",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Branch (-want +got):\n%s", diff)
+	}
+	if _, err := c.Branch(t.Context(), 4); !errors.Is(err, ErrBranchGone) {
+		t.Errorf("Branch of one NetBox hasn't got = %v, want ErrBranchGone", err)
+	}
+	if _, err := c.Branch(t.Context(), 0); err == nil {
+		t.Error("Branch(0) succeeded")
+	}
+
+	// From a client bound to a branch, without the header.
+	lab, err := c.FindBranch(t.Context(), "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := c.InBranch(t.Context(), lab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bound.Branch(t.Context(), 5); err != nil {
+		t.Errorf("Branch from a client bound to a branch: %v", err)
+	}
+	for _, r := range f.recorded() {
+		if r.path == branchesPath+"5/" && r.hasBranch {
+			t.Errorf("Branch sent the branch header %q", r.branch)
+		}
+	}
+
+	f.mu.Lock()
+	merged["merged_time"] = "yesterday"
+	f.mu.Unlock()
+	if _, err := c.Branch(t.Context(), 5); err == nil || !strings.Contains(err.Error(), "merged_time") {
+		t.Errorf("Branch with a merged_time that isn't a time = %v", err)
+	}
+	f.mu.Lock()
+	f.denied[branchesPath] = true
+	f.mu.Unlock()
+	if _, err := c.Branch(t.Context(), 5); !errors.Is(err, ErrBranchesDenied) {
+		t.Errorf("Branch refused = %v, want ErrBranchesDenied", err)
+	}
+
+	// A 404 without NetBox's API-Version header, as a proxy gives, says
+	// nothing of the branch.
+	f.mu.Lock()
+	f.denied[branchesPath] = false
+	merged["merged_time"] = nil
+	other := f.render(f.objects[branchesPath][0])
+	f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != branchesPath+"5/" {
+			return false
+		}
+		w.WriteHeader(http.StatusNotFound)
+		return true
+	}
+	f.mu.Unlock()
+	if _, err := c.Branch(t.Context(), 5); err == nil || errors.Is(err, ErrBranchGone) {
+		t.Errorf("Branch answered 404 by a proxy = %v, want an error, not ErrBranchGone", err)
+	}
+	// An answer about another branch isn't taken for it.
+	f.mu.Lock()
+	f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != branchesPath+"5/" {
+			return false
+		}
+		f.writeJSON(w, http.StatusOK, other)
+		return true
+	}
+	f.mu.Unlock()
+	if _, err := c.Branch(t.Context(), 5); err == nil || !strings.Contains(err.Error(), "NetBox answered with branch #1") {
+		t.Errorf("Branch answered with another branch = %v", err)
+	}
+}
+
+func TestCreateBranch(t *testing.T) {
+	t.Parallel()
+	f := branchingFake(t)
+	f.writable = true
+	testBranches(f)
+	c := connected(t, f, Options{Branching: true, Writes: true}, nil)
+	const desc = "Created by NetBox TrueUp AI for alice, change CHG-1"
+
+	got, requestID, err := c.CreateBranch(t.Context(), "true-up", desc)
+	if err != nil {
+		t.Fatalf("CreateBranch: %v", err)
+	}
+	if got.ID != 6 || got.Name != "true-up" || got.Status != "new" || got.SchemaID != "new00006" || got.Owner != "trueup" ||
+		requestID != "11111111-2222-3333-4444-555555555555" {
+		t.Errorf("CreateBranch = %+v, %q", got, requestID)
+	}
+	sent := writesSent(f)
+	if len(sent) != 1 {
+		t.Fatalf("sent %d writes, want 1", len(sent))
+	}
+	var body map[string]any
+	if err := json.Unmarshal(sent[0].body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]any{"name": "true-up", "description": desc, "changelog_message": desc}; !cmp.Equal(body, want) ||
+		sent[0].path != branchesPath || sent[0].hasBranch {
+		t.Errorf("sent %s with %v, branch %v", sent[0].path, body, sent[0].hasBranch)
+	}
+
+	// A name NetBox has is refused; so is a token that may not add.
+	_, _, err = c.CreateBranch(t.Context(), "lab", desc)
+	if we := asWriteError(t, err, Refused); we.StatusCode != http.StatusBadRequest || !strings.Contains(we.Error(), "already exists") {
+		t.Errorf("CreateBranch of a name taken = %v", err)
+	}
+	f.mu.Lock()
+	f.cantAdd = map[string]bool{branchesPath: true}
+	f.mu.Unlock()
+	_, _, err = c.CreateBranch(t.Context(), "other", desc)
+	wantOutcome(t, err, Refused)
+
+	// Names and descriptions NetBox can't take, and a client that doesn't
+	// write, send nothing.
+	before := len(writesSent(f))
+	for _, tt := range []struct{ name, desc string }{
+		{"", desc},
+		{strings.Repeat("x", 101), desc},
+		{"bad \xff", desc},
+		{"ok", strings.Repeat("x", 201)},
+		{"ok", "line\nbreak"},
+		{" padded", desc},
+		{"line\nbreak", desc},
+		{"left\u202eright", desc},
+		{"para\u2029graph", desc},
+	} {
+		_, _, err := c.CreateBranch(t.Context(), tt.name, tt.desc)
+		wantOutcome(t, err, NotSent)
+	}
+	reader := connected(t, f, Options{Branching: true}, nil)
+	_, _, err = reader.CreateBranch(t.Context(), "fine", desc)
+	if wantOutcome(t, err, NotSent); !errors.Is(err, ErrWritesOff) {
+		t.Errorf("CreateBranch without writes = %v, want ErrWritesOff", err)
+	}
+	if n := len(writesSent(f)); n != before {
+		t.Errorf("sent %d writes that should never have left", n-before)
+	}
+}
+
+func TestCreateBranchUncertain(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]func(f *fakeNetBox, w http.ResponseWriter){
+		"a 500": func(f *fakeNetBox, w http.ResponseWriter) {
+			f.writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "boom"})
+		},
+		"another branch": func(f *fakeNetBox, w http.ResponseWriter) {
+			f.writeJSON(w, http.StatusCreated, map[string]any{
+				"id": 9, "name": "someone else's", "schema_id": "abcdefgh", "status": map[string]any{"value": "new"},
+			})
+		},
+		"a branch without a schema ID": func(f *fakeNetBox, w http.ResponseWriter) {
+			f.writeJSON(w, http.StatusCreated, map[string]any{"id": 9, "name": "true-up", "status": map[string]any{"value": "new"}})
+		},
+		"200 rather than 201": func(f *fakeNetBox, w http.ResponseWriter) {
+			f.writeJSON(w, http.StatusOK, map[string]any{"id": 9, "name": "true-up", "schema_id": "abcdefgh", "status": map[string]any{"value": "new"}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := branchingFake(t)
+			f.writable = true
+			f.handle = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodPost {
+					return false
+				}
+				answer(f, w)
+				return true
+			}
+			c := connected(t, f, Options{Branching: true, Writes: true}, nil)
+			_, _, err := c.CreateBranch(t.Context(), "true-up", "Created by NetBox TrueUp AI for alice")
+			wantOutcome(t, err, Uncertain)
+		})
+	}
+}
