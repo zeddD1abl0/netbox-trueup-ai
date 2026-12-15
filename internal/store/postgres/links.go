@@ -46,6 +46,9 @@ func (s *Store) ChangeLinks(ctx context.Context, by audit.By, run store.LinkRun,
 		if err := lockAndCheckLoads(ctx, q, run.Loads); err != nil {
 			return err
 		}
+		if err := checkApplying(ctx, q, run.NetBoxURL, 0); err != nil {
+			return err
+		}
 		rows, err := q.ListNetBoxLinks(ctx, run.NetBoxURL)
 		if err != nil {
 			return fmt.Errorf("read the links: %w", err)
@@ -61,20 +64,8 @@ func (s *Store) ChangeLinks(ctx context.Context, by audit.By, run store.LinkRun,
 		if changes, err = store.PrepareLinkChanges(run, current, changes, time.Now()); err != nil {
 			return err
 		}
-		// Removals first, then changes, then additions, so that a definition
-		// or object a change lets go can be taken up by another.
-		for _, pass := range []func(c *store.LinkChange) bool{
-			func(c *store.LinkChange) bool { return c.Remove },
-			func(c *store.LinkChange) bool { return !c.Remove && c.Was != nil },
-			func(c *store.LinkChange) bool { return c.Was == nil },
-		} {
-			for i := range changes {
-				if c := &changes[i]; pass(c) {
-					if err := applyLinkChange(ctx, q, c); err != nil {
-						return fmt.Errorf("%s: %w", c.Name, err)
-					}
-				}
-			}
+		if err := applyLinkChanges(ctx, q, changes); err != nil {
+			return err
 		}
 		made = changes
 		var events []audit.Event
@@ -96,6 +87,43 @@ func (s *Store) ChangeLinks(ctx context.Context, by audit.By, run store.LinkRun,
 	return made, nil
 }
 
+// applyLinkChanges makes changes, as PrepareLinkChanges returns them, and
+// gives each link added its ID: removals first, then changes, then additions,
+// so that a definition or object a change lets go can be taken up by another.
+func applyLinkChanges(ctx context.Context, q *postgresdb.Queries, changes []store.LinkChange) error {
+	for _, pass := range []func(c *store.LinkChange) bool{
+		func(c *store.LinkChange) bool { return c.Remove },
+		func(c *store.LinkChange) bool { return !c.Remove && c.Was != nil },
+		func(c *store.LinkChange) bool { return c.Was == nil },
+	} {
+		for i := range changes {
+			if c := &changes[i]; pass(c) {
+				if err := applyLinkChange(ctx, q, c); err != nil {
+					return fmt.Errorf("%s: %w", c.Name, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// checkApplying returns an error wrapping ErrApplying if a plan of a NetBox
+// is being applied, or its apply was interrupted: of one run, if runID isn't
+// 0, or of any.
+func checkApplying(ctx context.Context, q *postgresdb.Queries, netboxURL string, runID int64) error {
+	rows, err := q.ListApplyingPlans(ctx, netboxURL)
+	if err != nil {
+		return fmt.Errorf("read the plans being applied: %w", err)
+	}
+	var ids []int64
+	for _, r := range rows {
+		if runID == 0 || r.RunID == runID {
+			ids = append(ids, r.ID)
+		}
+	}
+	return store.CheckApplying(ids)
+}
+
 // applyLinkChange makes one change, as PrepareLinkChanges returns it, and
 // gives a link added its ID.
 func applyLinkChange(ctx context.Context, q *postgresdb.Queries, c *store.LinkChange) error {
@@ -109,13 +137,13 @@ func applyLinkChange(ctx context.Context, q *postgresdb.Queries, c *store.LinkCh
 	case c.Was != nil:
 		n, err = q.UpdateLink(ctx, postgresdb.UpdateLinkParams{
 			ID: l.ID, NetboxID: optionalID(l.NetBoxID), Follows: follows, Source: source, Path: path, Identity: identity,
-			Object: l.Object, LinkedAt: timeColumn(l.LinkedAt),
+			Object: l.Object, LinkedAt: timeColumn(l.LinkedAt), BranchSchemaID: nullText(l.BranchSchemaID),
 		})
 	default:
 		c.Link.ID, err = q.InsertLink(ctx, postgresdb.InsertLinkParams{
 			NetboxUrl: l.NetBoxURL, ObjectType: l.ObjectType, NetboxID: optionalID(l.NetBoxID),
 			Follows: follows, Source: source, Path: path, Identity: identity, Object: l.Object,
-			RequestedAt: timeColumn(l.RequestedAt), LinkedAt: timeColumn(l.LinkedAt),
+			RequestedAt: timeColumn(l.RequestedAt), LinkedAt: timeColumn(l.LinkedAt), BranchSchemaID: nullText(l.BranchSchemaID),
 		})
 		return err
 	}
@@ -153,7 +181,8 @@ func linksOf(rows []postgresdb.Link) ([]store.Link, error) {
 	for i, r := range rows {
 		l := store.Link{
 			ID: r.ID, NetBoxURL: r.NetboxUrl, ObjectType: r.ObjectType, NetBoxID: r.NetboxID.Int64, Object: r.Object,
-			Follows: store.Follows{Source: r.Source.String, Path: r.Path.String, Identity: r.Identity.String},
+			BranchSchemaID: r.BranchSchemaID.String,
+			Follows:        store.Follows{Source: r.Source.String, Path: r.Path.String, Identity: r.Identity.String},
 		}
 		for _, t := range []struct {
 			to   *time.Time

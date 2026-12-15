@@ -93,8 +93,9 @@ Exit codes:
   3  The configuration is invalid, no sources are configured, or netbox.url
      or netbox.token isn't set.
   4  Nothing was imported, since a source couldn't be read, or was fetched
-     or loaded again while it was compared; or the rest was imported, but
-     some files are invalid, or no source defines a name given.
+     or loaded again while it was compared, or a plan of the NetBox is
+     being applied, or its apply was interrupted; or the rest was imported,
+     but some files are invalid, or no source defines a name given.
   5  Some objects were refused: conflicts, or defined by several sources.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkImportScope(sel, existing); err != nil {
@@ -170,8 +171,9 @@ Exit codes:
      netbox.token, isn't set, or with a source no sources are configured.
   4  Nothing was switched, since the source couldn't be read, or was fetched
      or loaded again while it was compared, or nothing chosen is linked or
-     requested; or the rest was switched, but some names match nothing, or
-     some files are invalid.
+     requested, or a plan of the NetBox is being applied, or its apply was
+     interrupted; or the rest was switched, but some names match nothing,
+     or some files are invalid.
   5  Some objects were refused.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -244,7 +246,9 @@ Exit codes:
   2  Nothing to unlink is chosen, --all is given with another choice, or a
      name or source given is white space alone.
   3  The configuration is invalid, or netbox.url isn't set.
-  4  Some names given, or sources named, match no link or request.`,
+  4  Some names given, or sources named, match no link or request; or
+     nothing was unlinked, since a plan of the NetBox is being applied, or
+     its apply was interrupted.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkLinkScope(sel, "unlink"); err != nil {
 				return err
@@ -552,11 +556,15 @@ func (a *app) compareAndChange(ctx context.Context, cfg *config.Config, sources 
 	var decisions []sync.Decision
 	made, err := db.ChangeLinks(ctx, by, run, func(links []store.Link) ([]store.LinkChange, error) {
 		var err error
-		if decisions, err = decide(objects, links); err != nil {
+		// As main, which import and follow compare with, sees them.
+		if decisions, err = decide(objects, store.LinksIn(links, "")); err != nil {
 			return nil, fmt.Errorf("%s: %w; please report it", verb, err)
 		}
-		return sync.Changes(decisions), nil
+		return asRecorded(sync.Changes(decisions), links), nil
 	})
+	if errors.Is(err, store.ErrApplying) {
+		return linksResult{}, applyingError("nothing was "+pastTense(verb), err)
+	}
 	if errors.Is(err, store.ErrSnapshotChanged) {
 		result.OK = false
 		// No quote before the error, which can hold JSON (CodeQL's
@@ -824,6 +832,8 @@ func reasonsText(typ string, identity map[string]model.Value, d sync.Decision, o
 			now = fmt.Sprintf("matches NetBox's #%d", o.NetBoxID)
 		}
 		return []string{fmt.Sprintf("it is linked to NetBox's #%d, but this definition %s", d.Link.NetBoxID, now)}
+	case sync.WhyInBranch:
+		return []string{fmt.Sprintf("linked in branch %s, which alone holds its object, so main sees it requested: abandoning the run that linked it gives the request back, and once the branch is merged, unlinking it and importing again links main's object", d.Link.BranchSchemaID)}
 	case sync.WhyInNetBox:
 		id := int64(0)
 		if o != nil {
@@ -966,6 +976,9 @@ func (a *app) runLinkChange(ctx context.Context, cfg *config.Config, sources []s
 		decisions = decide(linked)
 		return sync.Changes(decisions), nil
 	})
+	if errors.Is(err, store.ErrApplying) {
+		return linksResult{}, applyingError("nothing was recorded", err)
+	}
 	if err != nil {
 		return linksResult{}, err
 	}
@@ -1303,6 +1316,10 @@ type linkJSON struct {
 	// once, and LinkedAt when it was linked, or null while requested.
 	RequestedAt *time.Time `json:"requested_at"`
 	LinkedAt    *time.Time `json:"linked_at"`
+	// Branch is the schema ID of the branch that alone holds its object,
+	// or null for a link that serves every target. A request, as a target
+	// sees one linked in another branch, names that branch.
+	Branch *string `json:"branch"`
 }
 
 type otherNetBoxJSON struct {
@@ -1362,6 +1379,23 @@ func (a *app) listLinks(ctx context.Context, cfg *config.Config, sources []strin
 	return out, nil
 }
 
+// asRecorded gives changes to links decided on a target's view of them
+// (store.LinksIn) the NetBox object each link has as recorded: one that only
+// another branch holds is a request in the view, which a change, such as
+// follow's, mustn't make it.
+func asRecorded(changes []store.LinkChange, recorded []store.Link) []store.LinkChange {
+	byID := make(map[int64]store.Link, len(recorded))
+	for _, l := range recorded {
+		byID[l.ID] = l
+	}
+	for i, c := range changes {
+		if was, ok := byID[c.Link.ID]; ok && c.Link.ID != 0 && c.Link.InOtherBranch() {
+			changes[i].Link.NetBoxID, changes[i].Link.LinkedAt = was.NetBoxID, was.LinkedAt
+		}
+	}
+	return changes
+}
+
 // linkJSONOf is a link as `links --output json` gives it, with the identity
 // it recorded of its object.
 func linkJSONOf(l store.Link, identity map[string]model.Value) linkJSON {
@@ -1376,6 +1410,9 @@ func linkJSONOf(l store.Link, identity map[string]model.Value) linkJSON {
 	if !l.LinkedAt.IsZero() {
 		at := l.LinkedAt.UTC()
 		j.LinkedAt = &at
+	}
+	if l.BranchSchemaID != "" {
+		j.Branch = &l.BranchSchemaID
 	}
 	return j
 }
@@ -1392,6 +1429,10 @@ func writeLinksListText(w io.Writer, r linksListJSON) error {
 			netboxID := "-"
 			if l.NetBoxID != nil {
 				netboxID = "#" + strconv.FormatInt(*l.NetBoxID, 10)
+			}
+			if l.Branch != nil {
+				// Only that branch holds it.
+				netboxID += " in branch " + *l.Branch
 			}
 			follows, file := followsCells(l.Follows)
 			_, _ = fmt.Fprintf(tw, "#%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", l.ID, l.State, typeName(l.Type), cell(manufacturer), cell(modelName), netboxID, follows, cell(file))

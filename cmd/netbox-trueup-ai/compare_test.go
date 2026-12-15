@@ -68,8 +68,21 @@ type compareNetBox struct {
 	allowOptions        bool
 	cantAdd, cantChange []string
 
+	// With writes set, NetBox takes creates and updates, as write makes
+	// them, each recorded in written; refuseWrite, if set, answers a write
+	// instead when it returns true.
+	writes      bool
+	written     []fakeWrite
+	refuseWrite func(method, path string) (status int, answer any, ok bool)
+	nextID      int
+
 	mu      sync.Mutex
 	queries map[string][]url.Values // by path, or "OPTIONS " and the path
+	// dropBranchHeader answers every request as if it had no
+	// X-NetBox-Branch header, as a proxy that drops it would.
+	dropBranchHeader bool
+	// version is NetBox's release, 4.7.2 unless set.
+	version string
 	// branchHeaders holds each request's X-NetBox-Branch header, or "main"
 	// for none, by path, or "OPTIONS " and the path.
 	branchHeaders map[string][]string
@@ -133,7 +146,8 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		options := r.Method == http.MethodOptions && f.allowOptions
-		if r.Method != http.MethodGet && !options {
+		writing := f.writes && (r.Method == http.MethodPost || r.Method == http.MethodPatch)
+		if r.Method != http.MethodGet && !options && !writing {
 			t.Errorf("compare sent %s %s", r.Method, r.URL.Path)
 		}
 		answer := func(status int, v any) {
@@ -153,6 +167,9 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			key = "OPTIONS " + key
 		}
 		f.mu.Lock()
+		if f.dropBranchHeader {
+			inBranch, header = false, "main"
+		}
 		f.queries[key] = append(f.queries[key], q)
 		f.branchHeaders[key] = append(f.branchHeaders[key], header)
 		status := f.branchStatus(header)
@@ -179,8 +196,21 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 		case r.Header.Get("Authorization") != "Bearer "+checkToken:
 			answer(http.StatusForbidden, map[string]any{"detail": "Invalid v2 token"})
 			return
+		case writing:
+			status, v, etag := f.write(t, r, header)
+			if etag != "" {
+				w.Header().Set("ETag", etag)
+			}
+			answer(status, v)
+			return
 		case r.URL.Path == "/api/status/":
-			status := map[string]any{"netbox-version": "4.7.2"}
+			f.mu.Lock()
+			version := f.version
+			f.mu.Unlock()
+			if version == "" {
+				version = "4.7.2"
+			}
+			status := map[string]any{"netbox-version": version}
 			if f.plugins != nil {
 				status["plugins"] = f.plugins
 			}
@@ -220,8 +250,14 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			if f.onManufacturers != nil {
 				f.onManufacturers()
 			}
+			// By ID, name and slug, as NetBox's ManufacturerFilterSet
+			// filters them: exactly, any of the values given.
+			matches := func(o map[string]any, field string) bool {
+				v := fmt.Sprint(o[field])
+				return !q.Has(field) || slices.Contains(q[field], v)
+			}
 			for _, o := range manufacturers {
-				if id, _ := o["id"].(int); !q.Has("id") || slices.Contains(q["id"], strconv.Itoa(id)) {
+				if matches(o, "id") && matches(o, "name") && matches(o, "slug") {
 					objects = append(objects, o)
 				}
 			}
@@ -248,7 +284,8 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			for _, o := range f.templates[r.URL.Path] {
 				dt, _ := o["device_type"].(map[string]any)
 				id, _ := dt["id"].(int)
-				if len(ids) == 0 || slices.Contains(ids, strconv.Itoa(id)) {
+				own, _ := o["id"].(int)
+				if (len(ids) == 0 || slices.Contains(ids, strconv.Itoa(id))) && (!q.Has("id") || slices.Contains(q["id"], strconv.Itoa(own))) {
 					objects = append(objects, o)
 				}
 			}

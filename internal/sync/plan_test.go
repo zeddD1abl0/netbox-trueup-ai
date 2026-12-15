@@ -80,6 +80,24 @@ func TestPlanCreatesARequest(t *testing.T) {
 	w.settled(t, p)
 }
 
+// A request linked in another branch is, in this target, the request it was,
+// but its object is that branch's: the plan leaves it out, and blocks what
+// needs it.
+func TestPlanLeavesOutWhatAnotherBranchHolds(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	acme := w.define(maker("Acme", "acme"))
+	w.link(acme, "dcim.manufacturer", map[string]model.Value{"name": model.String("Acme")}, 0)
+	w.links[len(w.links)-1].BranchSchemaID = "lab00001"
+	f := w.define(devType("Acme", "X1", nil))
+	w.link(f, "dcim.devicetype", dt("Acme", "X1"), 0)
+	p := w.plan(t)
+	check(t, p, nil, []string{
+		`dcim.manufacturer map[name:"Acme"]: in_branch`,
+		`dcim.devicetype map[manufacturer:dcim.manufacturer name="Acme" model:"X1"]: blocked [needs manufacturer: needs dcim.manufacturer["Acme"], which only branch lab00001 holds]`,
+	})
+}
+
 func TestPlanCreatesAMissingManufacturer(t *testing.T) {
 	t.Parallel()
 	w := newWorld()

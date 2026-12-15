@@ -4,7 +4,7 @@
 -- until the transaction ends.
 SELECT kind, url, ref FROM sources WHERE name = ?;
 
--- name: InsertAuditEvent :exec
+-- name: InsertAuditEvent :one
 INSERT INTO audit_events (
     occurred_at, actor_kind, actor, actor_id, host, sudo_user, sudo_user_id,
     through, client_address, action, result, completes, error, source,
@@ -12,7 +12,8 @@ INSERT INTO audit_events (
     run_id, plan_id, change_ref
 ) VALUES (
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-);
+)
+RETURNING id;
 
 -- name: ListAuditEvents :many
 -- Lists the latest events that match, newest first, up to max of them, or

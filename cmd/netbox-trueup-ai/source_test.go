@@ -41,8 +41,17 @@ func gitRepo(t *testing.T) (repoURL string, pool *x509.CertPool, commit string) 
 // gitRepoWith is gitRepo with the files given, by path.
 func gitRepoWith(t *testing.T, files map[string]string) (repoURL string, pool *x509.CertPool, commit string) {
 	t.Helper()
+	repoURL, pool, commit, _ = gitRepoIn(t, files)
+	return repoURL, pool, commit
+}
+
+// gitRepoIn serves a Git repository holding files, in one commit, as
+// gitRepoWith does, and returns its working directory too, for a test to
+// commit to.
+func gitRepoIn(t *testing.T, files map[string]string) (repoURL string, pool *x509.CertPool, commit, dir string) {
+	t.Helper()
 	root := t.TempDir()
-	dir := filepath.Join(root, "lib")
+	dir = filepath.Join(root, "lib")
 	repo, err := gogit.PlainInit(dir, false)
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +87,7 @@ func gitRepoWith(t *testing.T, files map[string]string) (repoURL string, pool *x
 	t.Cleanup(srv.Close)
 	pool = x509.NewCertPool()
 	pool.AddCert(srv.Certificate())
-	return srv.URL + "/lib", pool, h.String()
+	return srv.URL + "/lib", pool, h.String(), dir
 }
 
 // sourcesEnv configures sources as JSON, and a data directory of the test's

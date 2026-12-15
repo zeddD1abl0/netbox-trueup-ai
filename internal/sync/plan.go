@@ -152,6 +152,10 @@ const (
 	PlanConflict PlanAction = "conflict"
 	// PlanFollowsNetBox says its link follows NetBox, so nothing manages it.
 	PlanFollowsNetBox PlanAction = "follows_netbox"
+	// PlanInBranch leaves it out: its request was linked in another branch,
+	// which alone holds its object, and its definition can have one link or
+	// request at a time (store.LinksIn).
+	PlanInBranch PlanAction = "in_branch"
 )
 
 // Planned is what a plan does for one object.
@@ -450,6 +454,10 @@ func (p *planner) decide(i int) error {
 	if len(s.Links) != 1 {
 		return fmt.Errorf("%s is claimed by %d links, but isn't a conflict", describe(*o), len(s.Links))
 	}
+	if s.Links[0].InOtherBranch() {
+		d.action = PlanInBranch
+		return nil
+	}
 	d.primary = o.Primary()
 	if d.primary < 0 {
 		// Its link follows NetBox, or a definition that isn't among those
@@ -565,6 +573,8 @@ func (p *planner) prerequisites() error {
 				n.blocked = &Reason{Message: fmt.Sprintf("needs %s, which is a conflict", what)}
 			case PlanOrphaned:
 				n.blocked = &Reason{Message: fmt.Sprintf("needs %s, whose %s follows a definition that has gone", what, linkText(*nd.link)), NeedsLink: nd.link.ID}
+			case PlanInBranch:
+				n.blocked = &Reason{Message: fmt.Sprintf("needs %s, which only branch %s holds", what, nd.link.BranchSchemaID), NeedsLink: nd.link.ID}
 			default:
 				n.blocked = &Reason{Message: fmt.Sprintf("needs %s, which NetBox hasn't got", what)}
 			}

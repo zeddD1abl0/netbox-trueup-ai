@@ -446,6 +446,42 @@ func TestPlansMigrationKeepsData(t *testing.T) {
 	check(t, s)
 }
 
+func TestApplySchema(t *testing.T) {
+	t.Parallel()
+	url := config.NewSecret(srv.URL(pgtest.Superuser, pgtest.SuperuserPassword, srv.NewDatabase(t)))
+	s, _, err := Open(t.Context(), Options{URL: url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	storetest.CheckApplySchema(t, s, func(statement string) error {
+		_, err := s.pool.Exec(t.Context(), statement)
+		return err
+	})
+}
+
+func TestApplyMigrationKeepsData(t *testing.T) {
+	t.Parallel()
+	database := srv.NewDatabase(t)
+	url := config.NewSecret(srv.URL(pgtest.Superuser, pgtest.SuperuserPassword, database))
+	files, after := storetest.MigrationsUpTo(t, migrationFiles, 9)
+	before, _, err := open(t.Context(), Options{URL: url}, files, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := storetest.FillForApplyMigration(t, before, sqlOn(before))
+	closeStore(t, before)
+	s, migrated, err := Open(t.Context(), Options{URL: url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	if diff := cmp.Diff(after, migrated.Applied); diff != "" {
+		t.Errorf("applied (-want +got):\n%s", diff)
+	}
+	check(t, s)
+}
+
 // sqlOn returns what the shared migration tests need to fill s directly.
 func sqlOn(s *Store) storetest.SQL {
 	return storetest.SQL{Exec: execOn(s), Bytes: func(b []byte) string { return `'\x` + hex.EncodeToString(b) + `'::bytea` }}
@@ -1628,5 +1664,62 @@ func TestAuditEventsGoWithTheirChange(t *testing.T) {
 	}
 	if want := []string{"source.added gone", "source.added kept"}; !slices.Equal(got, want) {
 		t.Errorf("events = %q, want %q", got, want)
+	}
+}
+
+// TestApplyLockAcrossStores checks that a NetBox's apply lock, held by one
+// store, keeps another store of the database, as another process opens it,
+// from taking it, and that once the session holding it ends, as when the
+// server or the network drops it, Check says so and another store takes it.
+func TestApplyLockAcrossStores(t *testing.T) {
+	t.Parallel()
+	url := config.NewSecret(srv.URL(pgtest.Superuser, pgtest.SuperuserPassword, srv.NewDatabase(t)))
+	var stores [2]*Store
+	for i := range stores {
+		s, _, err := Open(t.Context(), Options{URL: url})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeStore(t, s)
+		stores[i] = s
+	}
+	const netbox = "https://netbox.example.com"
+	held, err := stores[0].LockApply(t.Context(), netbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := held.Unlock(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if _, err := stores[1].LockApply(t.Context(), netbox); !errors.Is(err, store.ErrApplyLocked) {
+		t.Errorf("LockApply in another store = %v, want ErrApplyLocked", err)
+	}
+	if err := held.Check(t.Context()); err != nil {
+		t.Errorf("Check: %v", err)
+	}
+	// The session ends.
+	var ended bool
+	err = stores[1].pool.QueryRow(t.Context(), `SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_locks
+		WHERE locktype = 'advisory' AND classid::bigint = ($1::integer::bigint & 4294967295) AND objsubid = 2`, applyClass).Scan(&ended)
+	if err != nil || !ended {
+		t.Fatalf("end the session holding the lock: %v, %v", ended, err)
+	}
+	if err := held.Check(t.Context()); err == nil {
+		t.Error("Check once the session ended found the lock held")
+	}
+	var again store.ApplyLock
+	for range 50 {
+		if again, err = stores[1].LockApply(t.Context(), netbox); !errors.Is(err, store.ErrApplyLocked) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("LockApply once the session ended: %v", err)
+	}
+	if err := again.Unlock(); err != nil {
+		t.Fatal(err)
 	}
 }

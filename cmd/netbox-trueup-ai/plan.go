@@ -105,7 +105,8 @@ Exit codes:
      or netbox.token isn't set.
   4  Nothing was recorded: a source couldn't be read, a name given matched
      nothing, nothing chosen is linked or requested, or a source was loaded,
-     or the links changed, while the plan was built.
+     or the links changed, while the plan was built; or a plan of the
+     NetBox is being applied, or its apply was interrupted.
   5  The plan was built, but some objects are blocked, orphaned, missing or
      in conflict, or some files are invalid, which leaves out what they
      define.`,
@@ -269,7 +270,7 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 	if err != nil {
 		return planResultJSON{}, err
 	}
-	in := sync.PlanInput{Specs: specs, Links: found.netboxLinks, Observed: found.observed, ETags: map[sync.NetBoxObject]string{}}
+	in := sync.PlanInput{Specs: specs, Links: found.targetLinks, Observed: found.observed, ETags: map[sync.NetBoxObject]string{}}
 	for typ, ids := range etags.of {
 		for id, etag := range ids {
 			in.ETags[sync.NetBoxObject{Type: typ, ID: id}] = etag
@@ -354,6 +355,9 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 	recorded, err := db.RecordPlan(ctx, by, run)
 	if isStale(err) {
 		return stale(err), nil
+	}
+	if errors.Is(err, store.ErrApplying) {
+		return planResultJSON{}, applyingError("nothing was recorded", err)
 	}
 	if err != nil {
 		return planResultJSON{}, err

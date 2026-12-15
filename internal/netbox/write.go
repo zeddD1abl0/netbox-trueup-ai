@@ -102,6 +102,9 @@ type Written struct {
 	// Object is NetBox's answer for the object, for its spec to decode. It
 	// comes from NetBox, so it is untrusted.
 	Object json.RawMessage
+	// RequestID is the X-Request-ID NetBox gave its answer, if it gave one
+	// of NetBox's shape, which NetBox's changelog records with the change.
+	RequestID string
 }
 
 // WriteError is a write that didn't succeed: one TrueUp didn't send, one
@@ -502,6 +505,17 @@ func (c *Client) canWrite(ctx context.Context, t ObjectType) error {
 	if err := checkEndpoint(t.Endpoint); err != nil {
 		return err
 	}
+	return c.CheckBranched(ctx, []ObjectType{t})
+}
+
+// CheckBranched checks, for a client bound to a branch, that netbox-branching
+// branches each of types and their Nested models, as each write checks before
+// it is sent, reading which models it branches unless a write or an earlier
+// check has. On main it reads nothing. A caller that records a write as
+// started before sending it calls this first, so that the write sends no
+// other request before its own; it returns ErrNotBranched, wrapped, for a type
+// the branch doesn't hold.
+func (c *Client) CheckBranched(ctx context.Context, types []ObjectType) error {
 	if c.branch == nil {
 		return nil
 	}
@@ -509,6 +523,17 @@ func (c *Client) canWrite(ctx context.Context, t ObjectType) error {
 	if err != nil {
 		return err
 	}
+	for _, t := range types {
+		if err := c.notBranched(t, branched); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// notBranched returns ErrNotBranched, wrapped, if branched, the models
+// netbox-branching branches, lacks t or one of its Nested models.
+func (c *Client) notBranched(t ObjectType, branched map[string]bool) error {
 	missing := unbranched(t, branched)
 	switch {
 	case len(missing) == 0:
@@ -805,6 +830,7 @@ func (c *Client) written(we *WriteError, ans answer, want int, id int64) (Writte
 	case header != w.ETag:
 		return Written{}, fmt.Errorf("%s: NetBox's ETag %q isn't %s, which TrueUp makes of the object's last_updated: TrueUp can't check later updates of objects it reads in listings", prefix, cut(c.redact(header)), w.ETag)
 	}
+	w.RequestID = we.RequestID
 	return w, nil
 }
 
@@ -838,6 +864,7 @@ func (c *Client) writtenAll(we *WriteError, ans answer, n int) ([]Written, error
 		if i > 0 && w.ID <= out[i-1].ID {
 			return nil, fmt.Errorf("%s: NetBox answered 201 Created with #%d after #%d, out of the order the objects were sent in", prefix, w.ID, out[i-1].ID)
 		}
+		w.RequestID = we.RequestID
 		out[i] = w
 	}
 	return out, nil

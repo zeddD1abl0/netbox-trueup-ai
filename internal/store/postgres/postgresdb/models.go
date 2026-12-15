@@ -95,30 +95,37 @@ type DefinitionProblem struct {
 }
 
 type Link struct {
-	ID          int64
-	NetboxUrl   string
-	ObjectType  string
-	NetboxID    pgtype.Int8
-	Follows     string
-	Source      pgtype.Text
-	Path        pgtype.Text
-	Identity    pgtype.Text
-	Object      string
-	RequestedAt pgtype.Timestamptz
-	LinkedAt    pgtype.Timestamptz
+	ID             int64
+	NetboxUrl      string
+	ObjectType     string
+	NetboxID       pgtype.Int8
+	Follows        string
+	Source         pgtype.Text
+	Path           pgtype.Text
+	Identity       pgtype.Text
+	Object         string
+	RequestedAt    pgtype.Timestamptz
+	LinkedAt       pgtype.Timestamptz
+	BranchSchemaID pgtype.Text
 }
 
 type Plan struct {
-	ID            int64
-	RunID         int64
-	State         string
-	ChangeRef     pgtype.Text
-	BuiltAt       pgtype.Timestamptz
-	NetboxVersion string
-	Release       string
-	Scope         string
-	Counts        string
-	Report        string
+	ID             int64
+	RunID          int64
+	State          string
+	ChangeRef      pgtype.Text
+	BuiltAt        pgtype.Timestamptz
+	NetboxVersion  string
+	Release        string
+	Scope          string
+	Counts         string
+	Report         string
+	ApplyStartedAt pgtype.Timestamptz
+	ApplyEventID   pgtype.Int8
+	ApplyEndedAt   pgtype.Timestamptz
+	StopReason     pgtype.Text
+	StoppedAt      pgtype.Int8
+	StopError      pgtype.Text
 }
 
 type PlanFile struct {
@@ -144,6 +151,13 @@ type PlanOperation struct {
 	Changes    string
 	Source     pgtype.Text
 	File       pgtype.Text
+	Result     pgtype.Text
+	EventID    pgtype.Int8
+	StartedAt  pgtype.Timestamptz
+	DoneAt     pgtype.Timestamptz
+	WrittenID  pgtype.Int8
+	RequestID  pgtype.Text
+	Error      pgtype.Text
 }
 
 type PlanSource struct {

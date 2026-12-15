@@ -48,15 +48,27 @@ Actions recorded so far:
   source.reconfigured   a source fetched with another kind, URL or ref
   source.new_version    a source whose fetch found another version
   source.removed        a source no longer configured, whose records went
-  link.added            an object linked, by import or follow
+  link.added            an object linked, by import or follow, or by applying
+                        a plan
   link.primary_changed  a link switched to follow another definition
-  link.removed          a link removed, by unlink
+  link.removed          a link removed, by unlink, or as a branch's run was
+                        abandoned
   request.added         an object requested, for a plan to create
   request.withdrawn     a request taken back, by unlink
   run.started           a run started, by the first plan of its target
   plan.built            a plan recorded, superseding its run's last
   run.finished          a run finished, closing its plan
   run.abandoned         a run abandoned, with its plan
+  plan.applied          a plan applied, by the person who approves it, as
+                        started when its apply begins and as completed when
+                        it ends
+  object.created        an object NetBox was asked to create, as started
+                        before it was sent and as completed once its result
+                        was known
+  object.updated        an object NetBox was asked to update, likewise
+  plan.recovered        an interrupted apply completed by reading NetBox
+  link.reverted         a link to an object only a branch held, requested
+                        again as its run was abandoned
 
 Source events are recorded by source fetch, and by list and compare with
 --fetch, which fetch the same way. Fetches that find the version TrueUp

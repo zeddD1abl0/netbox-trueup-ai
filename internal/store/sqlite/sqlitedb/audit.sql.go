@@ -47,7 +47,7 @@ func (q *Queries) GetStartedEvent(ctx context.Context, id int64) (GetStartedEven
 	return i, err
 }
 
-const insertAuditEvent = `-- name: InsertAuditEvent :exec
+const insertAuditEvent = `-- name: InsertAuditEvent :one
 INSERT INTO audit_events (
     occurred_at, actor_kind, actor, actor_id, host, sudo_user, sudo_user_id,
     through, client_address, action, result, completes, error, source,
@@ -56,6 +56,7 @@ INSERT INTO audit_events (
 ) VALUES (
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 )
+RETURNING id
 `
 
 type InsertAuditEventParams struct {
@@ -84,8 +85,8 @@ type InsertAuditEventParams struct {
 	ChangeRef     sql.NullString
 }
 
-func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error {
-	_, err := q.db.ExecContext(ctx, insertAuditEvent,
+func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, insertAuditEvent,
 		arg.OccurredAt,
 		arg.ActorKind,
 		arg.Actor,
@@ -110,7 +111,9 @@ func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventPara
 		arg.PlanID,
 		arg.ChangeRef,
 	)
-	return err
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const listAuditEvents = `-- name: ListAuditEvents :many

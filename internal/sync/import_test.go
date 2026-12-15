@@ -35,6 +35,9 @@ func TestImport(t *testing.T) {
 	linked3, request := link(1, 3, libA), link(2, 0, libA)
 	fulfilled := request
 	fulfilled.NetBoxID = 3
+	// A request linked in a branch, as main sees it (store.LinksIn).
+	inBranch := request
+	inBranch.BranchSchemaID = "lab00001"
 	for _, tt := range []struct {
 		name   string
 		object sync.Object
@@ -55,6 +58,9 @@ func TestImport(t *testing.T) {
 		{"linked, a conflict now", object(compare.Conflict, 3, libA), []store.Link{linked3}, sync.Decision{Action: sync.ActionAlreadyLinked, Why: sync.WhyConflict, Link: linked3}},
 		{"requested already", object(compare.Absent, 0, libA), []store.Link{request}, sync.Decision{Action: sync.ActionAlreadyRequested, Link: request}},
 		{"requested, a conflict now", object(compare.Conflict, 0, libA), []store.Link{request}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyConflict, Link: request}},
+		{"linked in a branch", object(compare.Absent, 0, libA), []store.Link{inBranch}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyInBranch, Link: inBranch}},
+		{"linked in a branch, and in main now", object(compare.Candidate, 3, libA), []store.Link{inBranch}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyInBranch, Link: inBranch}},
+		{"linked in a branch, a conflict now", object(compare.Conflict, 3, libA), []store.Link{inBranch}, sync.Decision{Action: sync.ActionAlreadyRequested, Why: sync.WhyInBranch, Link: inBranch}},
 		{"requested, and in NetBox now", object(compare.Candidate, 3, libA), []store.Link{request}, sync.Decision{Action: sync.ActionLinked, Link: fulfilled, Change: &store.LinkChange{Link: fulfilled, Name: "Dell / A"}}},
 		{"requested from another source, and in NetBox now", object(compare.Candidate, 3, libA, ourA), []store.Link{link(2, 0, ourA)}, sync.Decision{
 			Action: sync.ActionLinked, Link: link(2, 3, ourA), Change: &store.LinkChange{Link: link(2, 3, ourA), Name: "Dell / A"},
@@ -124,6 +130,9 @@ func TestFollow(t *testing.T) {
 	renamed.Object = `{"model":"A-old"}`
 	renamedRequest := request
 	renamedRequest.Object = `{"model":"A-old"}`
+	// A link only another branch holds, as main sees it: requested.
+	inBranch := request
+	inBranch.BranchSchemaID = "lab00001"
 	for _, tt := range []struct {
 		name   string
 		object sync.Object
@@ -140,6 +149,13 @@ func TestFollow(t *testing.T) {
 		{"following it already, matching another object now", object(compare.Candidate, 7, libA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyNotMatched, Link: linked3}},
 		{"following it already, matching nothing now", object(compare.Absent, 0, libA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyNotMatched, Link: linked3}},
 		{"a request following it already, in NetBox now", object(compare.Candidate, 3, libA), []store.Link{request}, sync.Decision{Action: sync.ActionAlready, Why: sync.WhyInNetBox, Link: request}},
+		{"a link in another branch, following it already", object(compare.Absent, 0, libA), []store.Link{inBranch}, sync.Decision{Action: sync.ActionAlready, Why: sync.WhyInBranch, Link: inBranch}},
+		{"a link in another branch, in main now", object(compare.Candidate, 3, libA), []store.Link{inBranch}, sync.Decision{Action: sync.ActionAlready, Why: sync.WhyInBranch, Link: inBranch}},
+		{"a link in another branch, to another source, in main now", object(compare.Candidate, 3, ourA), []store.Link{inBranch}, func() sync.Decision {
+			d := switched(inBranch, ourA)
+			d.Why = sync.WhyInBranch
+			return d
+		}()},
 		{"not linked", object(compare.Candidate, 3, ourA), nil, sync.Decision{Action: sync.ActionNotLinked}},
 		{"a conflict", object(compare.Conflict, 3, ourA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyConflict, Link: linked3}},
 		{"defined twice", object(compare.Candidate, 3, ourA, ourA), []store.Link{linked3}, sync.Decision{Action: sync.ActionRefused, Why: sync.WhyConflict, Link: linked3}},
@@ -381,5 +397,12 @@ func TestFollowRefusesADefinitionTaken(t *testing.T) {
 	got, err = sync.Follow([]sync.Object{renamed}, []store.Link{r})
 	if err != nil || got[0].Action != sync.ActionAlready || got[0].Change == nil || got[0].Change.Link.Object != `{"model":"A2"}` {
 		t.Errorf("a request renamed: %+v, %v", got, err)
+	}
+	// One linked only in another branch, which main sees as a request
+	// (store.LinksIn), keeps the object it made there.
+	r.BranchSchemaID = "lab00001"
+	got, err = sync.Follow([]sync.Object{renamed}, []store.Link{r})
+	if err != nil || got[0].Action != sync.ActionAlready || got[0].Change != nil {
+		t.Errorf("a link in another branch renamed: %+v, %v", got, err)
 	}
 }

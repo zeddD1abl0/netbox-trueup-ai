@@ -2,7 +2,7 @@
 
 This guide takes you from a configuration file to a comparison of [devicetype-library](https://github.com/netbox-community/devicetype-library) with your NetBox: which of the library's manufacturers and device types NetBox already has, which it lacks, and how those it has differ, field by field and component by component.
 
-So far TrueUp only reads NetBox. It fetches the library, reads its device types as NetBox's own YAML import would, and compares them with what NetBox holds; importing chooses which of them TrueUp is to manage, and planning works out what to write to bring them in step, for a person to review. Nothing writes to NetBox yet: applying plans comes later in milestone 2 ([roadmap](roadmap.md)). Of a device type's component templates, its console ports, console server ports, power ports, power outlets, interfaces, rear ports, front ports with their mappings to rear ports, module bays and device bays are compared. Inventory items aren't: NetBox has deprecated them in favour of modules, and `list` and `compare` warn about a file that has any, or refuse it if they aren't a list of mappings, as NetBox's import does ([ADR 0028](adr/0028-no-inventory-item-templates.md)).
+TrueUp fetches the library, reads its device types as NetBox's own YAML import would, and compares them with what NetBox holds; importing chooses which of them TrueUp is to manage, planning works out what to write to bring them in step, for a person to review, and applying writes a plan reviewed to NetBox, in main or a branch. Only `apply` writes to NetBox; every other command reads it. Of a device type's component templates, its console ports, console server ports, power ports, power outlets, interfaces, rear ports, front ports with their mappings to rear ports, module bays and device bays are compared. Inventory items aren't: NetBox has deprecated them in favour of modules, and `list` and `compare` warn about a file that has any, or refuse it if they aren't a list of mappings, as NetBox's import does ([ADR 0028](adr/0028-no-inventory-item-templates.md)).
 
 Every setting mentioned here is described in [configuration.md](configuration.md), and every command's `--help` lists its flags and exit codes.
 
@@ -390,11 +390,63 @@ netbox-trueup-ai run finish
 netbox-trueup-ai run abandon 3
 ```
 
-`run list` lists the runs, open ones first, each with its target, state, times, who started it and its plans. `run show` prints a plan again from the database, as `plan` printed it, without reading NetBox: the plan ready to apply in main's open run, or in the run given by its ID, or in the open run of the branch `--branch` names; `--plan N` chooses another of its plans. A plan superseded, or closed or abandoned with its run, keeps what it did for each object, but not its operations. A run takes its branch's name from its latest plan, while each plan keeps the name it read. `run finish` ends a run and closes its plan unapplied; `run abandon` abandons both. Neither reads or writes NetBox, so either works when NetBox or the branch has gone, and the next plan of the target starts a new run. Each exits with 4 when no run, or no plan, matches, and with 2 when `--branch` names branches of several open runs, which a branch renamed can leave: name the run by its ID.
+`run list` lists the runs, open ones first, each with its target, state, times, who started it and its plans. `run show` prints a plan again from the database, as `plan` printed it, without reading NetBox: the plan ready to apply in main's open run, or in the run given by its ID, or in the open run of the branch `--branch` names; `--plan N` chooses another of its plans. A plan applied gives what became of each object and each operation; one superseded, or closed or abandoned with its run before it was applied, keeps what it did for each object, but not its operations. A run takes its branch's name from its latest plan, while each plan keeps the name it read. `run finish` ends a run and closes its plan unapplied; `run abandon` abandons both, and gives back the links its applies made to objects only the run's branch holds: each request linked there is a request again, and any other such link is removed. Links an earlier run of the branch made stay. Neither reads or writes NetBox, so either works when NetBox or the branch has gone, and the next plan of the target starts a new run. Each exits with 4 when no run, or no plan, matches, or a plan of the run is being applied, and with 2 when `--branch` names branches of several open runs, which a branch renamed can leave: name the run by its ID.
+
+## Apply
+
+`apply` writes a plan to NetBox: the plan with the number given, which must be its run's ready plan, of the NetBox `netbox.url` names, so that what is written is what was reviewed ([ADR 0041](adr/0041-apply-plans-once-and-recover-by-reading-netbox.md)). Whoever runs it approves the plan: there is no prompt, since the number is the confirmation.
+
+```sh
+netbox-trueup-ai apply 12
+```
+
+```text
+Applied plan 12 of run 3 to main of https://netbox.example.com, approved by carol, change CHG0012345
+
+created  manufacturer Huawei #41  linked
+created  device type Huawei / NE8000-X8 #208  with 18 templates created; linked
+updated  device type Generic / Wall box, 1 UTP plug #12
+
+2 objects created, 1 updated, in 24 operations, in 3.1 s.
+'netbox-trueup-ai run finish 3' finishes the run; 'netbox-trueup-ai compare' shows the objects in step.
+```
+
+- **Target.** The plan is written where it was planned: main, or its run's branch, which must still exist and be ready, with `netbox.branching` on. A plan of main can't be applied while `netbox.branching` and `netbox.protect_main` are on, as it can't be planned.
+- **Before writing,** `apply` checks that the plan is still current: the release that built it is this one, NetBox's version is the one it read, a branch holds every type it writes, every source it read has the load it read, every file it used is as it was, and every link it acts for is as it was. If not, nothing is written, the plan stays ready, and `apply` says why: plan again, and apply the new plan.
+- **Writing.** The operations are written in order, each placeholder replaced with the ID its create gave, and templates of one type for one device type created together, at most 100 at a time, which NetBox makes all or none of. Every write's changelog message is `TrueUp plan 12 by carol`, so NetBox's history leads to the plan, and to who approved it, though NetBox records TrueUp's token as the user who made the change. Updates send the ETag the plan read: if someone has changed the object since, NetBox refuses it, and the apply stops, the plan stale. NetBox records a front port's mapping changes without the message, and a change of its mappings alone without an entry for the front port, but with the request ID it gives every change of a request, which `apply --output json` and `history` show.
+- **A write that fails is never sent again.** NetBox refusing a write, a write that couldn't be sent, or one whose outcome is unknown, such as one that timed out, stops the apply. TrueUp reads NetBox to tell whether a write whose outcome is unknown was made, ten seconds after it failed. What was written is recorded, so planning again picks up from there: objects made are in step, or linked if their link wasn't recorded.
+- **Main protected.** A deployment can refuse writes to main, so that every change goes through a branch, which TrueUp can't tell in advance. A write to main that NetBox refuses as a request, rather than for one of its fields, says that main may be protected, and how to plan in branches instead.
+- **One at a time.** Only one plan of a NetBox is applied at a time, to main or any branch. A second `apply` doesn't wait: it exits with 4, saying which plan is being applied, by whom, from which host and since when. While a plan is applied, or its apply was interrupted and not yet recovered, `import`, `follow` and `unlink`, and `plan`, `run finish` and `run abandon` of its run, change nothing, and exit with 4.
+- **Stopping.** Ctrl-C stops the apply before its next write, and records it stopped; a second Ctrl-C stops it at once, which may leave the write being sent unrecorded, for recovery. An apply that stops lists the object it stopped at as `stopped`, and any it reached but didn't finish as `partly`.
+- **Recovery.** An apply that was killed, or lost its database, leaves its plan applying. The next `apply` recovers it first: it reads NetBox, in the plan's target, or in main if the plan's branch was merged, archived or deleted, to tell whether each write left unrecorded was made, records it, marks the plan failed, as interrupted, or, if every write it sent was recorded, as they say, and goes on to apply the plan given. A write main holds of a branch deleted since is uncertain, since whether the branch was merged can't be told. If that was the plan interrupted, it stops there, with 5: plan again. `apply --recover` recovers and applies nothing.
+- **Exit codes.** 0 when every operation was applied, or with `--recover` every apply interrupted was recovered; 1 when the command failed, or was stopped; 2 for usage, such as a plan of a branch with `netbox.branching` off; 3 for configuration; 4 when nothing was written: the plan isn't ready, isn't its run's latest, is of another NetBox, release or NetBox version, is no longer current, or another plan is being applied; 5 when the apply stopped part way, or the plan given was interrupted and is recovered.
+- **JSON.** `--output json` prints `ok`, `plan`, with its `id`, `run`, `state`, `target` and `change`, `approver`, `operations`, each with `seq`, `kind`, `object_type`, `object`, `path`, `netbox_id`, the ID it made or wrote, `result`, `error` and NetBox's `request_id`, `stopped`, with the operation it stopped `at`, its `reason` and `error`, `recovered`, each plan recovered first, with its operations and why it stopped, `counts`, by result, and `warnings`.
+
+An operation's result is `succeeded`; `stale`, when NetBox refused it as changed since the plan read it, or reading it showed it had changed; `refused`, with NetBox's errors; `not_sent`; `not_made` or `uncertain`, for a write whose outcome was unknown, when NetBox, read again, hadn't got it or couldn't tell; or `started`, for a write whose apply was interrupted and not yet recovered. An operation not reached has none. `run show` gives each operation's result, and `history` lists them.
+
+### What TrueUp wrote
+
+`history` lists the writes plans made or tried, oldest first, with who approved each plan:
+
+```sh
+netbox-trueup-ai history --model NE8000-X8
+```
+
+```text
+Plan 12 of run 3, main of https://netbox.example.com, approved by carol, change CHG0012345
+  2026-12-10T09:30:02Z     2  create device type Huawei / NE8000-X8 #208  succeeded
+  2026-12-10T09:30:02Z     3  create module bay template module_bays["LPU 1"] of Huawei / NE8000-X8 #5310  succeeded
+
+Plan 15 of run 4, main of https://netbox.example.com, approved by dave
+  2026-12-14T16:02:40Z     1  update device type Huawei / NE8000-X8 #208  succeeded
+        u_height  15 → 16
+```
+
+Source names, `--manufacturer` and `--model` choose writes by the definition each was planned from; `--run N`, `--plan N` and `--change REF` by plan; and `--since` and `--until` by when each was sent, as `audit` takes them. It lists the latest 100 that match; `--limit N` lists more or fewer, and `--limit 0` all of them. `--output json` prints `{"writes": [...], "more": ...}`, each write with its `at`, `plan`, `run`, `target`, `change`, `approver`, `seq`, `kind`, `object_type`, `object`, `name`, `path`, `netbox_id`, `result`, `error`, `request_id`, `changes`, `source` and `file`. `audit` says who did what, and `history` what TrueUp did to NetBox's objects.
 
 ## See who changed what
 
-Every action that changes what TrueUp manages, what NetBox holds, or what sources TrueUp reads is recorded in an audit log in the database, never changed or deleted ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)). So far that is what fetching changes, with `source fetch`, or with `list` or `compare` and `--fetch`: a source added, its kind, URL or ref changed, a new version fetched, and a source no longer configured removed; and what importing, following and unlinking change: an object linked (`link.added`) or requested (`request.added`), what one follows switched (`link.primary_changed`), and one unlinked (`link.removed`) or a request withdrawn (`request.withdrawn`). Fetching a version TrueUp holds, loading, listing and comparing change nothing that is audited, and nor does importing an object already managed, or one refused. A command that can't tell who runs it fetches and imports nothing. Planning is recorded too: a run started (`run.started`), a plan built (`plan.built`), and a run finished (`run.finished`) or abandoned (`run.abandoned`). Applying will be recorded as it arrives.
+Every action that changes what TrueUp manages, what NetBox holds, or what sources TrueUp reads is recorded in an audit log in the database, never changed or deleted ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)). So far that is what fetching changes, with `source fetch`, or with `list` or `compare` and `--fetch`: a source added, its kind, URL or ref changed, a new version fetched, and a source no longer configured removed; and what importing, following and unlinking change: an object linked (`link.added`) or requested (`request.added`), what one follows switched (`link.primary_changed`), and one unlinked (`link.removed`) or a request withdrawn (`request.withdrawn`). Fetching a version TrueUp holds, loading, listing and comparing change nothing that is audited, and nor does importing an object already managed, or one refused. A command that can't tell who runs it fetches and imports nothing. Planning is recorded too: a run started (`run.started`), a plan built (`plan.built`), and a run finished (`run.finished`) or abandoned (`run.abandoned`), with each link its applies made that only its branch held given back (`link.reverted`, `link.removed`). So is applying: a plan applied (`plan.applied`), started as its apply starts and completed as it ends; each write, an object created (`object.created`) or updated (`object.updated`), started before it is sent and completed with its outcome and NetBox's request ID; each link the apply makes (`link.added`); and an interrupted apply recovered (`plan.recovered`).
 
 ```sh
 netbox-trueup-ai audit

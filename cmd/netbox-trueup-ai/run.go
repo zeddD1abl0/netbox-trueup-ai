@@ -15,6 +15,7 @@ import (
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/model/dcim"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 )
 
@@ -205,7 +206,8 @@ A run with no plan ready shows its latest. --plan shows that plan, of the
 run chosen if one is. NetBox isn't read.
 
 A plan superseded, or closed or abandoned with its run, can't be applied, and
-keeps what it did for each object, but not its operations.
+keeps what it did for each object, but not its operations. A plan applied,
+whole or in part, keeps its operations, each with what became of it.
 
 Exit codes:
   0  The plan was shown.
@@ -369,7 +371,8 @@ func planResultOf(run store.Run, p store.Plan) (planResultJSON, error) {
 	for _, s := range p.Sources {
 		j.Sources = append(j.Sources, planSourceOf(s, report.Sources[s.Source]))
 	}
-	if p.State == store.PlanReady {
+	j.Apply = planApplyOf(p)
+	if p.State == store.PlanReady || store.Applied(p.State) {
 		j.Operations = []planOperationJSON{}
 		for _, op := range p.Operations {
 			j.Operations = append(j.Operations, planOperationOf(op))
@@ -398,7 +401,10 @@ names, as the run's latest plan read its name, or with neither, the open run
 of NetBox's main, for the NetBox netbox.url names. It ` + plans + ` the run's plan
 ready to apply, if it has one. NetBox isn't read or written, so a run can
 be ended when NetBox or its branch has gone; nor are links, requests or
-comparisons changed. The next plan of the target starts a new run.
+comparisons changed, but abandoning a branch's run gives back the links to
+objects that applying its plans created, which only the branch holds: each
+is requested again, or removed if nothing requested it. The next plan of
+the target starts a new run.
 
 It is recorded in the audit log, as the operating system user running the
 command.
@@ -410,7 +416,8 @@ Exit codes:
      and by --branch, or --branch names branches of several open runs, which
      a branch renamed can leave: name the run by its ID.
   3  The configuration is invalid, or netbox.url isn't set.
-  4  No open run matches.`,
+  4  No open run matches, or a plan of the run's NetBox is being applied,
+     or its apply was interrupted.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, name, err := runChoice(cmd, args, branch)
 			if err != nil {
@@ -440,6 +447,21 @@ Exit codes:
 			default:
 				text += fmt.Sprintf("; plan %d closed, unapplied.\n", result.Plans[0])
 			}
+			for _, r := range result.Reverted {
+				l := r.Link
+				name := auditName(l.Type, l.Identity)
+				if l.Identity == nil {
+					name = "an object of type " + cell(l.Type)
+				}
+				what := "requested again"
+				if r.Result == "removed" {
+					what = "removed, since nothing requested it"
+					if l.Follows.NetBox() {
+						what = "removed, since it followed NetBox"
+					}
+				}
+				text += fmt.Sprintf("Link #%d to %s, which only the branch held, was %s.\n", l.ID, name, what)
+			}
 			return writeText(cmd.OutOrStdout(), text)
 		},
 	}
@@ -454,6 +476,16 @@ type runEndedJSON struct {
 	OK    bool    `json:"ok"`
 	Run   runJSON `json:"run"`
 	Plans []int64 `json:"plans"`
+	// Reverted are the links to objects only the run's branch held, which
+	// abandoning it gave back.
+	Reverted []revertedJSON `json:"reverted"`
+}
+
+// revertedJSON is a link abandoning a branch's run gave back: as it was,
+// and whether it is requested again or was removed.
+type revertedJSON struct {
+	Link   linkJSON `json:"link"`
+	Result string   `json:"result"`
 }
 
 func (a *app) endRun(ctx context.Context, cfg *config.Config, end store.RunEnd) (_ runEndedJSON, err error) {
@@ -470,9 +502,20 @@ func (a *app) endRun(ctx context.Context, cfg *config.Config, end store.RunEnd) 
 	if err != nil {
 		return runEndedJSON{}, err
 	}
+	specs := dcim.Specs()
+	end.Name = func(l store.Link) string {
+		identity, err := linkIdentity(specs, l)
+		if err != nil {
+			return ""
+		}
+		return auditName(l.ObjectType, identity)
+	}
 	ended, err := db.EndRun(ctx, by, end)
 	if errors.Is(err, store.ErrNoOpenRun) {
 		return runEndedJSON{}, outcomeError{code: exitNoOpenRun, err: err}
+	}
+	if errors.Is(err, store.ErrApplying) {
+		return runEndedJSON{}, applyingError("the run wasn't ended", err)
 	}
 	if errors.Is(err, store.ErrSeveralOpenRuns) {
 		return runEndedJSON{}, usageError{err}
@@ -484,5 +527,22 @@ func (a *app) endRun(ctx context.Context, cfg *config.Config, end store.RunEnd) 
 	if plans == nil {
 		plans = []int64{}
 	}
-	return runEndedJSON{OK: true, Run: runJSONOf(ended.Run), Plans: plans}, nil
+	reverted := make([]revertedJSON, 0, len(ended.Reverted))
+	for _, c := range ended.Reverted {
+		if c.Was == nil {
+			return runEndedJSON{}, fmt.Errorf("run %d: link #%d was given back without what it was; please report it", ended.Run.ID, c.Link.ID)
+		}
+		identity, err := linkIdentity(specs, *c.Was)
+		if err != nil {
+			// The run has ended, and the link was given back: say what
+			// can't be read, rather than fail what was done.
+			a.logger.Warn("a link given back can't be named", "run", ended.Run.ID, "link", c.Link.ID, "error", err)
+		}
+		r := revertedJSON{Link: linkJSONOf(*c.Was, identity), Result: "requested"}
+		if c.Remove {
+			r.Result = "removed"
+		}
+		reverted = append(reverted, r)
+	}
+	return runEndedJSON{OK: true, Run: runJSONOf(ended.Run), Plans: plans, Reverted: reverted}, nil
 }

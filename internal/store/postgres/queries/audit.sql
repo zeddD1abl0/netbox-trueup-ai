@@ -10,7 +10,7 @@ INSERT INTO sources (name, kind, url, ref, fetched_at, error)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (name) DO NOTHING;
 
--- name: InsertAuditEvent :exec
+-- name: InsertAuditEvent :one
 INSERT INTO audit_events (
     occurred_at, actor_kind, actor, actor_id, host, sudo_user, sudo_user_id,
     through, client_address, action, result, completes, error, source,
@@ -19,7 +19,8 @@ INSERT INTO audit_events (
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
     $17, $18, $19, $20, $21, $22, $23
-);
+)
+RETURNING id;
 
 -- name: ListAuditEvents :many
 -- Lists the latest events that match, newest first, up to max of them, or

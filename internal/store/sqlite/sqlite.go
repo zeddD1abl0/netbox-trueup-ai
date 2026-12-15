@@ -64,6 +64,8 @@ type Options struct {
 type Store struct {
 	db *sql.DB
 	q  *sqlitedb.Queries
+	// path is the database file's path, beside which its lock files are.
+	path string
 	// lock is the shared lock on the file beside the database, held while
 	// the store is open.
 	lock *filelock.Lock
@@ -108,7 +110,7 @@ func open(ctx context.Context, opts Options, files fs.FS, timeout time.Duration)
 	if err != nil {
 		return nil, migrated, errors.Join(err, db.Close())
 	}
-	s := &Store{db: db, q: sqlitedb.New(db), lock: lock}
+	s := &Store{db: db, q: sqlitedb.New(db), path: path, lock: lock}
 	if err := checkForeignKeys(ctx, db); err != nil {
 		// Closing the database before the lock goes, as Close does.
 		return nil, migrated, errors.Join(err, s.Close())

@@ -604,8 +604,9 @@ type objectsFound struct {
 	// caller collects their ETags.
 	observed []compare.Observed
 	// netboxLinks are the NetBox's links and requests, as they were read,
-	// when links were compared.
-	netboxLinks []store.Link
+	// when links were compared, and targetLinks the same as the target
+	// sees them (store.LinksIn), as they were compared.
+	netboxLinks, targetLinks []store.Link
 }
 
 // etagsRead collects, for plan, the ETag of each NetBox object read, as
@@ -715,7 +716,7 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 	// The NetBox's links and requests, and where each one's primary
 	// definition is among the sources read.
 	var lc linksCompared
-	var netboxLinks []store.Link
+	var netboxLinks, targetLinks []store.Link
 	if links {
 		all, others, err := readLinks(ctx, db, c.Info().URL)
 		if err != nil {
@@ -731,7 +732,14 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 			a.logger.Warn("links recorded for other NetBox URLs aren't compared", "links", others)
 			result.Warnings = append(result.Warnings, warningJSON{Message: msg})
 		}
-		lc, netboxLinks = locateLinks(all, cfg.Settings.Sources, !sel.named, compared), all
+		// As the target sees them: a link only another branch holds is
+		// the request it was (store.LinksIn).
+		branch := ""
+		if b := c.Info().Branch; b != nil {
+			branch = b.SchemaID
+		}
+		view := store.LinksIn(all, branch)
+		lc, netboxLinks, targetLinks = locateLinks(view, cfg.Settings.Sources, !sel.named, compared), all, view
 		// With no links, nothing is claimed: compare as without.
 		links = len(all) > 0
 	}
@@ -920,7 +928,7 @@ func (a *app) compareObjects(ctx context.Context, cfg *config.Config, db store.S
 	if err != nil {
 		return objectsFound{}, fmt.Errorf("compare with NetBox: %w; please report it", err)
 	}
-	found := objectsFound{result: result, compared: compared, results: results, objects: objects, netboxLinks: netboxLinks}
+	found := objectsFound{result: result, compared: compared, results: results, objects: objects, netboxLinks: netboxLinks, targetLinks: targetLinks}
 	if etags != nil {
 		// What plan plans from: every object read, and its ETag.
 		found.observed = observed

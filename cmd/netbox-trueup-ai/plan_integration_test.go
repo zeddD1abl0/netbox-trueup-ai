@@ -3,8 +3,6 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -13,11 +11,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
-	"github.com/zeddD1abl0/netbox-trueup-ai/internal/netbox"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/netboxtest"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
-	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store/engine"
 )
 
 // planTarget is what one half of TestPlanAppliedInNetBox names its own: its
@@ -59,9 +54,10 @@ func (p planTarget) files() map[string]string {
 // TestPlanAppliedInNetBox plans, in main and on netbox-branching in a
 // branch, for a device type that differs, its front port's mapping among
 // what does; a request whose object NetBox has since; and a request whose
-// manufacturer NetBox hasn't got. A harness applies each plan through the
-// client's writes, as step 23's apply will: then compare finds every
-// object in step, and planning again plans nothing.
+// manufacturer NetBox hasn't got. apply applies each plan: then compare
+// finds every object in step, and planning again plans nothing. In the
+// branch, main is untouched, sees what the branch alone holds as requested,
+// and gets its requests back when the branch's run is abandoned.
 func TestPlanAppliedInNetBox(t *testing.T) {
 	t.Parallel()
 	t.Run("main", func(t *testing.T) {
@@ -151,7 +147,27 @@ func testPlanApplied(t *testing.T, target planTarget) {
 		t.Errorf("objects (-want +got):\n%s", diff)
 	}
 
-	applyPlan(t, env, target.branch, *out.Plan.ID)
+	applied := runApplyJSON(t, configure, planEnv, exitOK, "apply", strconv.FormatInt(*out.Plan.ID, 10))
+	if applied.Plan.State != store.PlanApplied || applied.Counts[store.OpSucceeded] != len(out.Plan.Operations) {
+		t.Errorf("apply = %+v", applied)
+	}
+	if target.branch == "" {
+		// NetBox's changelog names the plan and who applied it.
+		var changes struct {
+			Results []struct {
+				Message string `json:"message"`
+			} `json:"results"`
+		}
+		if err := nb.Get(ctx, "/api/core/object-changes/", map[string][]string{
+			"changed_object_type": {"dcim.devicetype"}, "changed_object_id": {strconv.FormatInt(first.ID, 10)},
+		}, &changes); err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("TrueUp plan %d by %s", *out.Plan.ID, applied.Approver)
+		if n := len(changes.Results); n == 0 || changes.Results[0].Message != want {
+			t.Errorf("changelog of %s-1 = %+v, want its latest to say %q", target.code, changes.Results, want)
+		}
+	}
 
 	compareArgs := []string{"--manufacturer", co, "--manufacturer", made}
 	if target.branch != "" {
@@ -165,8 +181,9 @@ func testPlanApplied(t *testing.T, target planTarget) {
 		t.Errorf("after applying, compare exits with %d, and finds (-want +got):\n%s", code, diff)
 	}
 	again := runPlanJSON(t, configure, planEnv, exitOK, planArgs...)
-	if len(again.Plan.Operations) != 0 || again.Plan.Counts != (planCountsJSON{InStep: 5}) || *again.Superseded != *out.Plan.ID {
-		t.Errorf("planned again: %+v\n%q", again.Plan.Counts, planOps(again.Plan))
+	// The plan applied isn't superseded: it keeps its operations.
+	if len(again.Plan.Operations) != 0 || again.Plan.Counts != (planCountsJSON{InStep: 5}) || again.Superseded != nil {
+		t.Errorf("planned again: %+v, superseding %v\n%q", again.Plan.Counts, again.Superseded, planOps(again.Plan))
 	}
 	if target.branch != "" {
 		// Main is as it was.
@@ -176,154 +193,25 @@ func testPlanApplied(t *testing.T, target planTarget) {
 		if err := nb.Get(ctx, "/api/dcim/device-types/"+strconv.FormatInt(first.ID, 10)+"/", nil, &main); err != nil || main.UHeight != 2 {
 			t.Errorf("main's %s-1 is %gU (%v), want 2", target.code, main.UHeight, err)
 		}
-	}
-}
-
-// applyPlan applies a recorded plan as step 23's apply will, for tests: each
-// operation in order through the client's writes, in main or the branch
-// named, with each placeholder replaced by the ID its create gave, and each
-// update sent with its ETag, as read or as the earlier write gave it; then
-// the links the plan makes, through the store.
-func applyPlan(t *testing.T, env []string, branch string, planID int64) {
-	t.Helper()
-	ctx := t.Context()
-	s := storeOf(t, env)
-	p, err := s.Plan(ctx, planID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := netbox.Connect(ctx, netbox.Options{URL: nb.URL, Token: nb.Token, Writes: true, Branching: branch != ""})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if branch != "" {
-		b, err := c.FindBranch(ctx, branch)
-		if err != nil {
-			t.Fatal(err)
+		// Main sees what only the branch holds as requested, and plans
+		// nothing for it.
+		unprotected := append(slices.Clone(planEnv), "TRUEUP_NETBOX_PROTECT_MAIN=false")
+		inMain := runPlanJSON(t, configure, unprotected, exitOK, "plan", "--manufacturer", made)
+		if inMain.Plan.Counts.InBranch != 2 || len(inMain.Plan.Operations) != 0 {
+			t.Errorf("planned in main: %+v\n%q", inMain.Plan.Counts, planOps(inMain.Plan))
 		}
-		if c, err = c.InBranch(ctx, b); err != nil {
-			t.Fatal(err)
-		}
-	}
-	types := map[string]netbox.ObjectType{}
-	for _, typ := range readTypes(false) {
-		types[typ.Name] = typ
-	}
-	written := map[int64]netbox.Written{}
-	const message = "TrueUp's plan tests"
-	for _, op := range p.Operations {
-		if op.Kind == "link" {
-			// A link has no body: the store links it below.
-			continue
-		}
-		body := withIDs(t, op.Body, written)
-		var w netbox.Written
-		switch op.Kind {
-		case "create":
-			w, err = c.Create(ctx, types[op.ObjectType], netbox.Create{Fields: body, Message: message})
-		case "update":
-			etag := op.ETag
-			if op.ETagFrom != 0 {
-				etag = written[op.ETagFrom].ETag
-			}
-			w, err = c.Update(ctx, types[op.ObjectType], op.NetBoxID, etag, body, message)
-		default:
-			t.Fatalf("operation %d: kind %q", op.Seq, op.Kind)
-		}
-		if err != nil {
-			t.Fatalf("operation %d, %s %s %s: %v\n%s", op.Seq, op.Kind, op.ObjectType, op.Path, err, body)
-		}
-		written[op.Seq] = w
-	}
-
-	links, err := s.Links(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	byID := map[int64]store.Link{}
-	for _, l := range links {
-		byID[l.ID] = l
-	}
-	var changes []store.LinkChange
-	for _, op := range p.Operations {
-		switch {
-		case op.NewLink != nil:
-			changes = append(changes, store.LinkChange{
-				Link: store.Link{ObjectType: op.ObjectType, NetBoxID: written[op.Seq].ID, Follows: *op.NewLink, Object: op.Object}, Name: op.Object,
-			})
-		case op.Kind == "create" && op.Path == "" && op.LinkID != 0:
-			l := byID[op.LinkID]
-			l.NetBoxID = written[op.Seq].ID
-			changes = append(changes, store.LinkChange{Link: l, Name: op.Object})
-		case op.Kind == "link":
-			l := byID[op.LinkID]
-			l.NetBoxID = op.NetBoxID
-			changes = append(changes, store.LinkChange{Link: l, Name: op.Object})
-		}
-	}
-	run := store.LinkRun{NetBoxURL: nb.URL}
-	for _, src := range p.Sources {
-		run.Loads = append(run.Loads, src.SourceLoad)
-	}
-	if _, err := s.ChangeLinks(ctx, testBy, run, func([]store.Link) ([]store.LinkChange, error) { return changes, nil }); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// storeOf opens the database env names, until the test ends.
-func storeOf(t *testing.T, env []string) store.Store {
-	t.Helper()
-	var databaseURL string
-	for _, e := range env {
-		if v, ok := strings.CutPrefix(e, "TRUEUP_DATABASE_URL="); ok {
-			databaseURL = v
-		}
-	}
-	s, _, err := engine.Open(t.Context(), engine.Config{URL: config.NewSecret(databaseURL), DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	return s
-}
-
-// withIDs replaces each placeholder in a body, {"$operation": N}, with the
-// ID operation N's create gave.
-func withIDs(t *testing.T, body json.RawMessage, written map[int64]netbox.Written) json.RawMessage {
-	t.Helper()
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		t.Fatalf("body %s: %v", body, err)
-	}
-	var walk func(any) any
-	walk = func(v any) any {
-		switch v := v.(type) {
-		case map[string]any:
-			if n, ok := v["$operation"].(json.Number); ok && len(v) == 1 {
-				seq, err := n.Int64()
-				w, done := written[seq]
-				if err != nil || !done {
-					t.Fatalf("placeholder %s names no operation done", n)
-				}
-				return w.ID
-			}
-			for k, x := range v {
-				v[k] = walk(x)
-			}
-		case []any:
-			for i, x := range v {
-				v[i] = walk(x)
+		// Abandoned, the branch's run gives back its links: CODE-3 is
+		// requested again, and New, which nothing requested, unlinked.
+		r := runCLIApp(t, nil, configure, planEnv, "run", "abandon", "--branch", target.branch)
+		for _, want := range []string{
+			"Link #", " to " + made + " / " + target.code + "-3, which only the branch held, was requested again.\n",
+			" to " + made + ", which only the branch held, was removed, since nothing requested it.\n",
+		} {
+			if r.code != exitOK || !strings.Contains(r.stdout, want) {
+				t.Errorf("run abandon: exit code %d, printed\n%s\nwant it to hold %q\nstderr: %s", r.code, r.stdout, want, r.stderr)
 			}
 		}
-		return v
 	}
-	out, err := json.Marshal(walk(v))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
 }
 
 // TestPlanAgainstNetBox plans in the NetBox TestMain started, as a person

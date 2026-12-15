@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -30,6 +32,17 @@ type app struct {
 	// acting, in place of the operating system user (by). Only tests set
 	// it.
 	whoami func() (audit.By, error)
+
+	// stopApply, if set, stands for interrupts to apply: closing it stops
+	// an apply before its next write, as the first interrupt does. Only
+	// tests set it.
+	stopApply chan struct{}
+	// interrupts, if set, is the channel apply hears the process's
+	// interrupts on, which a test can send to as well. Only tests set it.
+	interrupts chan os.Signal
+	// settleSleep, if set, stands for apply's waits before it reads NetBox
+	// to settle a write, taking how long it would wait. Only tests set it.
+	settleSleep func(ctx context.Context, d time.Duration) error
 
 	// Set by loadConfig.
 	logger    *slog.Logger
@@ -79,7 +92,7 @@ effective settings and where each came from.`,
 	root.SetErr(a.stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	config.RegisterFlags(root.PersistentFlags())
-	root.AddCommand(newVersionCommand(), newConfigCommand(a), newNetBoxCommand(a), newSourceCommand(a), newMigrateCommand(a), newListCommand(a), newCompareCommand(a), newImportCommand(a), newFollowCommand(a), newUnlinkCommand(a), newLinksCommand(a), newPlanCommand(a), newRunCommand(a), newAuditCommand(a))
+	root.AddCommand(newVersionCommand(), newConfigCommand(a), newNetBoxCommand(a), newSourceCommand(a), newMigrateCommand(a), newListCommand(a), newCompareCommand(a), newImportCommand(a), newFollowCommand(a), newUnlinkCommand(a), newLinksCommand(a), newPlanCommand(a), newApplyCommand(a), newRunCommand(a), newHistoryCommand(a), newAuditCommand(a))
 	root.SetHelpCommand(newHelpCommand())
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()

@@ -76,23 +76,30 @@ func fetchedSourceState(ctx context.Context, q *postgresdb.Queries, f store.Fetc
 
 // insertEvents records events, as PrepareEvent returns them, at one time.
 func insertEvents(ctx context.Context, q *postgresdb.Queries, events []audit.Event) error {
+	_, err := insertEventIDs(ctx, q, events)
+	return err
+}
+
+// insertEventIDs is insertEvents, returning the events' IDs.
+func insertEventIDs(ctx context.Context, q *postgresdb.Queries, events []audit.Event) ([]int64, error) {
+	ids := make([]int64, 0, len(events))
 	at := pgtype.Timestamptz{Time: time.Now().UTC().Truncate(time.Microsecond), Valid: true}
 	for _, e := range events {
 		e, err := store.PrepareEvent(e)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if e.Completes > 0 {
 			started, err := q.GetStartedEvent(ctx, e.Completes)
 			found := !errors.Is(err, pgx.ErrNoRows)
 			if err != nil && found {
-				return fmt.Errorf("read audit event %d: %w", e.Completes, err)
+				return nil, fmt.Errorf("read audit event %d: %w", e.Completes, err)
 			}
 			if err := store.CheckCompletion(e, found, audit.Action(started.Action), audit.Result(started.Result)); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		if err := q.InsertAuditEvent(ctx, postgresdb.InsertAuditEventParams{
+		id, err := q.InsertAuditEvent(ctx, postgresdb.InsertAuditEventParams{
 			OccurredAt:    at,
 			ActorKind:     string(e.Actor.Kind),
 			Actor:         e.Actor.Name,
@@ -116,11 +123,13 @@ func insertEvents(ctx context.Context, q *postgresdb.Queries, events []audit.Eve
 			RunID:         nullInt8(e.RunID),
 			PlanID:        nullInt8(e.PlanID),
 			ChangeRef:     nullText(e.ChangeRef),
-		}); err != nil {
-			return fmt.Errorf("record audit event %s: %w", e.Action, err)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("record audit event %s: %w", e.Action, err)
 		}
+		ids = append(ids, id)
 	}
-	return nil
+	return ids, nil
 }
 
 // RecordEvents records audit events in one transaction.
