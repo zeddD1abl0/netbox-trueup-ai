@@ -85,6 +85,7 @@ func TestEveryEnvironmentVariableSetsItsSetting(t *testing.T) {
 		"netbox.max_response_size": "64MiB",
 		"netbox.branching":         "true",
 		"netbox.protect_main":      "false",
+		"netbox.manage_branches":   "true",
 		"sources":                  `[{"name":"lib","kind":"git","url":"https://example.com/lib.git","format":"devicetype-library"}]`,
 	}
 	for _, s := range settings {
@@ -129,7 +130,7 @@ func TestRegisterFlags(t *testing.T) {
 	got := strings.Join(names, " ")
 	// pflag lists flags sorted. Secrets have only their _file flag.
 	want := "config data-dir database-url-file log-format log-level netbox-branching netbox-ca-bundle " +
-		"netbox-max-requests netbox-max-response-size netbox-protect-main netbox-retries netbox-timeout " +
+		"netbox-manage-branches netbox-max-requests netbox-max-response-size netbox-protect-main netbox-retries netbox-timeout " +
 		"netbox-token-file netbox-url"
 	if got != want {
 		t.Errorf("flags = %q, want %q", got, want)

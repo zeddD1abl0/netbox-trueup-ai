@@ -38,15 +38,16 @@ An architecture decision record (ADR) captures one significant decision: the pro
 | [0030](0030-compare-what-netbox-has-by-default.md) | Compare what NetBox has by default, matching definitions by their unique values first | Accepted; links and requests join the default scope in [0038](0038-compare-linked-objects-by-id.md) |
 | [0031](0031-merge-routine-dependabot-updates-automatically.md) | Merge Dependabot's patch and minor updates of Go modules and test databases automatically, once every required check passes | Accepted |
 | [0032](0032-compare-definitions-across-sources-as-objects.md) | Compare definitions across sources as objects, merged from each definition's own comparison | Accepted; in an object a link claims, only its primary manages rows since [0038](0038-compare-linked-objects-by-id.md) |
-| [0033](0033-runs-against-main-or-a-chosen-branch.md) | Sync against main or a chosen NetBox branch, with branches turned on by settings, and leave merging to people | Accepted; the test NetBox stands in for neither a refused merge nor a protected main since [0035](0035-test-against-netbox-with-and-without-branching.md) |
+| [0033](0033-runs-against-main-or-a-chosen-branch.md) | Sync against main or a chosen NetBox branch, with branches turned on by settings, and leave merging to people | Accepted; the test NetBox stands in for neither a refused merge nor a protected main since [0035](0035-test-against-netbox-with-and-without-branching.md); TrueUp creates branches but never deletes one, and an archived branch was merged, in [0042](0042-follow-a-runs-branch-and-create-branches.md) |
 | [0034](0034-audit-what-changes-what-trueup-manages.md) | Audit what changes what TrueUp manages, as the operating system user at the command line, in the change's own transaction | Accepted |
 | [0035](0035-test-against-netbox-with-and-without-branching.md) | Test against NetBox with and without netbox-branching, from one Compose file, with the plugin pinned by hash into an image built locally | Accepted |
-| [0036](0036-read-netbox-through-a-branch-named-on-the-command-line.md) | Read NetBox through a branch named on the command line, and keep a comparison for each target | Accepted |
+| [0036](0036-read-netbox-through-a-branch-named-on-the-command-line.md) | Read NetBox through a branch named on the command line, and keep a comparison for each target | Accepted; comparisons of a branch that has ended are removed when it is followed, in [0042](0042-follow-a-runs-branch-and-create-branches.md) |
 | [0037](0037-link-each-netbox-object-once-for-every-target.md) | Link each NetBox object once, for every target, to the file its primary definition is in | Accepted |
 | [0038](0038-compare-linked-objects-by-id.md) | Compare linked objects with their NetBox objects by ID, as their links claim them | Accepted |
 | [0039](0039-write-to-netbox-once.md) | Write to NetBox once, and say whether NetBox refused the write or may have made it | Accepted |
 | [0040](0040-plan-in-runs-against-main-or-a-branch.md) | Plan in runs against main or a branch | Accepted |
-| [0041](0041-apply-plans-once-and-recover-by-reading-netbox.md) | Apply plans once, and recover by reading NetBox | Accepted |
+| [0041](0041-apply-plans-once-and-recover-by-reading-netbox.md) | Apply plans once, and recover by reading NetBox | Accepted; `run abandon`'s events of links given back name the plan that made each, in [0042](0042-follow-a-runs-branch-and-create-branches.md) |
+| [0042](0042-follow-a-runs-branch-and-create-branches.md) | Follow what becomes of a run's branch, and create branches where branch management is on | Accepted |
 
 ## When to write one
 

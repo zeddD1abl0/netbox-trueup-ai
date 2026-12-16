@@ -180,6 +180,17 @@ var settings = []setting{
 		},
 	},
 	{
+		// After netbox.branching, which its warning reads.
+		key: "netbox.manage_branches", kind: kindBool, flag: true, def: "false",
+		usage: "with branching on, let `netbox branches create` create branches; given alone, true",
+		apply: func(ld *loader, st *Settings, r resolved) {
+			st.NetBox.ManageBranches = r.str == "true"
+			if r.origin != OriginDefault && st.NetBox.ManageBranches && !st.NetBox.Branching {
+				ld.warn(r.key, "netbox.manage_branches has no effect while netbox.branching is off: TrueUp creates no branches")
+			}
+		},
+	},
+	{
 		key: "sources", kind: kindSources,
 		apply: func(ld *loader, st *Settings, r resolved) { st.Sources = ld.sources(r) },
 	},

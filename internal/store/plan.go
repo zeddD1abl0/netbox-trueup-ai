@@ -85,6 +85,9 @@ type Run struct {
 	// Plans are its plans, oldest first, without what each holds: Runs
 	// gives them.
 	Plans []PlanSummary
+	// Branch is its branch as TrueUp records it now, which Runs, Writes,
+	// RecordPlan and EndRun give, or nil for main.
+	Branch *RecordedBranch
 }
 
 // PlanSummary is a plan without what it holds.
@@ -195,6 +198,9 @@ type PlanRecorded struct {
 	// run's plan it superseded, or 0.
 	PlanID     int64
 	Superseded int64
+	// Restored is the branch's record before the plan, when it was recorded
+	// deleted and is open again (RunTarget), or nil.
+	Restored *RecordedBranch
 }
 
 // RunEnd chooses a run to finish or abandon: by its ID, of the NetBox
@@ -387,13 +393,16 @@ func CheckLinks(read, current []Link) error {
 
 // RunEvent is the event of a run started, finished or abandoned, with the
 // plans it closed or abandoned, if any.
-func RunEvent(by audit.By, action audit.Action, run Run, planID int64, changeRef string, plans []int64) (audit.Event, error) {
+func RunEvent(by audit.By, action audit.Action, run Run, planID int64, changeRef string, plans []int64, reason string) (audit.Event, error) {
 	details := map[string]any{"target": targetDetails(run.Target)}
 	if action != audit.RunStarted {
 		if plans == nil {
 			plans = []int64{}
 		}
 		details["plans"] = plans
+	}
+	if reason != "" {
+		details["reason"] = reason
 	}
 	raw, err := json.Marshal(details)
 	if err != nil {

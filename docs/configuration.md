@@ -95,6 +95,7 @@ A setting's environment variable is `TRUEUP_` followed by its key in upper case,
 | `netbox.max_response_size` | `TRUEUP_NETBOX_MAX_RESPONSE_SIZE` | `--netbox-max-response-size` | `32MiB` | The most TrueUp reads of one answer from NetBox: a number of bytes, or one with `KiB`, `MiB` or `GiB`, from `1MiB` to `1GiB`. A larger answer is an error. |
 | `netbox.branching` | `TRUEUP_NETBOX_BRANCHING` | `--netbox-branching` | `false` | Whether TrueUp works with NetBox's branches, from the netbox-branching plugin. Off, every run reads and writes main, and nothing asks about branches. See [Branches](#branches). |
 | `netbox.protect_main` | `TRUEUP_NETBOX_PROTECT_MAIN` | `--netbox-protect-main` | `true` | With `netbox.branching` on, keeps runs out of main: they target branches only. Off, a run may target main or a branch. It has no effect while `netbox.branching` is off, and setting it then is a warning. |
+| `netbox.manage_branches` | `TRUEUP_NETBOX_MANAGE_BRANCHES` | `--netbox-manage-branches` | `false` | With `netbox.branching` on, lets `netbox branches create` create branches in NetBox: branch management. Off, TrueUp uses the branches people create in NetBox, and creates none. It has no effect while `netbox.branching` is off, and setting it then is a warning. See [Branches](#branches). |
 | `sources` | `TRUEUP_SOURCES`, as JSON | none | none | The sources to read definitions from. See below. |
 
 ### Sources
@@ -159,13 +160,16 @@ dcim.consoleporttemplate        /api/dcim/console-port-templates/         no    
 
 ### Branches
 
-NetBox's branches come from [netbox-branching](https://github.com/netboxlabs/netbox-branching), NetBox Labs' plugin, 1.2.x for NetBox 4.7. Two settings decide how TrueUp uses them ([ADR 0033](adr/0033-runs-against-main-or-a-chosen-branch.md), [ADR 0036](adr/0036-read-netbox-through-a-branch-named-on-the-command-line.md)):
+NetBox's branches come from [netbox-branching](https://github.com/netboxlabs/netbox-branching), NetBox Labs' plugin, 1.2.x for NetBox 4.7. Three settings decide how TrueUp uses them ([ADR 0033](adr/0033-runs-against-main-or-a-chosen-branch.md), [ADR 0036](adr/0036-read-netbox-through-a-branch-named-on-the-command-line.md), [ADR 0042](adr/0042-follow-a-runs-branch-and-create-branches.md)):
 
 ```yaml
 netbox:
-  branching: true     # off by default: every run reads and writes main
-  protect_main: true  # on by default: with branching on, runs use branches only
+  branching: true        # off by default: every run reads and writes main
+  protect_main: true     # on by default: with branching on, runs use branches only
+  manage_branches: false # off by default: TrueUp uses branches, and creates none
 ```
+
+Branching and branch management are two features. *Branching* uses branches: choosing one that is ready, comparing, planning and applying in it, and following what people do to it in NetBox. *Branch management* adds creating branches. So one person, a moderator, can create branches, in NetBox or with a TrueUp whose `manage_branches` is on and whose token may add branches, and others use them, with `manage_branches` off and tokens that may not. NetBox enforces the split, through the token's permissions: the setting only turns the command on.
 
 - **Detection.** When TrueUp connects, it reads the plugins NetBox lists in `/api/status/`. With `netbox.branching` on, NetBox must have netbox-branching 1.2.x, or every command that reads NetBox fails. With it off, NetBox having netbox-branching is a warning: branches are there, but TrueUp reads and writes main only.
 - **Main.** With `netbox.protect_main` on, runs target branches only, and `netbox branches` doesn't list main. Comparing still reads main: `compare` without `--branch` compares with main, which is how to see what a merged branch brought.
@@ -174,7 +178,9 @@ netbox:
 - **The token.** Finding a branch by its name, and listing branches, needs the view permission on `netbox_branching.branch`, which `netbox check` checks with branching on. A permission with constraints doesn't limit the branches the token sees: netbox-branching's list doesn't apply them. Reading and writing objects through a branch needs the same permissions as in main.
 - **Types a branch holds.** netbox-branching writes a model its `exempt_models` setting names to main, even in a branch, against its own advice for a model related to branched ones. Before TrueUp writes in a branch, it reads the models netbox-branching branches, and refuses to write a type the branch doesn't hold, or whose nested models it doesn't hold: a front port template's mappings to rear ports are `dcim.porttemplatemapping`, which NetBox writes with it. `netbox check --branch` reports such a type, with `no` in its IN BRANCH column, or `branched: false` in JSON with the models the branch lacks in `unbranched`, and exits with 5.
   netbox-branching lists the models NetBox recorded as branchable when it last ran `manage.py migrate`, but sends each write where `exempt_models` says now. After changing `exempt_models`, run `manage.py migrate` before trusting `netbox check --branch`: it updates the list even when there are no migrations to apply. NetBox's `upgrade.sh` runs it, but netbox-docker's image runs it only when migrations are pending.
-- **TrueUp's own branches.** Nothing in TrueUp creates, changes, merges or deletes a branch yet.
+- **Following.** The commands that connect to NetBox and act on TrueUp's records (`compare`, `import`, `follow`, `plan`, `apply`, `netbox branches` and `netbox branches create`) first follow what became of the branches TrueUp records: those it ran in or created, and those it holds comparisons of. A branch merged or archived, or deleted, is read in main by the IDs of the objects only it held: each whose object main has serves every target from then on, and each main hasn't got is given back, as abandoning a run gives it back. Its open run is finished if it was merged, abandoned otherwise, and its comparisons removed. A merge reverted is recorded, and its links stay: main's comparisons report them missing until the branch is merged again. Each change is audited. Following reads NetBox's list of branches only when TrueUp records one, and main only for a branch that ended. What can't be followed, as when the list can't be read, a plan of the NetBox is being applied, or its apply was interrupted, is a warning, and the command goes on; `netbox branches` exits with 5 then.
+- **Creating branches.** With `netbox.manage_branches` on, `netbox branches create NAME` creates a branch and waits until it is ready, then `plan --branch NAME` plans in it. It needs the add permission on `netbox_branching.branch` and a write-enabled token; `netbox check` checks both. A branch NetBox refuses, as for `max_branches`, creates nothing. Its description says TrueUp created it, and for whom.
+- **Deleting branches.** TrueUp never deletes a branch, nor merges one: people do, in NetBox. Branches TrueUp creates stay until someone deletes them there; TrueUp follows the deletion.
 
 ## Fetching sources
 

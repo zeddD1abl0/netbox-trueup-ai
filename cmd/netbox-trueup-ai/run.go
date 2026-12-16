@@ -167,7 +167,7 @@ func writeRunListText(w io.Writer, r runListJSON) error {
 	}
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "RUN\tSTATE\tTARGET\tSTARTED\tENDED\tBY\tPLANS")
+	_, _ = fmt.Fprintln(tw, "RUN\tSTATE\tTARGET\tBRANCH\tSTARTED\tENDED\tBY\tPLANS")
 	for _, run := range r.Runs {
 		ended, by := "-", "-"
 		if run.EndedAt != nil {
@@ -180,8 +180,12 @@ func writeRunListText(w io.Writer, r runListJSON) error {
 		for _, p := range run.Plans {
 			plans = append(plans, fmt.Sprintf("%d %s", p.ID, p.State))
 		}
-		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", run.ID, run.State, runTargetText(run.NetBox.URL, run.NetBox.Branch),
-			run.StartedAt.Format(time.RFC3339), ended, by, strings.Join(plans, ", "))
+		branch := "-"
+		if run.NetBox.Branch != nil {
+			branch = branchStateText(run.NetBox.Branch)
+		}
+		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", run.ID, run.State, runTargetText(run.NetBox.URL, run.NetBox.Branch.ref()),
+			branch, run.StartedAt.Format(time.RFC3339), ended, by, strings.Join(plans, ", "))
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("write output: %w", err)
@@ -348,7 +352,7 @@ func planResultOf(run store.Run, p store.Plan) (planResultJSON, error) {
 	r := runJSONOf(run)
 	j := planJSON{
 		ID: &p.ID, State: p.State, Change: optional(p.ChangeRef), BuiltAt: p.BuiltAt.UTC(), Release: p.Release,
-		NetBox:  compareNetBoxJSON{URL: run.NetBoxURL, Version: p.NetBoxVersion, Branch: r.NetBox.Branch},
+		NetBox:  compareNetBoxJSON{URL: run.NetBoxURL, Version: p.NetBoxVersion, Branch: r.NetBox.Branch.ref()},
 		Sources: []planSourceJSON{},
 	}
 	var report planReportJSON
@@ -438,7 +442,7 @@ Exit codes:
 			if out == outputJSON {
 				return writeJSON(cmd.OutOrStdout(), result)
 			}
-			text := fmt.Sprintf("%s run %d: %s", did, result.Run.ID, runTargetText(result.Run.NetBox.URL, result.Run.NetBox.Branch))
+			text := fmt.Sprintf("%s run %d: %s", did, result.Run.ID, runTargetText(result.Run.NetBox.URL, result.Run.NetBox.Branch.ref()))
 			switch {
 			case len(result.Plans) == 0:
 				text += "; it had no plan ready.\n"

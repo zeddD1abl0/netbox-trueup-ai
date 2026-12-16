@@ -937,7 +937,8 @@ func TestApplyInABranch(t *testing.T) {
 	}
 
 	out := runApplyJSON(t, configure, env, exitOK, "apply", "1")
-	lab := &branchRefJSON{ID: 1, Name: "lab", SchemaID: "abcd1234"}
+	open := store.BranchOpen
+	lab := &runBranchJSON{ID: 1, Name: "lab", SchemaID: "abcd1234", State: &open}
 	if !out.OK || out.Plan.State != store.PlanApplied || !cmp.Equal(out.Plan.Target.Branch, lab) || out.Counts[store.OpSucceeded] != 20 {
 		t.Errorf("apply 1 = %+v", out)
 	}

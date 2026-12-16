@@ -68,6 +68,25 @@ type compareNetBox struct {
 	allowOptions        bool
 	cantAdd, cantChange []string
 
+	// With createBranches set, NetBox creates branches, new, each read of
+	// one by its ID moving it on, to provisioning then ready; onCreate, if
+	// set, answers a create instead when it returns true. branchesFail, if
+	// set, is the status NetBox answers the list of branches with.
+	// provisionedAs, if set, is the status provisioning ends in, in place
+	// of ready.
+	createBranches bool
+	onCreate       func(name string) (status int, answer any, ok bool)
+	branchesFail   int
+	provisionedAs  string
+	// unlisted are the schema IDs of branches the list of branches leaves
+	// out, unless it is asked for a name, as a list cut short by a branch
+	// created or deleted while it was read can; with unlistedOnce set, only
+	// the first list does. byID, if set, answers a read of a branch by its
+	// ID instead when it returns true.
+	unlisted     map[string]bool
+	unlistedOnce bool
+	byID         func(id int) (status int, answer any, ok bool)
+
 	// With writes set, NetBox takes creates and updates, as write makes
 	// them, each recorded in written; refuseWrite, if set, answers a write
 	// instead when it returns true.
@@ -117,6 +136,72 @@ func (f *compareNetBox) setBranchStatus(schemaID, status string) {
 	}
 }
 
+// createBranch creates a branch, as netbox-branching's API does: new, owned
+// by the token's user, with a name no other branch has.
+func (f *compareNetBox) createBranch(t *testing.T, r *http.Request, header string) (int, any) {
+	t.Helper()
+	var body struct {
+		Name             string `json:"name"`
+		Description      string `json:"description"`
+		ChangelogMessage string `json:"changelog_message"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		t.Errorf("POST branches sent: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.written = append(f.written, fakeWrite{Method: r.Method, Path: r.URL.Path, Branch: header, Body: body.Name + " / " + body.Description + " / " + body.ChangelogMessage})
+	if f.onCreate != nil {
+		if status, v, ok := f.onCreate(body.Name); ok {
+			return status, v
+		}
+	}
+	for _, b := range f.branches {
+		if b["name"] == body.Name {
+			return http.StatusBadRequest, map[string]any{"name": []string{"Branch with this name already exists."}}
+		}
+	}
+	id := len(f.branches) + 100
+	b := nbBranch(id, body.Name, fmt.Sprintf("new%05d", id), "new")
+	b["owner"], b["description"], b["last_sync"] = map[string]any{"id": 2, "username": "trueup"}, body.Description, nil
+	f.branches = append(f.branches, b)
+	return http.StatusCreated, maps.Clone(b)
+}
+
+// mergeLab merges branch lab, the one branch whose objects the fake holds,
+// as netbox-branching does: main gets the objects the branch created, with
+// their IDs, and the branch is merged.
+func (f *compareNetBox) mergeLab() {
+	const schemaID = "abcd1234"
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	has := func(list []map[string]any, o map[string]any) bool {
+		return slices.ContainsFunc(list, func(m map[string]any) bool { return m["id"] == o["id"] })
+	}
+	for _, o := range f.branchManufacturers {
+		if !has(f.manufacturers, o) {
+			f.manufacturers = append(f.manufacturers, o)
+		}
+	}
+	for _, o := range f.branchDeviceTypes {
+		if !has(f.deviceTypes, o) {
+			f.deviceTypes = append(f.deviceTypes, o)
+		}
+	}
+	for _, b := range f.branches {
+		if b["schema_id"] == schemaID {
+			b["status"], b["merged_time"], b["merged_by"] = choice("merged"), "2026-12-15T01:02:03.456789Z", map[string]any{"id": 1, "username": "alice"}
+		}
+	}
+}
+
+// deleteBranch deletes a branch, as a person does in NetBox.
+func (f *compareNetBox) deleteBranch(schemaID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.branches = slices.DeleteFunc(f.branches, func(b map[string]any) bool { return b["schema_id"] == schemaID })
+}
+
 // branchStatus returns the status of the branch with schemaID, or "" if there
 // is none. f.mu must be held.
 func (f *compareNetBox) branchStatus(schemaID string) string {
@@ -146,8 +231,9 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		options := r.Method == http.MethodOptions && f.allowOptions
-		writing := f.writes && (r.Method == http.MethodPost || r.Method == http.MethodPatch)
-		if r.Method != http.MethodGet && !options && !writing {
+		creating := f.createBranches && r.Method == http.MethodPost && r.URL.Path == "/api/plugins/branching/branches/"
+		writing := f.writes && (r.Method == http.MethodPost || r.Method == http.MethodPatch) && !creating
+		if r.Method != http.MethodGet && !options && !writing && !creating {
 			t.Errorf("compare sent %s %s", r.Method, r.URL.Path)
 		}
 		answer := func(status int, v any) {
@@ -196,6 +282,10 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 		case r.Header.Get("Authorization") != "Bearer "+checkToken:
 			answer(http.StatusForbidden, map[string]any{"detail": "Invalid v2 token"})
 			return
+		case creating:
+			status, v := f.createBranch(t, r, header)
+			answer(status, v)
+			return
 		case writing:
 			status, v, etag := f.write(t, r, header)
 			if etag != "" {
@@ -220,8 +310,11 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 			answer(http.StatusOK, map[string]any{"username": "trueup"})
 			return
 		case options:
-			if !strings.HasPrefix(r.URL.Path, "/api/dcim/") {
+			if !strings.HasPrefix(r.URL.Path, "/api/dcim/") && r.URL.Path != "/api/plugins/branching/branches/" {
 				t.Errorf("netbox check sent OPTIONS %s", r.URL.Path)
+			}
+			if inBranch && !strings.HasPrefix(r.URL.Path, "/api/dcim/") {
+				t.Errorf("netbox check sent OPTIONS %s in branch %s", r.URL.Path, header)
 			}
 			answer(http.StatusOK, optionsAnswer(r.URL.Path, f.cantAdd, f.cantChange))
 			return
@@ -261,12 +354,61 @@ func newCompareNetBox(t *testing.T, manufacturers, deviceTypes []map[string]any,
 					objects = append(objects, o)
 				}
 			}
+		case strings.HasPrefix(r.URL.Path, "/api/plugins/branching/branches/") && r.URL.Path != "/api/plugins/branching/branches/" && f.plugins != nil:
+			// A branch by its ID, which reading moves on while it is
+			// provisioned.
+			id, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/plugins/branching/branches/"), "/"))
+			f.mu.Lock()
+			if f.byID != nil && err == nil {
+				if status, v, ok := f.byID(id); ok {
+					f.mu.Unlock()
+					answer(status, v)
+					return
+				}
+			}
+			var found map[string]any
+			for _, b := range f.branches {
+				if b["id"] == id && err == nil {
+					found = b
+				}
+			}
+			if found != nil {
+				switch f.branchStatus(fmt.Sprint(found["schema_id"])) {
+				case "new":
+					found["status"] = choice("provisioning")
+				case "provisioning":
+					to := "ready"
+					if f.provisionedAs != "" {
+						to = f.provisionedAs
+					}
+					found["status"] = choice(to)
+				}
+				found = maps.Clone(found)
+			}
+			f.mu.Unlock()
+			if found == nil {
+				answer(http.StatusNotFound, map[string]any{"detail": "No Branch matches the given query."})
+			} else {
+				answer(http.StatusOK, found)
+			}
+			return
+		case r.URL.Path == "/api/plugins/branching/branches/" && f.plugins != nil && f.branchesFail != 0:
+			answer(f.branchesFail, map[string]any{"detail": "Server error"})
+			return
 		case r.URL.Path == "/api/plugins/branching/branches/" && f.plugins != nil:
 			f.mu.Lock()
+			left := false
 			for _, b := range f.branches {
-				if names, ok := q["name"]; !ok || slices.Contains(names, b["name"].(string)) { //nolint:forcetypeassert // the fake's own branches
+				names, named := q["name"]
+				switch {
+				case !named && f.unlisted[fmt.Sprint(b["schema_id"])]:
+					left = true
+				case !named || slices.Contains(names, b["name"].(string)): //nolint:forcetypeassert // the fake's own branches
 					objects = append(objects, maps.Clone(b))
 				}
+			}
+			if left && f.unlistedOnce {
+				f.unlisted = nil
 			}
 			f.mu.Unlock()
 		case r.URL.Path == "/api/dcim/device-types/":

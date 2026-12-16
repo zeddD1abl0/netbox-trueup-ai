@@ -9,7 +9,9 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -21,7 +23,12 @@ const SupportedBranching = "1.2"
 // Branch statuses that TrueUp tells apart. netbox-branching has eleven
 // (BranchStatusChoices in netbox_branching/choices.py, 1.2.4), and only a
 // ready branch can be used: its middleware refuses a request in any other.
-const BranchReady = "ready"
+// A branch is new when created, and provisioning while its schema is made.
+const (
+	BranchReady        = "ready"
+	BranchNew          = "new"
+	BranchProvisioning = "provisioning"
+)
 
 const (
 	// branchingPlugin is netbox-branching's name in NetBox's list of
@@ -181,6 +188,13 @@ type Branch struct {
 	// LastSync is when the branch was last synchronized with main, or was
 	// provisioned, or zero if NetBox gave no time.
 	LastSync time.Time
+	// MergedTime is when the branch was merged, and MergedBy the user name of
+	// whoever merged it, or zero and empty: netbox-branching sets them when
+	// it merges a branch, keeps them when it archives one, and clears them
+	// when it reverts one (Branch.merge and Branch.revert in
+	// netbox_branching/models/branches.py).
+	MergedTime time.Time
+	MergedBy   string
 }
 
 // Ready reports whether the branch can be used: netbox-branching's
@@ -200,7 +214,11 @@ type branchJSON struct {
 	Owner       *struct {
 		Username *string `json:"username"`
 	} `json:"owner"`
-	LastSync *string `json:"last_sync"`
+	LastSync   *string `json:"last_sync"`
+	MergedTime *string `json:"merged_time"`
+	MergedBy   *struct {
+		Username *string `json:"username"`
+	} `json:"merged_by"`
 }
 
 // readBranch reads one branch of a listing, whose id List has checked.
@@ -234,12 +252,22 @@ func (c *Client) readBranch(raw json.RawMessage) (Branch, error) {
 	if b.Owner != nil && b.Owner.Username != nil {
 		branch.Owner = cut(c.redact(*b.Owner.Username))
 	}
-	if b.LastSync != nil {
-		t, err := time.Parse(time.RFC3339Nano, *b.LastSync)
-		if err != nil {
-			return Branch{}, fmt.Errorf("NetBox sent branch #%d with a last_sync that isn't an RFC 3339 time: %q", id, cut(c.redact(*b.LastSync)))
+	for _, t := range []struct {
+		name string
+		from *string
+		to   *time.Time
+	}{{"last_sync", b.LastSync, &branch.LastSync}, {"merged_time", b.MergedTime, &branch.MergedTime}} {
+		if t.from == nil {
+			continue
 		}
-		branch.LastSync = t.UTC()
+		at, err := time.Parse(time.RFC3339Nano, *t.from)
+		if err != nil {
+			return Branch{}, fmt.Errorf("NetBox sent branch #%d with a %s that isn't an RFC 3339 time: %q", id, t.name, cut(c.redact(*t.from)))
+		}
+		*t.to = at.UTC()
+	}
+	if b.MergedBy != nil && b.MergedBy.Username != nil {
+		branch.MergedBy = cut(c.redact(*b.MergedBy.Username))
 	}
 	return branch, nil
 }
@@ -284,6 +312,120 @@ func (c *Client) FindBranch(ctx context.Context, name string) (Branch, error) {
 		return Branch{}, fmt.Errorf("GET %s: NetBox sent %d branches named %q, though names are unique", branchesPath, len(found), name)
 	}
 	return found[0], nil
+}
+
+// ErrBranchGone is returned, wrapped, by Branch when NetBox has no branch
+// with the ID given: someone deleted it.
+var ErrBranchGone = errors.New("NetBox has no branch with that ID")
+
+// Branch returns the branch with ID id, whatever its status, reading it by
+// its ID without the branch header. It returns an error wrapping
+// ErrBranchGone if NetBox answers 404, and one wrapping ErrBranchesDenied if
+// it refuses the token.
+func (c *Client) Branch(ctx context.Context, id int64) (Branch, error) {
+	if id <= 0 {
+		return Branch{}, fmt.Errorf("a branch's ID must be positive, not %d", id)
+	}
+	main := c.onMain()
+	path := branchesPath + strconv.FormatInt(id, 10) + "/"
+	var raw json.RawMessage
+	if _, err := main.getJSON(ctx, path, nil, &raw); err != nil {
+		if se, ok := errors.AsType[*StatusError](err); ok && se.StatusCode == http.StatusNotFound && se.FromNetBox() {
+			return Branch{}, fmt.Errorf("%w: #%d", ErrBranchGone, id)
+		}
+		if refusedByNetBox(err) {
+			return Branch{}, fmt.Errorf("%w: %w", ErrBranchesDenied, err)
+		}
+		return Branch{}, err
+	}
+	b, err := main.readBranch(raw)
+	if err != nil {
+		return Branch{}, fmt.Errorf("GET %s: %w", path, err)
+	}
+	if b.ID != id {
+		return Branch{}, fmt.Errorf("GET %s: NetBox answered with branch #%d", path, b.ID)
+	}
+	return b, nil
+}
+
+// CheckBranchName checks a name for a branch TrueUp creates: not empty, at
+// most the 100 characters netbox-branching allows, as NetBox counts them,
+// valid UTF-8, without white space at either end, which NetBox would trim
+// (REST framework's CharField), and, as a changelog message
+// (CheckChangelogMessage), without control characters, line or paragraph
+// separators or bidirectional controls, which would make it read otherwise
+// in NetBox and in TrueUp's output.
+func CheckBranchName(name string) error {
+	switch {
+	case name == "":
+		return errors.New("a branch's name can't be empty")
+	case !utf8.ValidString(name):
+		return errors.New("a branch's name must be valid UTF-8")
+	case utf8.RuneCountInString(name) > maxBranchName:
+		return fmt.Errorf("a branch's name is at most %d characters", maxBranchName)
+	case strings.TrimSpace(name) != name:
+		return errors.New("a branch's name can't start or end with white space, which NetBox would trim")
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control) {
+			return fmt.Errorf("a branch's name can't hold a control character, a line break or a bidirectional control, such as %U", r)
+		}
+	}
+	return nil
+}
+
+// maxBranchDescription is the longest description netbox-branching allows a
+// branch, in characters (Branch.description, from PrimaryModel in
+// netbox/netbox/models/__init__.py).
+const maxBranchDescription = 200
+
+// CreateBranch creates a branch named name, with a description, which is
+// its changelog message too, with POST to netbox-branching's branches, and
+// returns NetBox's answer for it, which is new, its owner the token's user,
+// and its provisioning queued (BranchSerializer.create and Branch.save in
+// netbox_branching), with the request ID NetBox gave. It never sends the
+// branch header. It is never retried. Any error is a *WriteError, whose
+// Outcome says whether NetBox may have created the branch; a name NetBox
+// has already, or a limit of branches reached, is Refused.
+func (c *Client) CreateBranch(ctx context.Context, name, description string) (Branch, string, error) {
+	main := c.onMain()
+	we := main.newWriteError(http.MethodPost, branchesPath, BranchType, 0, 1)
+	if err := CheckBranchName(name); err != nil {
+		return Branch{}, "", we.notSent(err)
+	}
+	if !utf8.ValidString(description) || utf8.RuneCountInString(description) > maxBranchDescription {
+		return Branch{}, "", we.notSent(fmt.Errorf("a branch's description is text of at most %d characters", maxBranchDescription))
+	}
+	fields, err := json.Marshal(map[string]string{"name": name, "description": description})
+	if err != nil {
+		return Branch{}, "", we.notSent(fmt.Errorf("encode the branch: %w", err))
+	}
+	body, err := writeBody(fields, description, false)
+	if err != nil {
+		return Branch{}, "", we.notSent(err)
+	}
+	if !main.writes {
+		return Branch{}, "", we.notSent(ErrWritesOff)
+	}
+	ans, err := main.write(ctx, we, call{method: http.MethodPost, path: branchesPath, body: body})
+	if err != nil {
+		return Branch{}, "", err
+	}
+	prefix := http.MethodPost + " " + branchesPath
+	if ans.status != http.StatusCreated {
+		return Branch{}, "", we.uncertain(fmt.Errorf("%s: NetBox answered %d %s, not 201 Created", prefix, ans.status, http.StatusText(ans.status)))
+	}
+	if err := main.checkSuccess(http.MethodPost, branchesPath, ans); err != nil {
+		return Branch{}, "", we.uncertain(err)
+	}
+	b, err := main.readBranch(ans.body)
+	if err != nil {
+		return Branch{}, "", we.uncertain(fmt.Errorf("%s: NetBox answered 201 Created, but %w", prefix, err))
+	}
+	if b.Name != name {
+		return Branch{}, "", we.uncertain(fmt.Errorf("%s: NetBox answered 201 Created for a branch named %q, not %q", prefix, b.Name, name))
+	}
+	return b, we.RequestID, nil
 }
 
 // listBranches lists the branches that query's filters match, without the

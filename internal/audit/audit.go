@@ -111,8 +111,27 @@ const (
 	ObjectCreated Action = "object.created"
 	ObjectUpdated Action = "object.updated"
 	// LinkReverted is a link to an object only a branch held, turned back
-	// into the request it was when the branch's run was abandoned.
+	// into the request it was when the branch's run was abandoned, or when
+	// the branch was merged or deleted without main holding the object.
 	LinkReverted Action = "link.reverted"
+	// LinkPromoted is a link to an object only a branch held that serves
+	// every target from now on, since main holds the object: the branch was
+	// merged (docs/adr/0042-follow-a-runs-branch-and-create-branches.md).
+	LinkPromoted Action = "link.promoted"
+	// BranchCreated is a branch TrueUp created in NetBox, a write recorded
+	// as started before it is sent and as completed once its result is
+	// known.
+	BranchCreated Action = "branch.created"
+	// BranchMerged, BranchReverted and BranchDeleted are what following
+	// found a person did in NetBox to a branch TrueUp ran in: merged it,
+	// reverted its merge, or deleted it.
+	BranchMerged   Action = "branch.merged"
+	BranchReverted Action = "branch.reverted"
+	BranchDeleted  Action = "branch.deleted"
+	// BranchRestored is a branch recorded deleted that a plan found in
+	// NetBox again, ready, and recorded open: NetBox answers alike for a
+	// branch deleted and one the token can't see.
+	BranchRestored Action = "branch.restored"
 )
 
 // Result is how an action ended. Its values are part of the CLI's JSON
@@ -238,9 +257,9 @@ func (r Result) Known() bool { return r == Succeeded || r == Failed || r == Star
 // Actions returns the actions this release records, sorted.
 func Actions() []Action {
 	return []Action{
-		LinkAdded, LinkPrimaryChanged, LinkRemoved, LinkReverted, ObjectCreated, ObjectUpdated, PlanApplied, PlanBuilt,
-		PlanRecovered, RequestAdded, RequestWithdrawn, RunAbandoned, RunFinished, RunStarted, SourceAdded, SourceNewVersion,
-		SourceReconfigured, SourceRemoved,
+		BranchCreated, BranchDeleted, BranchMerged, BranchRestored, BranchReverted, LinkAdded, LinkPrimaryChanged, LinkPromoted, LinkRemoved,
+		LinkReverted, ObjectCreated, ObjectUpdated, PlanApplied, PlanBuilt, PlanRecovered, RequestAdded, RequestWithdrawn,
+		RunAbandoned, RunFinished, RunStarted, SourceAdded, SourceNewVersion, SourceReconfigured, SourceRemoved,
 	}
 }
 

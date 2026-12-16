@@ -1,6 +1,7 @@
 package netboxtest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -449,5 +450,243 @@ func TestWaitForWorker(t *testing.T) {
 				t.Errorf("waitForWorker error = %v, which blames its own limit for the caller's deadline", err)
 			}
 		})
+	}
+}
+
+// actionNetBox is a fake NetBox that answers a merge or revert of branch 3
+// with job 8, the job's status with each of jobs in turn, then the last one
+// again, and branch 3's status with branch. It records each request.
+type actionNetBox struct {
+	actionAnswers
+
+	mu       sync.Mutex
+	reads    int
+	requests []string
+}
+
+// actionAnswers are what an actionNetBox answers.
+type actionAnswers struct {
+	action string // what POST to branch 3's action answers: a job, unless it is a status code
+	jobs   []string
+	branch string
+}
+
+func (f *actionNetBox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case r.Method == http.MethodPost && (r.URL.Path == branchesPath+"3/merge/" || r.URL.Path == branchesPath+"3/revert/"):
+		if code, err := strconv.Atoi(f.action); err == nil {
+			w.WriteHeader(code)
+			_, _ = fmt.Fprint(w, "Branch is not ready to merge.")
+			return
+		}
+		_, _ = fmt.Fprint(w, f.action)
+	case r.Method == http.MethodPost && r.URL.Path == branchesPath+"3/archive/":
+		_, _ = fmt.Fprintf(w, `{"id": 3, "status": {"value": %q}}`, f.branch)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/core/jobs/8/":
+		status := f.jobs[min(f.reads, len(f.jobs)-1)]
+		f.reads++
+		if code, err := strconv.Atoi(status); err == nil {
+			w.WriteHeader(code)
+			_, _ = fmt.Fprint(w, `{"detail": "not now"}`)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"id": 8, "status": {"value": %q}, "error": "boom"}`, status)
+	case r.Method == http.MethodGet && r.URL.Path == branchesPath+"3/":
+		_, _ = fmt.Fprintf(w, `{"id": 3, "status": {"value": %q}}`, f.branch)
+	case r.Method == http.MethodDelete && r.URL.Path == branchesPath+"3/":
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprint(w, `{"detail": "Not found."}`)
+	}
+}
+
+func TestBranchActions(t *testing.T) {
+	t.Parallel()
+	const job = `{"id": 8, "status": {"value": "pending"}}`
+	b := Branch{ID: 3, Name: "b", SchemaID: "abcd1234"}
+	tests := []struct {
+		name    string
+		fake    actionAnswers
+		profile Profile
+		branch  Branch
+		alive   func(context.Context) error
+		call    func(ctx context.Context, nb *NetBox, b Branch, alive func(context.Context) error) error
+		want    string // in the error; "" for none
+		sent    []string
+	}{
+		{
+			name: "merged",
+			fake: actionAnswers{action: job, jobs: []string{"pending", "running", "503", "completed"}, branch: "merged"},
+			call: merge,
+			sent: []string{"POST " + branchesPath + "3/merge/", "GET /api/core/jobs/8/", "GET /api/core/jobs/8/", "GET /api/core/jobs/8/", "GET /api/core/jobs/8/", "GET " + branchesPath + "3/"},
+		},
+		{
+			name: "reverted",
+			fake: actionAnswers{action: job, jobs: []string{"completed"}, branch: "ready"},
+			call: revert,
+			sent: []string{"POST " + branchesPath + "3/revert/", "GET /api/core/jobs/8/", "GET " + branchesPath + "3/"},
+		},
+		{
+			name: "merge refused",
+			fake: actionAnswers{action: "400"},
+			call: merge,
+			want: `merge branch "b": POST /api/plugins/branching/branches/3/merge/: NetBox answered 400`,
+		},
+		{
+			name: "no job",
+			fake: actionAnswers{action: `{"status": {"value": "pending"}}`},
+			call: merge,
+			want: `merge branch "b": NetBox's answer names no job`,
+		},
+		{
+			name: "job errored",
+			fake: actionAnswers{action: job, jobs: []string{"running", "errored"}, branch: "ready"},
+			call: merge,
+			want: `merge branch "b": its job 8 is "errored", with the error "boom"`,
+		},
+		{
+			name: "job without a status",
+			fake: actionAnswers{action: job, jobs: []string{""}},
+			call: merge,
+			want: "NetBox's answer about job 8 has no status",
+		},
+		{
+			name: "job unreadable",
+			fake: actionAnswers{action: job, jobs: []string{"403"}},
+			call: merge,
+			want: "GET /api/core/jobs/8/: NetBox answered 403",
+		},
+		{
+			name: "completed, but not merged",
+			fake: actionAnswers{action: job, jobs: []string{"completed"}, branch: "ready"},
+			call: merge,
+			want: `merge branch "b": its job completed, but the branch is "ready", not merged`,
+		},
+		{
+			name:  "worker stopped",
+			fake:  actionAnswers{action: job, jobs: []string{"pending"}},
+			alive: func(context.Context) error { return errors.New("the worker has stopped") },
+			call:  merge,
+			want:  `merge branch "b": the worker has stopped`,
+		},
+		{
+			name:    "stock",
+			profile: Stock,
+			call:    merge,
+			want:    "runs the stock profile, which has no netbox-branching",
+		},
+		{
+			name:   "no branch",
+			branch: Branch{Name: "b"},
+			call:   revert,
+			want:   `revert branch "b": the branch has no ID`,
+		},
+		{
+			name: "archived",
+			fake: actionAnswers{branch: "archived"},
+			call: archive,
+			sent: []string{"POST " + branchesPath + "3/archive/"},
+		},
+		{
+			name: "archive answered otherwise",
+			fake: actionAnswers{branch: "merged"},
+			call: archive,
+			want: `archive branch "b": NetBox answered that it is "merged", not archived`,
+		},
+		{
+			name: "deleted",
+			call: remove,
+			sent: []string{"DELETE " + branchesPath + "3/"},
+		},
+		{
+			name:   "delete unknown",
+			branch: Branch{ID: 4, Name: "c"},
+			call:   remove,
+			want:   `delete branch "c": DELETE /api/plugins/branching/branches/4/: NetBox answered 404`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := &actionNetBox{actionAnswers: tt.fake}
+			srv := httptest.NewServer(f)
+			t.Cleanup(srv.Close)
+			nb := &NetBox{URL: srv.URL, Token: config.NewSecret(testToken), Profile: cmp.Or(tt.profile, Branching)}
+			br := b
+			if tt.branch != (Branch{}) {
+				br = tt.branch
+			}
+			check := tt.alive
+			if check == nil {
+				check = alive
+			}
+			err := tt.call(t.Context(), nb, br, check)
+			switch {
+			case tt.want == "" && err != nil:
+				t.Fatalf("error: %v", err)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Fatalf("error = %v, want it to contain %q", err, tt.want)
+			}
+			if tt.sent != nil && strings.Join(f.requests, "|") != strings.Join(tt.sent, "|") {
+				t.Errorf("requests = %q, want %q", f.requests, tt.sent)
+			}
+			if tt.profile == Stock && len(f.requests) != 0 {
+				t.Errorf("sent %q to a stock NetBox, want nothing", f.requests)
+			}
+		})
+	}
+}
+
+func merge(ctx context.Context, nb *NetBox, b Branch, alive func(context.Context) error) error {
+	return nb.branchJob(ctx, b, "merge", "merged", alive)
+}
+
+func revert(ctx context.Context, nb *NetBox, b Branch, alive func(context.Context) error) error {
+	return nb.branchJob(ctx, b, "revert", "ready", alive)
+}
+
+func archive(ctx context.Context, nb *NetBox, b Branch, _ func(context.Context) error) error {
+	return nb.ArchiveBranch(ctx, b)
+}
+
+func remove(ctx context.Context, nb *NetBox, b Branch, _ func(context.Context) error) error {
+	return nb.DeleteBranch(ctx, b)
+}
+
+func TestWaitForJobRunsOut(t *testing.T) {
+	t.Parallel()
+	f := &actionNetBox{actionAnswers: actionAnswers{jobs: []string{"503"}}}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	nb := &NetBox{URL: srv.URL, Token: config.NewSecret(testToken), Profile: Branching}
+	var job jobState
+	job.ID = 8
+	job.Status.Value = "pending"
+	err := nb.waitForJob(t.Context(), job, alive, 500*time.Millisecond)
+	const want = "its job 8 is still pending: it didn't end within 500ms; the last look failed: GET /api/core/jobs/8/: NetBox answered 503"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("waitForJob = %v, want it to contain %q", err, want)
+	}
+}
+
+// A 4xx answer about a job won't change: the wait stops at it.
+func TestWaitForJobStopsAtARefusal(t *testing.T) {
+	t.Parallel()
+	f := &actionNetBox{actionAnswers: actionAnswers{jobs: []string{"403"}}}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	nb := &NetBox{URL: srv.URL, Token: config.NewSecret(testToken), Profile: Branching}
+	var job jobState
+	job.ID = 8
+	job.Status.Value = "pending"
+	err := nb.waitForJob(t.Context(), job, alive, time.Minute)
+	const want = "GET /api/core/jobs/8/: NetBox answered 403"
+	if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "still pending") {
+		t.Errorf("waitForJob = %v, want it to stop at %q", err, want)
 	}
 }

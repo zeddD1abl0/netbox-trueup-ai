@@ -1216,6 +1216,54 @@ func TestLoadBranchingSettings(t *testing.T) {
 	}
 }
 
+func TestLoadManageBranches(t *testing.T) {
+	t.Parallel()
+	const noEffect = "netbox.manage_branches has no effect while netbox.branching is off: TrueUp creates no branches"
+	for _, tt := range []struct {
+		name        string
+		in          input
+		want        bool
+		wantWarning string
+		wantE       summary
+	}{
+		{name: "off by default", wantE: summary{Value: "false", Origin: OriginDefault}},
+		{
+			name: "on, with branching", in: input{env: []string{"TRUEUP_NETBOX_BRANCHING=true", "TRUEUP_NETBOX_MANAGE_BRANCHES=true"}}, want: true,
+			wantE: summary{Value: "true", Origin: OriginEnv, Name: "TRUEUP_NETBOX_MANAGE_BRANCHES"},
+		},
+		{
+			name: "a flag alone, without branching", in: input{args: []string{"--netbox-manage-branches"}}, want: true, wantWarning: noEffect,
+			wantE: summary{Value: "true", Origin: OriginFlag, Name: "--netbox-manage-branches"},
+		},
+		{
+			name: "turned off, without branching", in: input{files: map[string]string{"config.yaml": "netbox:\n  manage_branches: false\n"}, args: withConfig},
+			wantE: summary{Value: "false", Origin: OriginFile, Name: "netbox.manage_branches"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, dir, err := tt.in.load(t)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := cfg.Settings.NetBox.ManageBranches; got != tt.want {
+				t.Errorf("ManageBranches = %v, want %v", got, tt.want)
+			}
+			var wantWarnings []Warning
+			if tt.wantWarning != "" {
+				wantWarnings = []Warning{{Key: "netbox.manage_branches", Message: tt.wantWarning}}
+			}
+			if diff := cmp.Diff(wantWarnings, cfg.Warnings); diff != "" {
+				t.Errorf("warnings (-want +got):\n%s", diff)
+			}
+			got, want := summarize(cfg, map[string]summary{"netbox.manage_branches": tt.wantE}, dir)
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("entries (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestLoadWarnsAboutReadableSecrets(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {

@@ -188,7 +188,7 @@ func TestMigrations(t *testing.T) {
 	}
 	tables := query(t, s.db, "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
 	wantTables := []string{
-		"audit_events", "comparisons", "definition_loads", "definition_problems", "definitions", "goose_db_version", "links",
+		"audit_events", "branches", "comparisons", "definition_loads", "definition_problems", "definitions", "goose_db_version", "links",
 		"plan_files", "plan_operations", "plan_sources", "plans", "runs",
 		"snapshot_files", "snapshot_skipped", "snapshots", "sources", "sqlite_sequence",
 	}
@@ -399,6 +399,40 @@ func TestApplyMigrationKeepsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	check := storetest.FillForApplyMigration(t, before, sqlOn(before))
+	closeStore(t, before)
+	s, migrated, err := Open(t.Context(), Options{Path: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	if diff := cmp.Diff(after, migrated.Applied); diff != "" {
+		t.Errorf("applied (-want +got):\n%s", diff)
+	}
+	check(t, s)
+}
+
+func TestBranchesSchema(t *testing.T) {
+	t.Parallel()
+	s, _, err := Open(t.Context(), Options{Path: filepath.Join(t.TempDir(), "trueup.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	storetest.CheckBranchesSchema(t, func(statement string) error {
+		_, err := s.db.ExecContext(t.Context(), statement)
+		return err
+	})
+}
+
+func TestBranchesMigrationKeepsData(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "trueup.db")
+	files, after := storetest.MigrationsUpTo(t, migrationFiles, 10)
+	before, _, err := open(t.Context(), Options{Path: dbPath}, files, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := storetest.FillForBranchesMigration(t, before, sqlOn(before))
 	closeStore(t, before)
 	s, migrated, err := Open(t.Context(), Options{Path: dbPath})
 	if err != nil {

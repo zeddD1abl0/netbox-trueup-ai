@@ -125,10 +125,13 @@ type Store interface {
 	// NetBox's links and requests aren't those read
 	// (docs/adr/0040-plan-in-runs-against-main-or-a-branch.md), or with
 	// ErrApplying while a plan of the run is being applied or its apply was
-	// interrupted.
+	// interrupted. A plan in a branch records the branch open, with the name
+	// and NetBox ID read, fails with ErrBranchEnded if it was recorded
+	// merged or archived, and records one recorded deleted open again, with
+	// branch.restored (PlanRecorded.Restored).
 	RecordPlan(ctx context.Context, by audit.By, run PlanRun) (PlanRecorded, error)
 	// Runs returns every run, open ones first, then the latest, each with
-	// its plans.
+	// its plans, and its branch as TrueUp records it.
 	Runs(ctx context.Context) ([]Run, error)
 	// Plan returns a plan, with what it holds, or ErrNotFound.
 	Plan(ctx context.Context, id int64) (Plan, error)
@@ -138,9 +141,32 @@ type Store interface {
 	// ErrSeveralOpenRuns if a branch name matches several, or with
 	// ErrApplying while a plan of the run is being applied or its apply was
 	// interrupted. Abandoning a branch's run gives back, in the same
-	// transaction, the links to objects only the branch holds (Reverting),
-	// each with its event (RevertEvent). Plans applied keep their states.
+	// transaction, the links to objects only the branch holds that its
+	// applies made (Reverting), each with its event (RevertEvent), naming
+	// the plan that made it. Plans applied keep their states.
 	EndRun(ctx context.Context, by audit.By, end RunEnd) (RunEnded, error)
+	// Branches returns what TrueUp records of a NetBox's branches, sorted by
+	// schema ID: each it ran in or created, and each comparisons were made
+	// in or that alone holds objects links name
+	// (docs/adr/0042-follow-a-runs-branch-and-create-branches.md).
+	Branches(ctx context.Context, netboxURL string) ([]BranchRecord, error)
+	// FollowBranch records what became of a branch in NetBox, in one
+	// transaction holding the lock ChangeLinks takes: it reads what TrueUp
+	// records of the branch, calls f.Decide with it, checks the change
+	// (CheckFollow) and makes it, promoting links (PromoteChange), giving
+	// them back (RevertChange), ending the branch's open run with its ready
+	// plan, removing the comparisons in it, and recording the branch, each
+	// with its event as by's action. It fails with ErrApplying, changing
+	// nothing, while a plan of the NetBox is being applied or its apply was
+	// interrupted, and with ErrFollowRefused when f.Decide fails or its
+	// change is refused.
+	FollowBranch(ctx context.Context, by audit.By, f BranchFollow) (BranchFollowed, error)
+	// StartBranchCreate records a branch's create as started, before it is
+	// sent, and returns its event's ID.
+	StartBranchCreate(ctx context.Context, c BranchCreate) (int64, error)
+	// CompleteBranchCreate records a branch's create done, completing its
+	// event, and the branch made, if any, as TrueUp's, in one transaction.
+	CompleteBranchCreate(ctx context.Context, c BranchCreated) error
 	// LockApply takes a NetBox's apply lock, without waiting, or fails with
 	// ErrApplyLocked if another process holds it. It lasts until it is
 	// unlocked or the process ends. A process applies or recovers a NetBox's

@@ -154,66 +154,6 @@ func (q *Queries) ListNetBoxLinks(ctx context.Context, netboxUrl string) ([]Link
 	return items, nil
 }
 
-const listRunBranchLinks = `-- name: ListRunBranchLinks :many
-SELECT
-    l.id, l.netbox_url, l.object_type, l.netbox_id, l.follows, l.source, l.path, l.identity,
-    l.object, l.requested_at, l.linked_at, l.branch_schema_id
-FROM links AS l
-WHERE l.netbox_url = ? AND l.branch_schema_id = ? AND EXISTS (
-    SELECT 1
-    FROM plan_operations AS o
-    INNER JOIN plans AS p ON o.plan_id = p.id
-    WHERE p.run_id = ? AND o.result = 'succeeded' AND o.object_type = l.object_type
-        AND l.netbox_id = CASE o.kind WHEN 'create' THEN o.written_id WHEN 'link' THEN o.netbox_id END
-)
-ORDER BY l.id
-`
-
-type ListRunBranchLinksParams struct {
-	NetboxUrl      string
-	BranchSchemaID sql.NullString
-	RunID          int64
-}
-
-// Returns a NetBox's links to objects only a branch holds that a run's
-// applies made: each to an object a write of one of its plans created, or
-// linked, in the branch. Another run of the branch made the rest.
-func (q *Queries) ListRunBranchLinks(ctx context.Context, arg ListRunBranchLinksParams) ([]Link, error) {
-	rows, err := q.db.QueryContext(ctx, listRunBranchLinks, arg.NetboxUrl, arg.BranchSchemaID, arg.RunID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Link
-	for rows.Next() {
-		var i Link
-		if err := rows.Scan(
-			&i.ID,
-			&i.NetboxUrl,
-			&i.ObjectType,
-			&i.NetboxID,
-			&i.Follows,
-			&i.Source,
-			&i.Path,
-			&i.Identity,
-			&i.Object,
-			&i.RequestedAt,
-			&i.LinkedAt,
-			&i.BranchSchemaID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const updateLink = `-- name: UpdateLink :execrows
 UPDATE links SET
     netbox_id = ?, follows = ?, source = ?, path = ?, identity = ?,

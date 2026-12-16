@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -515,6 +516,16 @@ func testApplyInBranch(t *testing.T, s store.Store) {
 		t.Errorf("LinksIn the branch = %+v, want the links as they are", inLab)
 	}
 
+	// Each write's run has the branch's record.
+	writes, err := s.Writes(t.Context(), store.WriteFilter{RunID: f.run.ID})
+	if err != nil {
+		t.Fatalf("Writes: %v", err)
+	}
+	wantBranch := store.RecordedBranch{NetBoxURL: netboxURL, SchemaID: lab.BranchSchemaID, ID: lab.BranchID, Name: lab.BranchName, State: store.BranchOpen}
+	if len(writes) == 0 || slices.ContainsFunc(writes, func(w store.Write) bool { return w.Run.Branch == nil || !w.Run.Branch.Same(wantBranch) }) {
+		t.Errorf("Writes in the branch = %+v, want each run with the branch's record", writes)
+	}
+
 	// Abandoning the run gives them back: A is requested again, and AT&T's
 	// link, made with no request, goes.
 	at := time.Now()
@@ -527,17 +538,23 @@ func testApplyInBranch(t *testing.T, s store.Store) {
 	if len(ended.Reverted) != 2 || ended.Reverted[0].Remove || !ended.Reverted[1].Remove {
 		t.Errorf("EndRun gave back %+v, want A requested again and AT&T removed", ended.Reverted)
 	}
+	if ended.Run.Branch == nil || !ended.Run.Branch.Same(wantBranch) {
+		t.Errorf("EndRun gives the run's branch as %+v, want its record", ended.Run.Branch)
+	}
 	checkLinks(t, s, before, time.Now(), f.reqA, b, d)
 	page := listEvents(t, s, audit.Filter{Actions: []audit.Action{audit.LinkReverted, audit.LinkRemoved}})
 	a.LinkedAt, atAndT.LinkedAt = all[0].LinkedAt, all[3].LinkedAt
 	reverted := linkEvent(audit.LinkReverted, "lib", "dcim.devicetype", "Dell / A", 22, details(t, map[string]any{
 		"link": a.ID, "follows": a.Follows, "linked_at": a.LinkedAt, "branch_only": true, "run_abandoned": f.run.ID, "requested_at": a.RequestedAt,
+		"reason": store.ReasonRunAbandoned,
 	}))
 	removed := linkEvent(audit.LinkRemoved, "lib", "dcim.manufacturer", "AT&T", 21, details(t, map[string]any{
 		"link": all[3].ID, "follows": atAndT.Follows, "linked_at": atAndT.LinkedAt, "branch_only": true, "run_abandoned": f.run.ID,
+		"reason": store.ReasonRunAbandoned,
 	}))
+	// Each names the plan whose apply made the link.
 	for _, e := range []*audit.Event{&reverted, &removed} {
-		e.NetBoxBranch, e.RunID = "lab00001", f.run.ID
+		e.NetBoxBranch, e.RunID, e.PlanID, e.ChangeRef = "lab00001", f.run.ID, f.plan.ID, "CHG-9"
 	}
 	checkEvents(t, page.Events, at, time.Now(), reverted, removed)
 }
@@ -561,6 +578,48 @@ func testAbandonKeepsOtherRuns(t *testing.T, s store.Store) {
 	}
 	if diff := cmp.Diff(made, links(t, s)); diff != "" {
 		t.Errorf("links (-before +after):\n%s", diff)
+	}
+}
+
+// Abandoning a run of a branch gives back a link its apply made to an
+// object an earlier run of the branch created, and whose link that run's
+// abandoning gave back: the link is the latest write's.
+func testAbandonRelinked(t *testing.T, s store.Store) {
+	lab := branch("lab")
+	f := newApplyFixture(t, s, lab)
+	f.applyAll(t, s, lab.BranchSchemaID)
+	endRun(t, s, store.RunEnd{ID: f.run.ID, State: store.RunAbandoned, Name: func(store.Link) string { return "x" }})
+
+	// A, requested again, is still in the branch: the next run links it.
+	p := planOf("CHG-10", f.lib)
+	p.Files = []store.PlanFile{{Source: "lib", Path: "Dell/a.yaml", Digest: file("Dell/a.yaml", "v1").Digest}}
+	p.Operations = []store.PlanOperation{
+		{Seq: 1, Kind: "link", ObjectType: "dcim.devicetype", Object: object("A"), NetBoxID: 22, LinkID: f.reqA.ID, ETag: `W/"22-1"`, Source: "lib", File: "Dell/a.yaml"},
+	}
+	got := recordPlan(t, s, planRun(lab, links(t, s), p))
+	if got.Run.ID == f.run.ID {
+		t.Fatalf("the next plan is of run %d, which was abandoned", got.Run.ID)
+	}
+	next := applyFixture{lib: f.lib, run: got.Run, plan: stored(p, got.PlanID, got.Run.ID), reqA: f.reqA}
+	started := beginApply(t, s, next.start())
+	a := f.reqA
+	a.NetBoxID, a.BranchSchemaID = 22, lab.BranchSchemaID
+	completeWrites(t, s, store.WritesDone{
+		PlanID: next.plan.ID, Writes: []store.WriteDone{next.done(1, 0, store.OpSucceeded, 0, "")},
+		Links: []store.LinkChange{{Link: a, Name: "Dell / A"}}, Loads: next.loads(),
+	})
+	if err := s.EndApply(t.Context(), next.end(started.EventID, store.PlanApplied, "", 0, "")); err != nil {
+		t.Fatalf("EndApply: %v", err)
+	}
+
+	at := time.Now()
+	ended := endRun(t, s, store.RunEnd{ID: next.run.ID, State: store.RunAbandoned, Name: func(store.Link) string { return "Dell / A" }})
+	if len(ended.Reverted) != 1 || ended.Reverted[0].Remove || ended.Reverted[0].Link.ID != f.reqA.ID {
+		t.Errorf("EndRun gave back %+v, want A requested again", ended.Reverted)
+	}
+	page := listEvents(t, s, audit.Filter{Actions: []audit.Action{audit.LinkReverted}, Since: at})
+	if len(page.Events) != 1 || page.Events[0].PlanID != next.plan.ID || page.Events[0].RunID != next.run.ID {
+		t.Errorf("link.reverted events = %+v, want one naming plan %d, of run %d", page.Events, next.plan.ID, next.run.ID)
 	}
 }
 

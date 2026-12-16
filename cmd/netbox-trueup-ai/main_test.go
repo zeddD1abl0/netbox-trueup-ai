@@ -218,6 +218,7 @@ netbox.retries             default                     3
 netbox.max_response_size   default                     32MiB
 netbox.branching           default                     false
 netbox.protect_main        default                     true
+netbox.manage_branches     default                     false
 sources[0].name            file                        devicetype-library
 sources[0].kind            file                        git
 sources[0].url             file                        https://github.com/netbox-community/devicetype-library.git
@@ -266,6 +267,7 @@ func TestConfigShowJSON(t *testing.T) {
 			{Key: "netbox.max_response_size", Value: "32MiB", Origin: "default"},
 			{Key: "netbox.branching", Value: "false", Origin: "default"},
 			{Key: "netbox.protect_main", Value: "true", Origin: "default"},
+			{Key: "netbox.manage_branches", Value: "false", Origin: "default"},
 			{
 				Key: "sources", Origin: "file", Name: "sources",
 				Value: []any{map[string]any{
@@ -310,6 +312,7 @@ netbox.retries            default  3
 netbox.max_response_size  default  32MiB
 netbox.branching          default  false
 netbox.protect_main       default  true
+netbox.manage_branches    default  false
 sources                   default  []
 `
 	if diff := cmp.Diff(want, r.stdout); diff != "" {

@@ -374,6 +374,12 @@ func (a *app) applyPlan(ctx context.Context, cfg *config.Config, url string, pla
 	if err != nil {
 		return applyResultJSON{}, err
 	}
+	// What became of the branches TrueUp follows, once no apply of the
+	// NetBox is left interrupted, and before the plan begins (ADR 0042).
+	followed, err := a.followBranches(ctx, cfg, db, c, &by)
+	if err != nil {
+		return applyResultJSON{}, err
+	}
 	if planID == 0 {
 		result.OK = true
 		return result, nil
@@ -394,6 +400,9 @@ func (a *app) applyPlan(ctx context.Context, cfg *config.Config, url string, pla
 			result.code, result.err = exitApplyStopped, fmt.Errorf("plan %d's apply was interrupted, and is recovered: plan again", planID)
 		}
 		return result, nil
+	}
+	if err := endedByFollowing(followed, planID, run.ID); err != nil {
+		return applyResultJSON{}, err
 	}
 	started, nb, err := env.begin(ctx, cfg, url, run, planID, stop)
 	if err != nil {
@@ -501,7 +510,7 @@ func whoApplies(ctx context.Context, db store.Store, url string) string {
 			if s.State != store.PlanApplying {
 				continue
 			}
-			text := fmt.Sprintf("plan %d of run %d (%s)", s.ID, r.ID, runTargetText(r.NetBoxURL, runJSONOf(r).NetBox.Branch))
+			text := fmt.Sprintf("plan %d of run %d (%s)", s.ID, r.ID, runTargetText(r.NetBoxURL, runJSONOf(r).NetBox.Branch.ref()))
 			p, err := db.Plan(ctx, s.ID)
 			if err != nil || p.Apply.EventID == 0 {
 				return text + " is being applied, or its apply is being recovered"
@@ -635,7 +644,9 @@ func (e applyEnv) begin(ctx context.Context, cfg *config.Config, url string, run
 	}
 	nb := e.nb
 	if run.BranchSchemaID != "" {
-		b, err := findBranchBySchema(ctx, e.nb, run.BranchSchemaID)
+		// Read now, not from the list following read, which a merge
+		// started since could have left behind.
+		b, err := runBranchNow(ctx, e.nb, run)
 		switch {
 		case errors.Is(err, netbox.ErrNoBranch):
 			return store.ApplyStarted{}, nil, nothingWritten("plan %d no longer holds: NetBox has no branch %s now", planID, cell(run.BranchName))
@@ -662,7 +673,13 @@ func (e applyEnv) begin(ctx context.Context, cfg *config.Config, url string, run
 	for _, s := range cfg.Settings.Sources {
 		configured[s.Name] = true
 	}
-	details, err := json.Marshal(map[string]any{"target": runJSONOf(run).NetBox, "operations": len(p.Operations)})
+	// The target as the plan read it, without what TrueUp records of its
+	// branch now.
+	target := struct {
+		URL    string         `json:"url"`
+		Branch *branchRefJSON `json:"branch"`
+	}{run.NetBoxURL, runJSONOf(run).NetBox.Branch.ref()}
+	details, err := json.Marshal(map[string]any{"target": target, "operations": len(p.Operations)})
 	if err != nil {
 		return store.ApplyStarted{}, nil, fmt.Errorf("the details of plan %d's apply: %w", planID, err)
 	}
@@ -689,6 +706,26 @@ func (e applyEnv) begin(ctx context.Context, cfg *config.Config, url string, run
 		return store.ApplyStarted{}, nil, err
 	}
 	return started, nb, nil
+}
+
+// endedByFollowing fails, writing nothing, if following ended run runID,
+// plan planID's, since its branch was merged, archived or deleted.
+func endedByFollowing(followed branchesFollowed, planID, runID int64) error {
+	for _, ch := range followed.Changes {
+		r := ch.Followed.Run
+		if r == nil || r.ID != runID {
+			continue
+		}
+		how := ch.Followed.Branch.State
+		switch {
+		case ch.Followed.Event == audit.BranchMerged:
+			how = store.BranchMerged
+		case how == "":
+			how = "merged or deleted"
+		}
+		return nothingWritten("plan %d can't be applied: its run, %d, was %s, since branch %s was %s in NetBox", planID, runID, r.State, cell(ch.Name), how)
+	}
+	return nil
 }
 
 // writtenTypes are the object types p's creates and updates write, each
@@ -796,6 +833,23 @@ func parentType(specs []*model.Spec, t string) string {
 		}
 	}
 	return t
+}
+
+// runBranchNow reads a run's branch as NetBox has it now: by its ID, or by
+// its schema ID, which never changes, if NetBox hasn't got the ID or it
+// names another branch, failing with netbox.ErrNoBranch if NetBox has
+// neither.
+func runBranchNow(ctx context.Context, c *netbox.Client, run store.Run) (netbox.Branch, error) {
+	if run.BranchID > 0 {
+		b, err := c.Branch(ctx, run.BranchID)
+		switch {
+		case err == nil && b.SchemaID == run.BranchSchemaID:
+			return b, nil
+		case err != nil && !errors.Is(err, netbox.ErrBranchGone):
+			return netbox.Branch{}, fmt.Errorf("read branch #%d: %w", run.BranchID, err)
+		}
+	}
+	return findBranchBySchema(ctx, c, run.BranchSchemaID)
 }
 
 // findBranchBySchema finds a branch by its schema ID, which never changes,

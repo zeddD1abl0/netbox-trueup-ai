@@ -69,6 +69,8 @@ func (a *app) openStore(ctx context.Context, cfg *config.Config) (store.Store, s
 		Logger:  a.logger,
 	})
 	switch {
+	case err == nil && a.wrapStore != nil:
+		return a.wrapStore(s), migrated, nil
 	case err == nil:
 		return s, migrated, nil
 	case ctx.Err() != nil:

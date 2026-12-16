@@ -106,7 +106,8 @@ Exit codes:
   4  Nothing was recorded: a source couldn't be read, a name given matched
      nothing, nothing chosen is linked or requested, or a source was loaded,
      or the links changed, while the plan was built; or a plan of the
-     NetBox is being applied, or its apply was interrupted.
+     NetBox is being applied, or its apply was interrupted; or the branch
+     was merged, as TrueUp last found it.
   5  The plan was built, but some objects are blocked, orphaned, missing or
      in conflict, or some files are invalid, which leaves out what they
      define.`,
@@ -135,7 +136,11 @@ Exit codes:
 				return err
 			}
 			if nb := cfg.Settings.NetBox; name == "" && nb.Branching && nb.ProtectMain {
-				return usageError{errors.New("main is protected (netbox.protect_main): name a branch with --branch; 'netbox-trueup-ai netbox branches' lists them")}
+				hint := "'netbox-trueup-ai netbox branches' lists them"
+				if nb.ManageBranches {
+					hint += ", and 'netbox-trueup-ai netbox branches create NAME' creates one"
+				}
+				return usageError{fmt.Errorf("main is protected (netbox.protect_main): name a branch with --branch; %s", hint)}
 			}
 			result, err := a.runPlan(cmd.Context(), cfg, sources, sel, name, ref)
 			return finishPlan(cmd, out, result, withBranchHint(err))
@@ -198,8 +203,14 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 	if err != nil {
 		return planResultJSON{}, err
 	}
+	// What became of the branches TrueUp follows, before their links are
+	// read and a run started (ADR 0042).
+	followed, err := a.followBranches(ctx, cfg, db, c, &by)
+	if err != nil {
+		return planResultJSON{}, err
+	}
 	if branch != "" {
-		if c, err = inBranch(ctx, c, branch); err != nil {
+		if c, err = inBranch(ctx, c, branch, followed); err != nil {
 			return planResultJSON{}, err
 		}
 	}
@@ -359,8 +370,23 @@ func (a *app) runPlan(ctx context.Context, cfg *config.Config, sources []config.
 	if errors.Is(err, store.ErrApplying) {
 		return planResultJSON{}, applyingError("nothing was recorded", err)
 	}
+	if errors.Is(err, store.ErrBranchEnded) {
+		// Following, which would have recorded a revert, couldn't read
+		// what became of the branch.
+		return planResultJSON{}, outcomeError{code: exitPlanNothing, err: fmt.Errorf(
+			"nothing was recorded: %w, as TrueUp last found it, and no run can start in it; plan in another branch", err)}
+	}
 	if err != nil {
 		return planResultJSON{}, err
+	}
+	if was := recorded.Restored; was != nil {
+		// NetBox answers alike for a branch deleted and one the token can't
+		// see: following may have taken a hidden branch for deleted.
+		w := fmt.Sprintf("branch %s was recorded deleted in NetBox, as TrueUp found it at %s, but NetBox has it, ready: it is open again, "+
+			"and its earlier runs stay as they ended. NetBox hides a branch the token can't view as if it were deleted, so check that "+
+			"the token's user can view every branch TrueUp runs in", cell(recorded.Run.BranchName), was.EndedAt.UTC().Format(time.RFC3339))
+		a.logger.Warn("a branch recorded deleted is open again: NetBox has it", "branch", recorded.Run.BranchName, "schema_id", was.SchemaID)
+		result.Warnings = append(result.Warnings, warningJSON{Message: w})
 	}
 	if recorded.PlanID != 0 {
 		result.Recorded = true

@@ -363,7 +363,80 @@ type runJSON struct {
 // the run's latest plan read it.
 type runNetBoxJSON struct {
 	URL    string         `json:"url"`
-	Branch *branchRefJSON `json:"branch"`
+	Branch *runBranchJSON `json:"branch"`
+}
+
+// runBranchJSON is a run's branch, as the run's latest plan read it, with
+// what TrueUp records of it now, as it last found it in NetBox (ADR 0042).
+type runBranchJSON struct {
+	// ID, Name and SchemaID are as branchRefJSON's: the branch as the run's
+	// latest plan read it.
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	SchemaID string `json:"schema_id"`
+	// State is open, merged, archived or deleted, or null if TrueUp holds no
+	// record of the branch.
+	State *string `json:"state"`
+	// MergedAt and MergedBy are when NetBox merged it, and who, or when
+	// TrueUp found it merged if NetBox didn't say; RevertedAt is when TrueUp
+	// found a merge of it reverted, until it is merged again.
+	MergedAt   *time.Time `json:"merged_at"`
+	MergedBy   *string    `json:"merged_by"`
+	RevertedAt *time.Time `json:"reverted_at"`
+	// CreatedByTrueUp says TrueUp created it (netbox branches create).
+	CreatedByTrueUp bool `json:"created_by_trueup"`
+}
+
+// ref is the branch as a command read it, or nil for none.
+func (b *runBranchJSON) ref() *branchRefJSON {
+	if b == nil {
+		return nil
+	}
+	return &branchRefJSON{ID: b.ID, Name: b.Name, SchemaID: b.SchemaID}
+}
+
+// branchStateText says what TrueUp records of a run's branch, for people:
+// open, merged when and by whom, archived, deleted, or reverted, and whether
+// TrueUp created it.
+func branchStateText(b *runBranchJSON) string {
+	if b == nil || b.State == nil {
+		return "unknown to TrueUp"
+	}
+	text := *b.State
+	switch *b.State {
+	case store.BranchMerged, store.BranchArchived:
+		if b.MergedAt != nil {
+			text += ", merged " + b.MergedAt.Format(time.RFC3339)
+		}
+		if b.MergedBy != nil {
+			text += " by " + cell(*b.MergedBy)
+		}
+	case store.BranchOpen, store.BranchDeleted:
+		if b.MergedAt != nil {
+			text += ", after it was merged " + b.MergedAt.Format(time.RFC3339)
+		}
+		if b.RevertedAt != nil {
+			text += ", its merge reverted " + b.RevertedAt.Format(time.RFC3339)
+		}
+	}
+	if b.CreatedByTrueUp {
+		text += ", created by TrueUp"
+	}
+	return text
+}
+
+// runBranchOf is a run's branch, with its record if TrueUp holds one.
+func runBranchOf(r store.Run) *runBranchJSON {
+	if r.BranchSchemaID == "" {
+		return nil
+	}
+	j := &runBranchJSON{ID: r.BranchID, Name: r.BranchName, SchemaID: r.BranchSchemaID}
+	if b := r.Branch; b != nil {
+		j.State = &b.State
+		j.MergedAt, j.MergedBy, j.RevertedAt = optionalTime(b.MergedAt), optional(b.MergedBy), optionalTime(b.RevertedAt)
+		j.CreatedByTrueUp = !b.CreatedAt.IsZero()
+	}
+	return j
 }
 
 // optionalTime is t in UTC, or nil if it is zero.
@@ -377,9 +450,7 @@ func optionalTime(t time.Time) *time.Time {
 
 func runJSONOf(r store.Run) runJSON {
 	j := runJSON{ID: r.ID, State: r.State, NetBox: runNetBoxJSON{URL: r.NetBoxURL}, StartedAt: r.StartedAt.UTC()}
-	if r.BranchSchemaID != "" {
-		j.NetBox.Branch = &branchRefJSON{ID: r.BranchID, Name: r.BranchName, SchemaID: r.BranchSchemaID}
-	}
+	j.NetBox.Branch = runBranchOf(r)
 	if !r.EndedAt.IsZero() {
 		at := r.EndedAt.UTC()
 		j.EndedAt = &at
@@ -419,6 +490,12 @@ func writePlanText(w io.Writer, r planResultJSON) error {
 	}
 	if r.Superseded != nil {
 		fmt.Fprintf(&b, "It supersedes plan %d.\n", *r.Superseded)
+	}
+	// A branch's state is worth saying when it isn't plainly open.
+	if r.Run != nil {
+		if br := r.Run.NetBox.Branch; br != nil && (br.State == nil || *br.State != store.BranchOpen || br.RevertedAt != nil || br.MergedAt != nil) {
+			fmt.Fprintf(&b, "Its branch is %s.\n", branchStateText(br))
+		}
 	}
 	switch {
 	case store.Applied(p.State):

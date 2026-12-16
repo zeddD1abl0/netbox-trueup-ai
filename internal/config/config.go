@@ -63,6 +63,11 @@ type NetBox struct {
 	// ProtectMain keeps runs out of main while Branching is on. It has no
 	// effect with Branching off (docs/adr/0033-runs-against-main-or-a-chosen-branch.md).
 	ProtectMain bool
+	// ManageBranches lets TrueUp create branches, with `netbox branches
+	// create`, while Branching is on: branch management, apart from using
+	// branches (docs/adr/0042-follow-a-runs-branch-and-create-branches.md).
+	// It has no effect with Branching off.
+	ManageBranches bool
 }
 
 // Source is where definitions come from.

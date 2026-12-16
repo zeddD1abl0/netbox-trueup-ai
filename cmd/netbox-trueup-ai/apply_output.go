@@ -39,7 +39,7 @@ func writeApplyText(w io.Writer, r applyResultJSON) error {
 	if len(r.Recovered) > 0 {
 		b.WriteString("\n")
 	}
-	head := fmt.Sprintf("plan %d of run %d to %s, approved by %s", p.ID, p.Run, runTargetText(p.Target.URL, p.Target.Branch), cell(r.Approver))
+	head := fmt.Sprintf("plan %d of run %d to %s, approved by %s", p.ID, p.Run, runTargetText(p.Target.URL, p.Target.Branch.ref()), cell(r.Approver))
 	if p.Change != nil {
 		head += ", change " + cell(*p.Change)
 	}
@@ -86,7 +86,7 @@ func writeApplyText(w io.Writer, r applyResultJSON) error {
 func writeRecoveredText(b *strings.Builder, rec recoveredJSON) {
 	p := rec.Plan
 	fmt.Fprintf(b, "Recovered plan %d of run %d to %s, whose apply was interrupted: it is %s now.\n",
-		p.ID, p.Run, runTargetText(p.Target.URL, p.Target.Branch), p.State)
+		p.ID, p.Run, runTargetText(p.Target.URL, p.Target.Branch.ref()), p.State)
 	for _, op := range rec.Operations {
 		what := fmt.Sprintf("  operation %d, %s %s", op.Seq, op.Kind, operationTypeName(op.ObjectType, op.Path))
 		if op.Path != "" {

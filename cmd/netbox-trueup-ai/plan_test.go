@@ -979,7 +979,9 @@ func TestPlanInABranch(t *testing.T) {
 	}
 	out := runPlanJSON(t, configure, env, exitOK, "plan", "--branch", "lab")
 	lab := &branchRefJSON{ID: 1, Name: "lab", SchemaID: "abcd1234"}
-	if !out.Started || out.Run.ID != 1 || !cmp.Equal(out.Run.NetBox.Branch, lab) || !cmp.Equal(out.Plan.NetBox.Branch, lab) {
+	open := store.BranchOpen
+	labRun := &runBranchJSON{ID: 1, Name: "lab", SchemaID: "abcd1234", State: &open}
+	if !out.Started || out.Run.ID != 1 || !cmp.Equal(out.Run.NetBox.Branch, labRun) || !cmp.Equal(out.Plan.NetBox.Branch, lab) {
 		t.Errorf("plan --branch lab = %+v", out)
 	}
 	// What a plan's ETags come from is read through the branch.
@@ -1101,8 +1103,8 @@ func TestRunCommands(t *testing.T) {
 	runPlanJSON(t, configure, env, exitOK, "plan", "--change", "CHG-1")
 	times := regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`)
 	r := run("run", "list")
-	want := "RUN  STATE  TARGET  STARTED  ENDED  BY  PLANS\n" +
-		"1    open   main of " + nb.srv.URL + "  TIME  -  tester  1 ready\n"
+	want := "RUN  STATE  TARGET  BRANCH  STARTED  ENDED  BY  PLANS\n" +
+		"1    open   main of " + nb.srv.URL + "  -  TIME  -  tester  1 ready\n"
 	if got := regexp.MustCompile(` +`).ReplaceAllString(times.ReplaceAllString(r.stdout, "TIME"), " "); r.code != exitOK ||
 		got != regexp.MustCompile(` +`).ReplaceAllString(want, " ") {
 		t.Errorf("run list printed\n%s", r.stdout)
