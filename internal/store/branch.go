@@ -489,8 +489,10 @@ func RestoredEvent(by audit.By, b, was RecordedBranch, run Run) (audit.Event, er
 
 // CollectBranches returns what TrueUp records of a NetBox's branches, by
 // schema ID: the branches recorded, those comparisons were made in, each with
-// the NetBox ID and name its first comparison gives, and the counts of links
-// to objects only a branch holds, by schema ID.
+// the NetBox ID and name the first of compared gives it (the lowest, as the
+// engines sort them, not the latest: following takes NetBox's own once it
+// reads the branch), and the counts of links to objects only a branch holds,
+// by schema ID.
 func CollectBranches(netboxURL string, recorded []RecordedBranch, compared []Branch, links map[string]int) []BranchRecord {
 	by := map[string]*BranchRecord{}
 	var order []string
