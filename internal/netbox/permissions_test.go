@@ -89,6 +89,31 @@ func TestPermissions(t *testing.T) {
 	}
 }
 
+func TestPermissionsSkipsTypesWithoutEndpoint(t *testing.T) {
+	t.Parallel()
+	types := []ObjectType{
+		{Name: "dcim.manufacturer", Endpoint: "/api/dcim/manufacturers/"},
+		{Name: "dcim.porttemplatemapping"},
+		{Name: "", Endpoint: "/api/dcim/empty/"},
+	}
+	for _, p := range Permissions(types, false, false) {
+		if diff := cmp.Diff([]string{"dcim.manufacturer"}, p.ObjectTypes); diff != "" {
+			t.Errorf("%s object types (-want +got):\n%s", p.Name, diff)
+		}
+	}
+}
+
+func TestPermissionsIndependent(t *testing.T) {
+	t.Parallel()
+	types := []ObjectType{{Name: "dcim.manufacturer", Endpoint: "/api/dcim/manufacturers/"}}
+	got := Permissions(types, false, false)
+	got[0].ObjectTypes[0] = "changed"
+	got[0].Actions[0] = "changed"
+	if got[1].ObjectTypes[0] != "dcim.manufacturer" || got[1].Actions[0] != "add" {
+		t.Errorf("mutating one permission changed another: %+v", got[1])
+	}
+}
+
 func TestPermissionsFromSpecs(t *testing.T) {
 	t.Parallel()
 	types := specTypesForTest(t)

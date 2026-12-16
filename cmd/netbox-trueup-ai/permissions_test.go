@@ -10,6 +10,21 @@ import (
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/netbox"
 )
 
+func TestNetBoxCheckPointsToPermissionsExport(t *testing.T) {
+	t.Parallel()
+	srv := checkFake{
+		version: "4.7.2", authorization: "Bearer " + checkToken,
+		cantAdd: []string{"/api/dcim/manufacturers/"}, cantChange: []string{"/api/dcim/manufacturers/"},
+	}.serve(t)
+	r := runCLI(t, nil, checkEnv(t, srv, checkToken), "netbox", "check")
+	if r.code != exitCannotWrite {
+		t.Fatalf("exit code = %d, want %d\nstderr: %s", r.code, exitCannotWrite, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "Run 'netbox-trueup-ai permissions export' for the permissions TrueUp needs.") {
+		t.Errorf("netbox check text doesn't point to permissions export:\n%s", r.stdout)
+	}
+}
+
 func TestPermissionsExportJSON(t *testing.T) {
 	t.Parallel()
 	r := runCLI(t, nil, nil, "permissions", "export", "-o", "json")
@@ -120,6 +135,17 @@ func TestPermissionsExportText(t *testing.T) {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("stdout doesn't contain %q:\n%s", want, r.stdout)
 		}
+	}
+}
+
+func TestPermissionsExportTextDefaultURL(t *testing.T) {
+	t.Parallel()
+	r := runCLI(t, nil, nil, "permissions", "export")
+	if r.code != exitOK {
+		t.Fatalf("exit code = %d\nstderr: %s", r.code, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "https://netbox.example.com/api/users/permissions/") {
+		t.Errorf("stdout doesn't use the default NetBox URL:\n%s", r.stdout)
 	}
 }
 
