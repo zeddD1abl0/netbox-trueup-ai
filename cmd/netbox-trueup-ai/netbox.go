@@ -42,7 +42,8 @@ and change every object type TrueUp writes, by asking NetBox with OPTIONS,
 which writes nothing: that needs the add and change permissions on them,
 and a token whose write_enabled is on. With netbox.manage_branches on, it
 checks too that the token can create branches, which needs the add
-permission on netbox_branching.branch.
+permission on netbox_branching.branch. Run "netbox-trueup-ai permissions
+export" for the permissions TrueUp needs, as a file NetBox imports.
 
 With netbox.branching on, NetBox must have netbox-branching ` + netbox.SupportedBranching + `.x. With it off,
 NetBox having netbox-branching is a warning: TrueUp reads and writes main
@@ -333,13 +334,13 @@ func checkNetBox(ctx context.Context, cfg *config.Config, logger *slog.Logger, b
 	return result, nil
 }
 
-// readTypes are the object types compare reads, as the specs say, in the
-// order a sync would read them: every type with an endpoint. Port mappings
-// need no permission of their own, since a front port template carries
-// them, as rear_ports (FrontPortTemplateSerializer in
-// netbox/dcim/api/serializers_/devicetype_components.py). With branching,
-// NetBox's branches come last.
-func readTypes(branching bool) []netbox.ObjectType {
+// specTypes are the object types TrueUp reads and writes, as the specs say:
+// every type with an endpoint, in the order a sync would read them. Port
+// mappings have no endpoint and are nested in their front port template, as
+// rear_ports (FrontPortTemplateSerializer in
+// netbox/dcim/api/serializers_/devicetype_components.py), so they need no
+// permission of their own.
+func specTypes() []netbox.ObjectType {
 	var types []netbox.ObjectType
 	for _, s := range dcim.Specs() {
 		if s.Endpoint == "" {
@@ -353,6 +354,14 @@ func readTypes(branching bool) []netbox.ObjectType {
 		}
 		types = append(types, t)
 	}
+	return types
+}
+
+// readTypes are the object types compare reads, as the specs say, in the
+// order a sync would read them: every type with an endpoint. With branching,
+// NetBox's branches come last.
+func readTypes(branching bool) []netbox.ObjectType {
+	types := specTypes()
 	if branching {
 		// To find the branch --branch names, and to list them.
 		types = append(types, netbox.BranchType)
@@ -365,7 +374,7 @@ func readTypes(branching bool) []netbox.ObjectType {
 // template, as rear_ports, so need no permission of their own, but a branch
 // must hold them too (netbox.ObjectType.Nested).
 func writeTypes() []netbox.ObjectType {
-	return readTypes(false)
+	return specTypes()
 }
 
 // connectNetBox connects to the NetBox the settings name, which checks its
@@ -445,6 +454,8 @@ func writeCheckText(w io.Writer, r checkJSON) error {
 		b.WriteString("\nThe token can read every object type TrueUp reads, and add and change every one\n" +
 			"it writes. Constraints on its permissions aren't checked: where they apply,\n" +
 			"TrueUp sees and writes only the objects they allow.\n")
+	} else {
+		b.WriteString("\nRun 'netbox-trueup-ai permissions export' for the permissions TrueUp needs.\n")
 	}
 	if len(r.Warnings) > 0 {
 		b.WriteString("\nWarnings:\n")
