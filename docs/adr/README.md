@@ -48,6 +48,7 @@ An architecture decision record (ADR) captures one significant decision: the pro
 | [0040](0040-plan-in-runs-against-main-or-a-branch.md) | Plan in runs against main or a branch | Accepted |
 | [0041](0041-apply-plans-once-and-recover-by-reading-netbox.md) | Apply plans once, and recover by reading NetBox | Accepted; `run abandon`'s events of links given back name the plan that made each, in [0042](0042-follow-a-runs-branch-and-create-branches.md) |
 | [0042](0042-follow-a-runs-branch-and-create-branches.md) | Follow what becomes of a run's branch, and create branches where branch management is on | Accepted |
+| [0043](0043-export-the-permissions-trueups-token-needs.md) | Export the permissions TrueUp's token needs | Accepted |
 
 ## When to write one
 

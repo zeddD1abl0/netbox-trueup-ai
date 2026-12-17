@@ -11,7 +11,7 @@ Every setting mentioned here is described in [configuration.md](configuration.md
 You need:
 
 - the `netbox-trueup-ai` binary. From a clone of this repository, `make build` puts it in `bin/`;
-- a NetBox 4.7, and a v2 API token for a user with the view permission on manufacturers, device types and their component templates. The token needn't be write-enabled until plans are applied;
+- a NetBox 4.7, and a v2 API token for a user with the view permission on manufacturers, device types and their component templates. The token needn't be write-enabled until plans are applied; `netbox-trueup-ai permissions export` writes the permissions TrueUp needs, as a file NetBox imports ([Export the permissions TrueUp's token needs](#export-the-permissions-trueups-token-needs));
 - a directory TrueUp can keep its data in: a cache of each source, and a SQLite database, unless `database.url` names a PostgreSQL one.
 
 Write a config file, such as `/etc/netbox-trueup-ai/config.yaml`, or anywhere you name with `--config`:
@@ -41,6 +41,29 @@ netbox-trueup-ai source fetch
 ```
 
 `netbox check` connects, checks NetBox's release and the token, and lists what the token can read, add and change; it exits with 5 if it can read everything but can't write something, or can't find out what it can write, which is fine while you only compare ([Connecting to NetBox](configuration.md#connecting-to-netbox)). `source fetch` downloads the library's latest commit into the cache, records the fetch in the database, and loads the definitions the library's files hold into the database, which takes a few seconds ([Fetching sources](configuration.md#fetching-sources)). Fetch again whenever you want the library's latest version: `list` and `compare` read the definitions of the version last fetched from the database, unless you give them `--fetch`.
+
+## Export the permissions TrueUp's token needs
+
+To set up a least-privilege token, write the NetBox permissions TrueUp needs as a JSON file:
+
+```sh
+netbox-trueup-ai permissions export -o json > trueup-permissions.json
+```
+
+The file is a JSON array of NetBox `ObjectPermission` objects, exactly what `POST /api/users/permissions/` takes. It grants view on the object types TrueUp reads (manufacturers, device types and their component templates), add and change on the object types it writes (the same types), view on `netbox_branching.branch` when `netbox.branching` is on, and add on `netbox_branching.branch` when `netbox.branching` and `netbox.manage_branches` are on. It never grants delete, netbox-branching's change, merge, revert, archive, sync or migrate, NetBox Changes' bypass, or a superuser. The permissions have no constraints: a constrained view hides objects and branches from TrueUp, and following treats a hidden branch as deleted and gives back its links. They name no users or groups.
+
+NetBox 4.7.2 has no UI bulk import for ObjectPermissions, so import the file through the API, with a token that may add permissions (a superuser or an administrator):
+
+```sh
+curl -X POST -H "Authorization: Bearer $NETBOX_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data @trueup-permissions.json \
+  https://netbox.example.com/api/users/permissions/
+```
+
+Then assign the imported permissions to the service account's user or group in NetBox, and create its token with `write_enabled` on if it applies plans: the export cannot set the token's `write_enabled`. NetBox doesn't enforce unique permission names, so importing twice creates duplicates: import once, or delete the old TrueUp permissions first. `netbox check` checks what TrueUp needs, not what else the token may do, and doesn't check constraints.
+
+`netbox.protect_main` doesn't change the export: it only changes whether runs target main or a branch. `netbox.manage_branches` on with `netbox.branching` off is a warning and adds no branch permissions. The command reads the configuration for `netbox.branching` and `netbox.manage_branches`, but needs neither the database nor NetBox, and is not audited. Without `-o json`, it prints a summary of the permissions and the import command. It exits 0 on success, 1 when writing output fails, 2 for a usage error, and 3 for a configuration error ([ADR 0043](adr/0043-export-the-permissions-trueups-token-needs.md)).
 
 ## List what the library defines
 
