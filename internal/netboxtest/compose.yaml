@@ -45,7 +45,7 @@ services:
       retries: 3
 
   valkey:
-    image: docker.io/valkey/valkey:9.2.1-alpine3.24@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+    image: docker.io/valkey/valkey:9.2.1-alpine3.24@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
     # No snapshots: the queue and cache are thrown away with the stack.
     command: ["valkey-server", "--save", "", "--appendonly", "no"]
     expose: ["6379"]
