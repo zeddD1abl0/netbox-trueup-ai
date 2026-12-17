@@ -135,7 +135,7 @@ The token comes from NetBox's own provisioning endpoint, `POST /api/users/tokens
 
 | Service | Image | Tag | Notes |
 | --- | --- | --- | --- |
-| `postgres` | `postgres` | `18.4-alpine3.24` | NetBox 4.7 needs PostgreSQL 15 or later. fsync is off, since the data is thrown away. |
+| `postgres` | `postgres` | `18.4-alpine3.24` | NetBox 4.7 needs PostgreSQL 15 or later. fsync is off, since the data is thrown away, and `max_connections` is 200, since the integration tests run many NetBox requests at once. |
 | `valkey` | `valkey/valkey` | `9.1.2-alpine3.24` | The Redis-compatible server netbox-docker uses. One instance holds the task queue (database 0) and the cache (database 1), with no snapshots. |
 | `netbox` (`stock`) | `netboxcommunity/netbox` | `v4.7.2-5.1.1` | NetBox 4.7.2, netbox-docker 5.1.1. Runs as the `netbox` user, as netbox-docker's own Compose file does. |
 | `netbox-branching` (`branching`) | built from `branching/` | | The same image, with netbox-branching 1.2.4. The same environment, port and health check as `netbox`. |
