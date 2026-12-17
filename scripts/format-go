@@ -1,0 +1,45 @@
+#!/bin/sh
+# Formats a Go file with gofumpt. Takes a path argument, so any harness can
+# call it. The Claude Code PostToolUse hook is a thin adapter around it.
+# See docs/adapters/claude-code.md.
+#
+# It runs gofumpt only, not goimports. An edit can leave a file half done,
+# with an import briefly unused or not yet added, and goimports would delete
+# the import, or add whichever package of that name it finds in the module
+# cache, which may be a dependency nobody chose. `make fmt`, the pre-commit
+# hook and lint still run goimports on finished code.
+#
+# Formatting is a convenience: failures are ignored, and lint catches
+# anything left.
+
+[ $# -ge 1 ] || exit 0
+file=$1
+
+case $file in
+  *.go) ;;
+  *) exit 0 ;;
+esac
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P) || exit 0
+case $file in
+  /*) ;;
+  *) file=$(pwd)/$file ;;
+esac
+
+# Resolve the file's directory, keeping any part that doesn't exist yet.
+realdir() { (cd "$1" 2>/dev/null && pwd -P); }
+dir=$(dirname "$file")
+rest=
+while [ ! -d "$dir" ]; do
+  rest=/$(basename "$dir")$rest
+  dir=$(dirname "$dir")
+done
+file=$(realdir "$dir")$rest/$(basename "$file")
+
+case $file in
+  "$root"/*) ;;
+  *) exit 0 ;;
+esac
+
+cd "$root" && .lefthook/with-tools golangci-lint fmt --no-config --enable gofumpt "$file" >/dev/null 2>&1
+exit 0

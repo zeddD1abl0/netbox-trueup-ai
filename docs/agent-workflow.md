@@ -1,6 +1,6 @@
 # Agent workflow and model-neutral development
 
-**Status:** reviewed 2026-12-17. The canonical-versus-adapter split is recorded in [ADR 0044](adr/0044-keep-agent-instructions-harness-neutral.md); the changes below are being made in follow-up pull requests.
+**Status:** reviewed 2026-12-17. The canonical-versus-adapter split is recorded in [ADR 0044](adr/0044-keep-agent-instructions-harness-neutral.md); the follow-up changes below are done: project skills live in [docs/skills/](skills/), review checklists are project skills, handoff artifacts live in [docs/handoff/](handoff/README.md), hooks are portable, and `AGENTS.md` is scannable.
 
 This document records how AI agents work on NetBox TrueUp AI, what is already
 model-neutral, what is tied to one agent harness, and what to change so that a
@@ -28,23 +28,25 @@ should make that true in practice.
   a disposable NetBox, run mutations where they pay, and review before opening a
   pull request.
 
-## What is tied to one harness today
+## What was tied to one harness, and where it lives now
 
-| Where | What is coupled |
-| --- | --- |
-| [`tooling.md`](tooling.md) §1.1 | Names Claude Code as "the primary AI agent" and pins "Model: Claude Opus (current: Opus 5.5)… Sonnet is fine for routine edits". |
-| [`README.md`](../README.md) | Says the code is written by AI coding agents "(currently Claude Code)". |
-| [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Points contributors at Claude Code, `CLAUDE.md` and `.claude/`. |
-| [ADR 0005](adr/0005-ai-first-development.md) | Names Claude Code and the `claude-md-management` plugin. |
-| [`tooling.md`](tooling.md) §1.2, §1.5, §1.7 | Plugin catalogue, "Checked-in Claude configuration", Claude-specific rejected tools. |
-| `.claude/skills/` | Valuable domain knowledge (`netbox-parity`, `db-change`, `add-netbox-object`) lives in a Claude-specific path. |
-| `.claude/hooks/` | Claude Code hook protocol: JSON on stdin, `CLAUDE_PROJECT_DIR`, exit 2. |
-| `.claude/memory/` and user-scope memory notes | The handoff prompt depends on notes (`m2-plan-decisions`, `agent-environment-gotchas`, `step21/23/24-…`) that are not in the repository. |
-| `.cache/next-session-prompt-stepNN.md` | Written in Claude Code idioms: "the Write tool", "a background agent's output file", "scratchpad", "my memory note", "Load the `netbox-labs` skills", "`/code-review high`", "the silent-failure hunter", "`pr-review-toolkit`". |
-| Review gates | Depend on Claude Code built-ins and plugins: `/code-review`, `/security-review`, `claude-security`, `pr-review-toolkit`. |
-| [`.gitignore`](../.gitignore) | `.cache/` is ignored, so step state, decisions, mutation scripts and handoff prompts are not versioned. |
+| Where | What was coupled | Where it lives now |
+| --- | --- | --- |
+| [`tooling.md`](tooling.md) §1.1 | Named Claude Code as "the primary AI agent" and pinned model names. | Model roles in `tooling.md`; Claude Code specifics in [docs/adapters/claude-code.md](adapters/claude-code.md). |
+| [`README.md`](../README.md) | Said the code is written by AI coding agents "(currently Claude Code)". | "for example Claude Code; see `docs/tooling.md` for adapters". |
+| [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Pointed contributors at Claude Code, `CLAUDE.md` and `.claude/`. | Points at `AGENTS.md` and the adapters. |
+| [ADR 0005](adr/0005-ai-first-development.md) | Named Claude Code and the `claude-md-management` plugin. | Amended by [ADR 0044](adr/0044-keep-agent-instructions-harness-neutral.md). |
+| [`tooling.md`](tooling.md)'s Claude sections | Plugin catalogue, "Checked-in Claude configuration", Claude-specific rejected tools. | Moved to [docs/adapters/claude-code.md](adapters/claude-code.md). |
+| `.claude/skills/` | Valuable domain knowledge lived in a Claude-specific path. | [docs/skills/](skills/); `.claude/skills` is a symlink. |
+| `.claude/hooks/` | Claude Code hook protocol: JSON on stdin, `CLAUDE_PROJECT_DIR`, exit 2. | Thin adapters around portable scripts in `scripts/`; lefthook blocks commits and pushes to `main`. |
+| `.claude/memory/` and user-scope memory notes | The handoff prompt depended on notes that were not in the repository. | [docs/handoff/decisions/](handoff/decisions/) and [docs/handoff/gotchas.md](handoff/gotchas.md); `.claude/memory/` is a pointer. |
+| `.cache/next-session-prompt-stepNN.md` | Written in Claude Code idioms. | [docs/handoff/template.md](handoff/template.md) and [docs/handoff/next-step.md](handoff/next-step.md). |
+| Review gates | Depended on Claude Code built-ins and plugins. | Project skills in [docs/skills/](skills/); Claude Code shortcuts map to them in the adapter document. |
+| [`.gitignore`](../.gitignore) | `.cache/` is ignored, so step state, decisions, mutation scripts and handoff prompts are not versioned. | `.cache/` is scratch; durable state lives in [docs/handoff/state/](handoff/state/). |
 
-## What to change
+## What to change (done)
+
+The changes below were made in the follow-up pull requests; the paths in the bullets are the ones they moved to.
 
 ### 1. Make the canonical layer explicit and the adapters thin
 
@@ -105,7 +107,7 @@ should make that true in practice.
   another harness can call them, or rely on `make fmt` and
   `make generate-check`.
 - Hooks are guardrails, not a security boundary; CI is the enforcement
-  ([`tooling.md`](tooling.md) §1.5).
+  ([docs/adapters/claude-code.md](adapters/claude-code.md)).
 
 ### 5. Make the handoff prompt a template, not a harness transcript
 
@@ -166,9 +168,9 @@ greenfield rewrite.
 - [`AGENTS.md`](../AGENTS.md), [`CLAUDE.md`](../CLAUDE.md),
   [`tooling.md`](tooling.md), [`architecture.md`](architecture.md),
   [`roadmap.md`](roadmap.md), and the ADRs.
-- The project skills in `.claude/skills/`.
-- The current step's state and decisions under `.cache/step25/` and the
-  next-session prompt `.cache/next-session-prompt-step25.md`.
+- The project skills in [`docs/skills/`](skills/).
+- The current step's state and decisions in [`docs/handoff/state/`](handoff/state/)
+  and the next-step handoff in [`docs/handoff/next-step.md`](handoff/next-step.md).
 - The code and tests on `main` after step 25 merges.
 
 ### Questions

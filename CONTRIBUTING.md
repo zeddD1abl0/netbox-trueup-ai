@@ -82,6 +82,7 @@ git push --force-with-lease
 - You are the author. Understand every line you submit, and be ready to explain it and respond to review.
 - You don't need to describe how you used AI. If your tool adds attribution, such as a `Co-Authored-By` trailer, leave it in.
 - Point your agent at [AGENTS.md](AGENTS.md), the canonical guide for any harness. Claude Code reads [CLAUDE.md](CLAUDE.md), which includes it, and the project's plugins and settings live in `.claude/`; another harness gets its own adapter that points back to `AGENTS.md` ([ADR 0044](docs/adr/0044-keep-agent-instructions-harness-neutral.md)).
+- Project skills and review checklists live in [docs/skills/](docs/skills/); durable decisions, gotchas and handoff state live in [docs/handoff/](docs/handoff/README.md).
 - Every pull request needs a human who has reviewed the change and is accountable for it. Unreviewed agent output will be closed.
 
 ## Review and merge

@@ -45,6 +45,9 @@ In practice:
 - [docs/architecture.md](docs/architecture.md): how it is designed
 - [docs/roadmap.md](docs/roadmap.md): what gets built next
 - [docs/tooling.md](docs/tooling.md): every tool and library we use, why, and how to set up a development environment
+- [docs/skills/](docs/skills/): project skills and review checklists any agent can follow
+- [docs/handoff/](docs/handoff/README.md): handoff template, durable decisions, gotchas and step state
+- [docs/adapters/claude-code.md](docs/adapters/claude-code.md): the Claude Code adapter
 - [docs/adr/](docs/adr/): architecture decision records
 
 ## Contributing
