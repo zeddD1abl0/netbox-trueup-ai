@@ -29,14 +29,14 @@ The first releases target **NetBox 4.7**.
 
 ## Why "AI" is in the name
 
-This project is AI-first. Most of its code is written by AI coding agents (currently Claude Code), directed by a human maintainer who reviews every change. The name says so up front rather than leaving it to the fine print.
+This project is AI-first. Most of its code is written by AI coding agents (for example Claude Code; see [docs/tooling.md](docs/tooling.md) for adapters), directed by a human maintainer who reviews every change. The name says so up front rather than leaving it to the fine print.
 
 In practice:
 
 - Every change reaches `main` through a pull request that a human reviews and merges. The one exception is Dependabot's routine updates, patch and minor releases of Go modules and test databases, which merge themselves once every required check passes ([ADR 0031](docs/adr/0031-merge-routine-dependabot-updates-automatically.md)).
 - The same CI checks, linters, security scanners and tests apply whether a person or an agent wrote the code.
 - Commits and pull requests credit the AI tools that helped write them.
-- The instructions agents follow are public: [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md) and [docs/tooling.md](docs/tooling.md).
+- The instructions agents follow are public: [AGENTS.md](AGENTS.md) is canonical, [CLAUDE.md](CLAUDE.md) is the Claude Code adapter, and [docs/tooling.md](docs/tooling.md) lists the tools and adapters.
 
 ## Documentation
 

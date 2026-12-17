@@ -10,6 +10,15 @@ NetBox TrueUp AI is a Go server that keeps [NetBox](https://github.com/netbox-co
 
 **NetBox target:** 4.7 ([ADR 0003](docs/adr/0003-initial-netbox-target.md)). Your training data about NetBox may be out of date; verify against the reference source (below) or current documentation.
 
+## Agent adapters
+
+This file is the canonical guide for every agent, whatever model or harness runs it ([ADR 0005](docs/adr/0005-ai-first-development.md), [ADR 0044](docs/adr/0044-keep-agent-instructions-harness-neutral.md)). Harness-specific configuration is an adapter that points back here:
+
+- **Claude Code:** [`CLAUDE.md`](CLAUDE.md) imports this file, and `.claude/` holds its settings, hooks and skills.
+- **Other harnesses:** add an adapter file or directory for the harness that points back to this file and the project skills. Keep the rules here, not in the adapter.
+
+Project skills, review checklists and durable decisions live in the repository, not in one harness's storage; [docs/agent-workflow.md](docs/agent-workflow.md) describes the layering.
+
 ## Commands
 
 | Task | Command |
@@ -49,9 +58,9 @@ Run `make check` before proposing a pull request, and `make test-integration` if
 | `internal/localdocker/` | Checks that tests' containers run on this machine's Docker and publish ports on 127.0.0.1 only, for `netboxtest` and `pgtest` |
 | `internal/filelock/` | Operating system file locks, shared and exclusive |
 | `internal/store/` | The storage interface: sources and snapshots, each source's definitions, comparisons, links, runs and plans, the branches runs use, and audit events; `store/sqlite/` and `store/postgres/` are the engines, each with its migrations, queries and sqlc's generated package, `store/engine/` chooses the engine, `store/storetest/` holds the tests every engine runs, and `store/postgres/pgtest/` starts PostgreSQL for them ([ADR 0011](docs/adr/0011-store-state-with-sqlc-and-goose.md), [ADR 0021](docs/adr/0021-forward-only-migrations-when-opening.md), [ADR 0022](docs/adr/0022-postgresql-schema-and-advisory-locks.md)) |
-| `docs/` | Documentation. `docs/architecture.md` describes the design, `docs/roadmap.md` the planned steps, `docs/adr/` holds decision records, and `docs/tooling.md` lists every tool and why it was chosen |
+| `docs/` | Documentation. `docs/architecture.md` describes the design, `docs/roadmap.md` the planned steps, `docs/adr/` holds decision records, `docs/tooling.md` lists every tool and why it was chosen, and `docs/agent-workflow.md` describes how agents work on the project |
 | `.github/` | CI workflows, Dependabot, issue and PR templates |
-| `.claude/` | Claude Code project settings and skills |
+| `.claude/` | Claude Code adapter: project settings, hooks and skills |
 
 ## Rules
 

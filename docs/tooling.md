@@ -23,7 +23,7 @@ Any pull request that adds, removes, or replaces a tool updates this file in the
 | Area | Choice |
 | --- | --- |
 | Language | Go (latest stable; previous release also supported) |
-| AI agent | Claude Code with project-level `CLAUDE.md` / `AGENTS.md`, shared plugins, and project skills |
+| AI agent | Any agent following `AGENTS.md`; Claude Code is the checked-in adapter |
 | NetBox access | Own thin REST client, driven by the target NetBox's OpenAPI schema |
 | Storage | SQLite (single node) and PostgreSQL (HA) via sqlc + goose |
 | Web UI | Server-rendered: templ + htmx, CodeMirror 6 for YAML editing |
@@ -40,12 +40,24 @@ Any pull request that adds, removes, or replaces a tool updates this file in the
 
 ### 1.1 Agent
 
-| Tool | Status | Why |
-| --- | --- | --- |
-| [Claude Code](https://github.com/anthropics/claude-code) (CLI or VS Code extension) | Use | The primary AI agent for this project. All project AI configuration (`CLAUDE.md`, `.claude/`) targets it. |
-| Model: Claude Opus (current: Opus 5.5) | Use | Best results for design, the comparison engine, and reviews. Sonnet is fine for routine edits. |
+`AGENTS.md` (the cross-tool convention, see [agents.md](https://agents.md)) is the canonical agent guide. Any AI agent can contribute, whatever model or harness runs it. Harness-specific configuration is an adapter that points back to `AGENTS.md`; [ADR 0044](adr/0044-keep-agent-instructions-harness-neutral.md) records the split, and [docs/agent-workflow.md](agent-workflow.md) describes the layering.
 
-Any AI agent can contribute. `AGENTS.md` (the cross-tool convention, see [agents.md](https://agents.md)) is the canonical agent guide. `CLAUDE.md` imports it and adds only Claude-specific notes, so other agents and Claude read the same rules.
+| Role | Use for | Notes |
+| --- | --- | --- |
+| Design and review | Architecture, specs, comparison rules, security and correctness review | Use the strongest reasoning model available. Put design decisions to the maintainer before code. |
+| Implementation | Features, tests, refactors and bug fixes | A fast, capable coding model. Keep steps small and let the objective gates check the result. |
+| Mechanical | Documentation edits, formatting, test runs, mechanical refactors | A cheap, fast model is fine. |
+
+Models tested (informational, not prescriptive):
+
+| Date | Model | Harness | Notes |
+| --- | --- | --- | --- |
+| 2026-12-17 | Claude Opus 5.5 | Claude Code | Design, the comparison engine and reviews in milestones 1 and 2. |
+| 2026-12-17 | Claude Sonnet | Claude Code | Routine edits. |
+
+A model switch mid-step needs the step's state and decisions files and a fresh `make check` baseline.
+
+**Claude Code adapter:** [Claude Code](https://github.com/anthropics/claude-code) (CLI or VS Code extension) is one adapter. `CLAUDE.md` imports `AGENTS.md` and adds Claude Code specifics; `.claude/` holds its settings, hooks and skills. Sections 1.2, 1.5 and 1.7 describe that adapter.
 
 ### 1.2 Plugins used in development
 
