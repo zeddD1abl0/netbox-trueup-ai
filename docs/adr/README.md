@@ -10,7 +10,7 @@ An architecture decision record (ADR) captures one significant decision: the pro
 | [0002](0002-license.md) | License under Apache 2.0 | Accepted |
 | [0003](0003-initial-netbox-target.md) | Target NetBox 4.7 first | Accepted |
 | [0004](0004-contribution-workflow.md) | Contribution workflow | Accepted, with an exception for Dependabot's routine updates in [0031](0031-merge-routine-dependabot-updates-automatically.md) |
-| [0005](0005-ai-first-development.md) | AI-first development | Accepted, with an exception for Dependabot's routine updates in [0031](0031-merge-routine-dependabot-updates-automatically.md) |
+| [0005](0005-ai-first-development.md) | AI-first development | Accepted, with an exception for Dependabot's routine updates in [0031](0031-merge-routine-dependabot-updates-automatically.md); canonical instructions are harness-neutral with thin adapters in [0044](0044-keep-agent-instructions-harness-neutral.md) |
 | [0006](0006-manage-only-linked-objects.md) | Manage only objects a person has imported | Accepted; links are per NetBox object, to their primary's file, since [0037](0037-link-each-netbox-object-once-for-every-target.md) |
 | [0007](0007-provenance-and-changelog-messages.md) | Keep provenance in TrueUp, and mark NetBox writes with changelog messages only | Accepted; the message is the plan's number and its approver alone, in [0041](0041-apply-plans-once-and-recover-by-reading-netbox.md) |
 | [0008](0008-describe-object-types-with-specs.md) | Describe NetBox object types with declarative specs | Accepted |
@@ -49,6 +49,7 @@ An architecture decision record (ADR) captures one significant decision: the pro
 | [0041](0041-apply-plans-once-and-recover-by-reading-netbox.md) | Apply plans once, and recover by reading NetBox | Accepted; `run abandon`'s events of links given back name the plan that made each, in [0042](0042-follow-a-runs-branch-and-create-branches.md) |
 | [0042](0042-follow-a-runs-branch-and-create-branches.md) | Follow what becomes of a run's branch, and create branches where branch management is on | Accepted |
 | [0043](0043-export-the-permissions-trueups-token-needs.md) | Export the permissions TrueUp's token needs | Accepted |
+| [0044](0044-keep-agent-instructions-harness-neutral.md) | Keep agent instructions harness-neutral, with thin adapters | Accepted |
 
 ## When to write one
 
