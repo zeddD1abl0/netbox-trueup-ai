@@ -45,3 +45,10 @@ The parity test, `TestCompareParity` in `cmd/netbox-trueup-ai`'s integration tes
 go test -tags integration ./cmd/netbox-trueup-ai -run TestCompareParity -v \
   -parity-library "$PWD/.cache/devicetype-library" -parity-sample 400
 ```
+
+The creation parity test, `TestCreateParity` in the same package, imports the test library through NetBox's own YAML import into one NetBox and imports, plans and applies the same files with TrueUp into a second NetBox. It matches each device type and manufacturer by NetBox's uniqueness rules, the fields that would reject a merge, and compares every field the specs describe, defaults included. Differences on an explicit allowlist pass; any other fails. It starts a second NetBox, so it takes about five minutes more than `TestCompareParity`; run it against a sample of the whole library with a longer timeout:
+
+```sh
+go test -tags integration ./cmd/netbox-trueup-ai -run TestCreateParity -v -timeout 60m \
+  -parity-library "$PWD/.cache/devicetype-library" -parity-sample 400
+```
