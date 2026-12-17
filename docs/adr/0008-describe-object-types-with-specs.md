@@ -69,4 +69,4 @@ Chosen option: "Generic objects described by hand-written declarative specs, che
 
 ## More information
 
-The `add-netbox-object` project skill ([tooling.md §1.4](../tooling.md#14-project-skills-we-will-write-these)) will hold the checklist for writing a spec. Choosing between kin-openapi and plain JSON decoding for the contract test is a spike in milestone 1 ([roadmap.md](../roadmap.md)).
+The `add-netbox-object` project skill ([tooling.md §1.2](../tooling.md#12-project-skills)) holds the checklist for writing a spec. Choosing between kin-openapi and plain JSON decoding for the contract test is a spike in milestone 1 ([roadmap.md](../roadmap.md)).

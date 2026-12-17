@@ -1,14 +1,8 @@
----
-name: step25-export-permissions-decisions
-description: "Step 25 (export the permissions TrueUp's token needs): decisions accepted 2026-12-16; JSON array for POST /api/users/permissions/ (NetBox 4.7.2 has no UI bulk import for ObjectPermissions); one permission per action set; no users/groups/constraints; never delete/merge/revert/archive/sync/migrate/bypass/superuser; ADR 0043"
-metadata:
-  node_type: memory
-  type: project
-  originSessionId: 7026f340-477e-4777-ae07-59a73a5ebe8a
-  modified: 2026-12-16T04:48:00.000Z
----
+# step25-export-permissions-decisions
 
-# Step 25: export the permissions TrueUp's token needs
+> Step 25 (export the permissions TrueUp's token needs): decisions accepted 2026-12-16; JSON array for POST /api/users/permissions/ (NetBox 4.7.2 has no UI bulk import for ObjectPermissions); one permission per action set; no users/groups/constraints; never delete/merge/revert/archive/sync/migrate/bypass/superuser; ADR 0043
+
+## Step 25: export the permissions TrueUp's token needs
 
 Step 25, `feat(netbox): export the permissions TrueUp's token needs`, branch `feat/export-permissions` from main
 `36b2eef` (PR #55, step 24, merged; all checks green). Full draft with findings and sources:

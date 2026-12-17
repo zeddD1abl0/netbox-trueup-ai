@@ -1,9 +1,9 @@
 # Development tooling
 
-This document lists the tools, libraries, and AI skills used to build NetBox TrueUp AI, and why each was chosen. It doubles as a reference for setting up a complete development environment, including AI-assisted development with your own Claude account.
+This document lists the tools, libraries, and AI skills used to build NetBox TrueUp AI, and why each was chosen. It doubles as a reference for setting up a complete development environment, including AI-assisted development with your own AI account.
 
 **Audience:** human contributors and AI coding agents.
-**Last reviewed:** 2026-10-28. Versions mentioned are current as of that date; `mise.toml`, `go.mod`, and the workflow files are the source of truth once they exist.
+**Last reviewed:** 2026-12-17. Versions mentioned are current as of that date; `mise.toml`, `go.mod`, and the workflow files are the source of truth once they exist.
 
 ## Status legend
 
@@ -57,42 +57,21 @@ Models tested (informational, not prescriptive):
 
 A model switch mid-step needs the step's state and decisions files and a fresh `make check` baseline.
 
-**Claude Code adapter:** [Claude Code](https://github.com/anthropics/claude-code) (CLI or VS Code extension) is one adapter. `CLAUDE.md` imports `AGENTS.md` and adds Claude Code specifics; `.claude/` holds its settings, hooks and skills. Sections 1.2, 1.5 and 1.7 describe that adapter.
+**Harness adapters:** [Claude Code](https://github.com/anthropics/claude-code) (CLI or VS Code extension) is one adapter; its plugins, hooks, settings and shortcuts are in [docs/adapters/claude-code.md](adapters/claude-code.md). Another harness gets its own adapter that points back to `AGENTS.md`, `docs/skills/` and `docs/handoff/`.
 
-### 1.2 Plugins used in development
+### 1.2 Project skills
 
-These plugins were already installed in the original development environment. They are listed in the project's `.claude/settings.json` (`extraKnownMarketplaces` and `enabledPlugins`), so Claude Code offers to install them when you trust the repository folder.
+These live in [`docs/skills/`](skills/) and are versioned with the code. `.claude/skills` is a symlink to that directory, so Claude Code discovers them; another harness reads the same files. Each one is written when the code it describes first exists, so it documents a real procedure rather than a guess.
 
-| Plugin | Source | Used for |
-| --- | --- | --- |
-| `netbox-labs` | [netboxlabs/skills](https://github.com/netboxlabs/skills) | NetBox domain knowledge. See the skill breakdown below. |
-| `gopls-lsp` | [claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Lets Claude use the Go language server: definitions, references, diagnostics. Needs `gopls` on `PATH`. |
-| `pr-review-toolkit` | claude-plugins-official | Pre-PR review agents. `silent-failure-hunter` matters most here, because a sync engine that swallows errors silently corrupts NetBox data. `type-design-analyzer` reviews the comparison model types. `pr-test-analyzer` checks coverage. |
-| `claude-security` | claude-plugins-official | Security scans of the codebase and of PR diffs, with verified patch suggestions. |
-| `context7` | claude-plugins-official ([upstash/context7](https://github.com/upstash/context7)) | Current library documentation, so the agent doesn't rely on stale training data for fast-moving dependencies. |
-| `playwright` | claude-plugins-official ([microsoft/playwright-mcp](https://github.com/microsoft/playwright-mcp)) | Lets Claude drive the web UI in a real browser to check its own UI changes. |
-| `hookify` | claude-plugins-official | Writes and maintains the project's guardrail hooks (section 1.5). |
-| `frontend-design` | claude-plugins-official | Design guidance for the web UI. |
-| `claude-md-management` | claude-plugins-official | Keeps `CLAUDE.md` / `AGENTS.md` accurate as the project evolves. |
-| `session-report` | claude-plugins-official | Optional. Usage and token reports for your own sessions; not used by the project. |
-
-Built-in Claude Code skills we rely on: `/code-review` and `/security-review` before opening a PR, `/simplify` after a feature lands, and `/init` once at bootstrap.
-
-**NetBox skills (from `netbox-labs`):**
-
-| Skill | Used for |
+| Skill | Purpose |
 | --- | --- |
-| `netbox-api-integration` | REST client design: pagination (including cursor pagination in 4.6+), ETag/`If-Match` concurrency control, v2 tokens, bulk operations. |
-| `netbox-data-modeling` | Dependency ordering for sync (for example, manufacturers before device types) and choosing natural keys. |
-| `netbox-administration` | Object permissions and API tokens. This is the basis for the feature that generates an importable permission set for the token in use. |
-| `netbox-migration` | Import patterns and dependency order for bulk loads. |
-| `netbox-ndx` | Structure of the community device-type library, a likely first sync source. |
-| `netbox-review-integration` | Reviews our NetBox client code for pagination, auth, and performance mistakes. |
-| `netbox-branching`, `netbox-changes` | Running syncs in NetBox branches, which people merge in NetBox (milestone 2, ADR 0033). Covers the branch lifecycle, the branch header, conflicts and merge gating. TrueUp doesn't integrate with NetBox Changes, but its change requests and merge gating work on TrueUp's branches, so `netbox-changes` says what people meet there. |
-| `netbox-diode` | Reference only. We evaluated Diode as the write path and did not choose it (section 9). |
-| `setup-mcp` | Optional. Connects a NetBox MCP server to a local development NetBox (section 1.6). |
-
-The remaining `netbox-labs` skills (plugin development, custom scripts, assurance, discovery, and so on) cover NetBox features this project doesn't touch.
+| `add-netbox-object` | Checklist for teaching TrueUp a new NetBox object type or child collection (ADR 0008): its spec, schema snapshot and choices, tests against NetBox's defaults, import and validation, how each format reads it, how compare reads it from NetBox, the parity test and the docs. Written in roadmap step 12, from the object types of steps 8 to 12; override handling joins it in milestone 5. |
+| `netbox-parity` | Before writing comparison rules for a field, look up how NetBox itself validates and serializes it in the pinned NetBox source (section 3.1). The aim is to match NetBox's behaviour, not guess at it. Written in roadmap step 8, from writing the manufacturer and device type specs. |
+| `db-change` | Add a migration and queries for **both** SQLite and PostgreSQL, regenerate sqlc, extend the shared storage tests, and run them on both engines. Written in roadmap step 6; its PostgreSQL steps are required since step 7. |
+| `write-adr` | Create a numbered ADR from the template, add it to the index, and link any ADR it supersedes. |
+| `code-review` | Review a change for correctness bugs in the paths that run, before opening a pull request. Repeat until a round finds no correctness bug. |
+| `security-review` | Review a change for security problems: injection, secrets, authentication, network, file and database access, and untrusted input. |
+| `silent-failure-review` | Find places where errors are swallowed, ignored or turned into success, especially in sync, comparison, apply and store code. |
 
 ### 1.3 Third-party Go skills
 
@@ -115,49 +94,14 @@ From [samber/cc-skills-golang](https://github.com/samber/cc-skills-golang) (MIT)
 
 Third-party skills are instructions that run with your agent's permissions. Read them before installing, and pin to a commit.
 
-### 1.4 Project skills (we will write these)
+### 1.4 Harness adapters
 
-These live in `.claude/skills/` and are versioned with the code. Each one is written when the code it describes first exists, so it documents a real procedure rather than a guess.
+- **Claude Code:** [docs/adapters/claude-code.md](adapters/claude-code.md) describes the plugins, checked-in settings, hooks and shortcuts. `CLAUDE.md` imports `AGENTS.md`; `.claude/` holds the adapter.
+- **Other harnesses:** add an adapter file or directory that points back to `AGENTS.md`, `docs/skills/` and `docs/handoff/`. Keep the rules in `AGENTS.md`, not in the adapter.
 
-| Skill | Purpose |
-| --- | --- |
-| `add-netbox-object` | Checklist for teaching TrueUp a new NetBox object type or child collection (ADR 0008): its spec, schema snapshot and choices, tests against NetBox's defaults, import and validation, how each format reads it, how compare reads it from NetBox, the parity test and the docs. Written in roadmap step 12, from the object types of steps 8 to 12; override handling joins it in milestone 5. |
-| `netbox-parity` | Before writing comparison rules for a field, look up how NetBox itself validates and serializes it in the pinned NetBox source (section 3.1). The aim is to match NetBox's behaviour, not guess at it. Written in roadmap step 8, from writing the manufacturer and device type specs. |
-| `db-change` | Add a migration and queries for **both** SQLite and PostgreSQL, regenerate sqlc, extend the shared storage tests, and run them on both engines. Written in roadmap step 6; its PostgreSQL steps are required since step 7. |
-| `write-adr` | Create a numbered ADR from the template, add it to the index, and link any ADR it supersedes. |
-
-### 1.5 Checked-in Claude configuration
-
-| File | Purpose |
-| --- | --- |
-| `AGENTS.md` | Canonical guide for AI agents: build and test commands, architecture map, rules (no secrets, generated files, commit format, ADRs). |
-| `CLAUDE.md` | Imports `AGENTS.md` and adds Claude-specific notes only. |
-| `.claude/settings.json` | Shared plugin list, a permission allowlist for safe commands (`make` targets, `go test`, read-only `git`), deny rules for secret files, and the hooks below. |
-| `.claude/hooks/` | Scripts the hooks run. POSIX `sh`, with no dependency beyond the pinned toolchain. |
-| `.claude/skills/` | Project skills (section 1.4). |
-
-Hooks are guardrails for agents, not a security boundary; CI is the real enforcement.
-
-| Hook | Status |
-| --- | --- |
-| Format each Go file Claude edits or writes with gofumpt (`.claude/hooks/format-go.sh`, a `PostToolUse` hook). Not goimports: run on a half-finished edit, it deletes an import that is briefly unused, or adds whichever package of that name is in the module cache, which once picked a stray YAML fork. `make fmt`, the pre-commit hook and lint run goimports on finished code. | In place |
-| Block edits to generated files: sqlc's packages (the `out:` lines of `sqlc.yaml`), `CHANGELOG.md`, and any file that starts with Go's `// Code generated ... DO NOT EDIT.` marker, as templ's output will (`.claude/hooks/block-generated.sh`, a `PreToolUse` hook). It names the source to change instead. Bundled UI assets join when they exist. | In place |
-| Block `git commit` on `main`, force-pushes, and `--no-verify`. | Planned, backlog |
-| Block reads of `.env*`, key files, and anything under `secrets/`. | Planned, backlog |
-
-Personal overrides go in `.claude/settings.local.json`, which is gitignored.
-
-### 1.6 Optional: NetBox MCP server
+### 1.5 Optional: NetBox MCP server
 
 [netboxlabs/netbox-mcp-server](https://github.com/netboxlabs/netbox-mcp-server), pointed at your **local development** NetBox with a read-only token, lets the agent check real object shapes and field values while working. Configure it at user or local scope. Never commit its token, and never point it at production.
-
-### 1.7 AI tooling we chose not to use
-
-| Tool | Reason |
-| --- | --- |
-| [Claude Code GitHub Action](https://github.com/anthropics/claude-code-action) (automated PR review) | Not initially. On a public repository it needs an API key secret and would process untrusted PR content (a prompt-injection risk). Maintainers review PRs. Revisit with a read-only, no-secrets design. |
-| Claude Docs, Google Docs | Project documentation lives in the repository so it is versioned and reviewed with the code. |
-| `claude-api` skill | The product doesn't call an LLM. |
 
 ---
 
@@ -166,7 +110,7 @@ Personal overrides go in `.claude/settings.local.json`, which is gitignored.
 | Tool | Status | Why |
 | --- | --- | --- |
 | [Go](https://go.dev) | Use | Required by the project brief. Single static binary for every target. `go.mod` declares the previous supported release so contributors on either supported Go version can build. CI tests both; releases use the latest. |
-| [gopls](https://pkg.go.dev/golang.org/x/tools/gopls) | Use | Go language server for editors and for Claude (via `gopls-lsp`). |
+| [gopls](https://pkg.go.dev/golang.org/x/tools/gopls) | Use | Go language server for editors and agents (Claude Code via `gopls-lsp`). |
 | [mise](https://mise.jdx.dev) | Use | One `mise.toml` pins every tool version, Go included. Local machines, the dev container, and CI all read it, so everyone runs the same versions. Uses checksum-verified backends where available. Go and Node take the latest patch release promptly, because those releases usually carry security fixes. Other tools wait until a release has been public for 7 days. |
 | GNU Make | Use | Thin task runner (`make test`, `make lint`, `make generate`). Preinstalled on Linux and macOS, and well understood by humans and agents. Targets only wrap `go` commands, so Windows contributors can run those directly or use the dev container. |
 | [Dev container](https://containers.dev) | Use | `.devcontainer/` gives a ready environment in VS Code or GitHub Codespaces: Go, mise tools, Docker-in-Docker, and the [Claude Code dev container feature](https://github.com/anthropics/devcontainer-features). |
@@ -256,8 +200,8 @@ Personal overrides go in `.claude/settings.local.json`, which is gitignored.
 | [go-cmp](https://github.com/google/go-cmp) | Use | Readable diffs in test failures. Test-only; never used in production code. |
 | [testcontainers-go](https://golang.testcontainers.org) | Use | Integration tests start real containers: a disposable NetBox, and PostgreSQL for the storage tests. Test-only, core module only, so no PostgreSQL module: `pgtest` starts the image that `internal/store/postgres/pgtest/compose.yaml` pins, PostgreSQL 16, on 127.0.0.1, and gives each test a database of its own. The NetBox stack is defined once, in `internal/netboxtest/compose.yaml`, which `make netbox-up` runs with Docker Compose. `netboxtest` reads the same file and runs each service of the chosen profile with the core module, building the `branching` profile's image with it from the files it embeds, and rejects any Compose key it can't run the same way, so the two can't drift. It also imports moby's API types, which the core module's container options take. Integration tests carry the `integration` build tag, run with `make test-integration`, and have their own CI job. CI runs them against every supported NetBox version, which is 4.7.2 for now, with and without netbox-branching. Its reaper container, which removes what a crashed test leaves behind, publishes a control port on every interface while tests run; [the README](../internal/netboxtest/README.md#the-reaper) says how to keep it off a network you don't trust. |
 | [goleak](https://github.com/uber-go/goleak) | Use | Catches goroutine leaks in a long-running service. |
-| [Playwright](https://playwright.dev) | Later | End-to-end UI tests in CI. Claude also uses the Playwright MCP plugin interactively. |
-| [lefthook](https://github.com/evilmartians/lefthook) | Use | Fast Git hooks from a single binary: format, lint changed files, gitleaks, commit-message check. Hooks are a convenience; CI enforces the same checks. |
+| [Playwright](https://playwright.dev) | Later | End-to-end UI tests in CI. Agents can also use the Playwright MCP plugin interactively. |
+| [lefthook](https://github.com/evilmartians/lefthook) | Use | Fast Git hooks from a single binary: block commits on `main`, format, lint changed files, gitleaks, commit-message check, and block pushes to `main`. Hooks are a convenience; CI and the main ruleset enforce the same checks. |
 
 Generated code (sqlc, templ, bundled JS) is committed. CI regenerates it and fails if the result differs from what is committed. For sqlc, `make generate` regenerates its packages, and `make generate-check` generates them afresh into a temporary copy and fails on any difference, a missing or left-over file included. It is part of `make check`, and a step in CI's "Lint and scan" job.
 
@@ -360,23 +304,6 @@ Once the bootstrap PRs land, most of this is automated by `mise.toml`, `.devcont
 1. Install Git, Docker with Compose, and [mise](https://mise.jdx.dev/getting-started.html).
 2. In the repository, run `mise install` to install the pinned toolchain, including Go. Then run `make hooks` to install the Git hooks. You don't need to activate mise in your shell: `make` and the Git hooks find the pinned tools themselves, including when Git runs from an IDE or an AI agent.
 3. Set up [commit signing](../CONTRIBUTING.md#signing-commits), and authenticate the GitHub CLI with `gh auth login`.
-4. Install Claude Code ([instructions](https://github.com/anthropics/claude-code)) and sign in with your own Claude account. Optionally install the VS Code extension.
-5. Open Claude Code in the repository and trust the folder. When prompted, install the plugins listed in `.claude/settings.json`. To install them by hand instead:
-
-   ```text
-   /plugin marketplace add anthropics/claude-plugins-official
-   /plugin marketplace add netboxlabs/skills
-   /plugin install netbox-labs@netbox-labs
-   /plugin install gopls-lsp@claude-plugins-official
-   /plugin install pr-review-toolkit@claude-plugins-official
-   /plugin install claude-security@claude-plugins-official
-   /plugin install context7@claude-plugins-official
-   /plugin install playwright@claude-plugins-official
-   /plugin install hookify@claude-plugins-official
-   /plugin install frontend-design@claude-plugins-official
-   /plugin install claude-md-management@claude-plugins-official
-   ```
-
-6. Optional: copy the Go skills listed in section 1.3 from a reviewed commit of [samber/cc-skills-golang](https://github.com/samber/cc-skills-golang) into `~/.claude/skills/`.
-7. Optional: run a local NetBox with `make netbox-up` and set up the NetBox MCP server against it (section 1.6).
-8. Run `make check` to confirm the environment works.
+4. Choose an agent harness and follow its adapter. For Claude Code, follow [docs/adapters/claude-code.md](adapters/claude-code.md#setting-up-claude-code): install Claude Code, trust the folder, and install the plugins listed in `.claude/settings.json`. Another harness needs only an adapter that points at `AGENTS.md`, `docs/skills/` and `docs/handoff/`.
+5. Optional: run a local NetBox with `make netbox-up` and set up the NetBox MCP server against it (section 1.5).
+6. Run `make check` to confirm the environment works.

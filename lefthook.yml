@@ -7,6 +7,14 @@
 pre-commit:
   parallel: true
   jobs:
+    - name: block commits on main
+      run: |
+        branch=$(git symbolic-ref --quiet --short HEAD || true)
+        if [ "$branch" = "main" ]; then
+          echo "Commits on main are not allowed: work on a branch and open a pull request."
+          exit 1
+        fi
+
     - name: format Go
       glob: "*.go"
       run: .lefthook/with-tools golangci-lint fmt {staged_files}
@@ -39,3 +47,8 @@ commit-msg:
           echo "See CONTRIBUTING.md#commit-messages"
           exit 1
         fi
+
+pre-push:
+  jobs:
+    - name: block pushes to main
+      run: .lefthook/block-push

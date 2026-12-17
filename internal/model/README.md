@@ -18,7 +18,7 @@ Each spec package keeps a snapshot of NetBox's schema in `testdata/openapi.json`
 - `make schema` rewrites the snapshots from a disposable NetBox, then runs `make generate`. Run it after adding an endpoint, or when the target NetBox changes, and review the diff: it is how NetBox's API changed.
 - `make generate` regenerates the choice values, and `make generate-check` checks them. Never edit `choices_gen.go` by hand.
 
-To write or change a spec, follow the `netbox-parity` project skill in [`.claude/skills/netbox-parity/SKILL.md`](../../.claude/skills/netbox-parity/SKILL.md): it says where NetBox's source holds each rule, and how to check it. To add a whole object type or child collection, follow the `add-netbox-object` skill in [`.claude/skills/add-netbox-object/SKILL.md`](../../.claude/skills/add-netbox-object/SKILL.md).
+To write or change a spec, follow the `netbox-parity` project skill in [`docs/skills/netbox-parity/SKILL.md`](../../docs/skills/netbox-parity/SKILL.md): it says where NetBox's source holds each rule, and how to check it. To add a whole object type or child collection, follow the `add-netbox-object` skill in [`docs/skills/add-netbox-object/SKILL.md`](../../docs/skills/add-netbox-object/SKILL.md).
 
 ## Slugs as NetBox's UI makes them
 

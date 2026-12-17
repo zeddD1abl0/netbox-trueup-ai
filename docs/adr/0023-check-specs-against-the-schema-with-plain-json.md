@@ -79,5 +79,5 @@ Chosen option: "Plain `encoding/json`, a trimmed snapshot checked against the li
 ## More information
 
 - The spike's prototype and measurements are summarized in the pull request that made this decision.
-- How to write a spec, and check it against NetBox's source and schema, is in the `netbox-parity` project skill (`.claude/skills/netbox-parity/SKILL.md`).
+- How to write a spec, and check it against NetBox's source and schema, is in the `netbox-parity` project skill (`docs/skills/netbox-parity/SKILL.md`).
 - drf-spectacular's ChoiceField extension, which gives a choice field as `{value, label}` and lists the blank and null values among its choices: `ChoiceFieldFix` in `netbox/core/api/schema.py`.
