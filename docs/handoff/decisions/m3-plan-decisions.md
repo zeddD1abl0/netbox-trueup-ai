@@ -47,6 +47,6 @@ Milestone 3 ("web UI") planned and accepted 2026-12-18, after milestone 2 closed
 - 0052: SAML library (step 33).
 - 0053: SCIM implementation (step 35).
 
-**State (2026-12-18):** step 27 on branch `docs/m3-plan` from `main` (`9be1a88`). Step 27 updates the roadmap, architecture, tooling, ADR index, ADRs 0045 and 0046, and the handoff.
+**State (2026-12-18):** step 27 on branch `docs/m3-plan` from `main` (`9be1a88`), PR #64. Step 27 updates the roadmap, architecture, tooling, ADR index, ADRs 0045 and 0046, and the handoff.
 
 **How to apply:** follow these in each step; flag deviations in the PR and `docs/handoff/state/stepNN/`. Related: [[m2-plan-decisions]], [[design-against-open-source-netbox]], [[commits-are-standard]].

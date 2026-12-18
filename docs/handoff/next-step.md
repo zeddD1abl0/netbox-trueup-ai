@@ -1,11 +1,11 @@
 # Handoff: roadmap step 28
 
-**Status:** 2026-12-18. Step 27 on branch `docs/m3-plan` from `main` (`9be1a88`); PR to open after the commit. Milestone 2 closed with step 26 in #59.
+**Status:** 2026-12-18. Step 27 on branch `docs/m3-plan` from `main` (`9be1a88`), PR #64 open. Milestone 2 closed with step 26 in #59.
 **Next step:** roadmap step 28, `feat(web): serve the UI shell with side navigation and built-in themes`, the first step of milestone 3.
 
 ## State
 
-- Repository state: `main` is at `9be1a88` (step 26, #59), with Dependabot updates after it. Branch `docs/m3-plan` holds step 27's docs changes; no PR yet.
+- Repository state: `main` is at `9be1a88` (step 26, #59), with Dependabot updates after it. Branch `docs/m3-plan` holds step 27's docs changes; PR #64 is open.
 - Environment: a disposable NetBox may still be running from step 26 (`make netbox-up NETBOX_PROFILE=branching`). It is disposable and goes with `make netbox-down`; start afresh if you need a clean NetBox. `make netbox-up` writes a new superuser token to `.cache/netbox/token`.
 - Dependabot's routine updates merge themselves ([ADR 0031](../adr/0031-merge-routine-dependabot-updates-automatically.md)), so `main` can move under the branch. Rebase if it conflicts, and never push to a Dependabot branch.
 - First, check that #59 and the Dependabot updates are merged and CI is green. If a check failed, read the failing job's log and fix it before branching.

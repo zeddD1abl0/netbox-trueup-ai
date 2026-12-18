@@ -307,7 +307,7 @@ flowchart LR
 
 Steps not connected in the graph can run in parallel. Each step updates the docs it affects, and adds dependencies to [tooling.md](tooling.md) with the reason in its PR description.
 
-- **27. `docs(roadmap): plan milestone 3`.**
+- **27. `docs(roadmap): plan milestone 3`.** Done in #64.
   - This plan, the architecture and tooling updates, [ADR 0045](adr/0045-web-ui-side-navigation-and-themes.md) for the Style A side-navigation UI and built-in themes, and [ADR 0046](adr/0046-sign-in-methods-and-proxy-authentication.md) for local, OIDC, SAML, proxy and SCIM sign-in, amending ADR 0015 for opt-in proxy authentication.
   - The maintainer's answers are recorded in [docs/handoff/decisions/m3-plan-decisions.md](handoff/decisions/m3-plan-decisions.md).
 
