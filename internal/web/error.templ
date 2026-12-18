@@ -1,0 +1,45 @@
+package web
+
+import "strconv"
+
+templ errorPage(code int, message string, requestID string, homeURL string) {
+	<div class="panel">
+		<div class="panel-header">
+			<h2>{ message }</h2>
+		</div>
+		<div class="panel-body">
+			<p class="muted">Error { strconv.Itoa(code) }</p>
+			if requestID != "" {
+				<p class="muted">Request ID: <span class="mono">{ requestID }</span></p>
+			}
+			<p><a href={ homeURL }>Go to the home page</a></p>
+		</div>
+	</div>
+}
+
+templ minimalErrorPage(code int, message string, requestID string, assetURL string) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ message } — NetBox TrueUp AI</title>
+			<link rel="stylesheet" href={ assetURL }/>
+		</head>
+		<body>
+			<div class="container">
+				<div class="panel">
+					<div class="panel-header">
+						<h2>{ message }</h2>
+					</div>
+					<div class="panel-body">
+						<p class="muted">Error { strconv.Itoa(code) }</p>
+						if requestID != "" {
+							<p class="muted">Request ID: <span class="mono">{ requestID }</span></p>
+						}
+					</div>
+				</div>
+			</div>
+		</body>
+	</html>
+}

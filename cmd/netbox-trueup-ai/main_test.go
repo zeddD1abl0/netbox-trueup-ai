@@ -219,6 +219,13 @@ netbox.max_response_size   default                     32MiB
 netbox.branching           default                     false
 netbox.protect_main        default                     true
 netbox.manage_branches     default                     false
+web.listen                 default                     127.0.0.1:8080
+web.base_url               default                     (not set)
+web.read_timeout           default                     15s
+web.write_timeout          default                     30s
+web.idle_timeout           default                     1m
+web.max_request_size       default                     1MiB
+web.theme                  default                     netbox
 sources[0].name            file                        devicetype-library
 sources[0].kind            file                        git
 sources[0].url             file                        https://github.com/netbox-community/devicetype-library.git
@@ -268,6 +275,13 @@ func TestConfigShowJSON(t *testing.T) {
 			{Key: "netbox.branching", Value: "false", Origin: "default"},
 			{Key: "netbox.protect_main", Value: "true", Origin: "default"},
 			{Key: "netbox.manage_branches", Value: "false", Origin: "default"},
+			{Key: "web.listen", Value: "127.0.0.1:8080", Origin: "default"},
+			{Key: "web.base_url", Value: "", Origin: "default"},
+			{Key: "web.read_timeout", Value: "15s", Origin: "default"},
+			{Key: "web.write_timeout", Value: "30s", Origin: "default"},
+			{Key: "web.idle_timeout", Value: "1m", Origin: "default"},
+			{Key: "web.max_request_size", Value: "1MiB", Origin: "default"},
+			{Key: "web.theme", Value: "netbox", Origin: "default"},
 			{
 				Key: "sources", Origin: "file", Name: "sources",
 				Value: []any{map[string]any{
@@ -313,6 +327,13 @@ netbox.max_response_size  default  32MiB
 netbox.branching          default  false
 netbox.protect_main       default  true
 netbox.manage_branches    default  false
+web.listen                default  127.0.0.1:8080
+web.base_url              default  (not set)
+web.read_timeout          default  15s
+web.write_timeout         default  30s
+web.idle_timeout          default  1m
+web.max_request_size      default  1MiB
+web.theme                 default  netbox
 sources                   default  []
 `
 	if diff := cmp.Diff(want, r.stdout); diff != "" {

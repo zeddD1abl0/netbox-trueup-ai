@@ -2,7 +2,7 @@
 
 This document describes how NetBox TrueUp AI is designed: its components, how data moves between them, and where the trust boundaries are. Read it before you build or change a component.
 
-**Status:** design. Milestones 1 and 2 are built: the CLI, configuration and logging; the SQLite and PostgreSQL store; the NetBox REST client (read and write); Git sources; the devicetype-library format; the object model and specs; the comparison engine; the audit log; links; runs, plans and apply; branch following and creation; and the permissions export. Milestone 3 (the web UI) is planned in [roadmap.md](roadmap.md). Each component below names the milestone that builds it; [roadmap.md](roadmap.md) lists the steps. When the code and this document disagree, fix one of them in the same pull request. Decisions that had real alternatives are recorded as [ADRs](adr/), and this document links to them instead of repeating their reasoning.
+**Status:** design. Milestones 1 and 2 are built: the CLI, configuration and logging; the SQLite and PostgreSQL store; the NetBox REST client (read and write); Git sources; the devicetype-library format; the object model and specs; the comparison engine; the audit log; links; runs, plans and apply; branch following and creation; and the permissions export. Milestone 3 (the web UI) is under way: step 28 serves the shell, themes and security middleware; the rest is planned in [roadmap.md](roadmap.md). Each component below names the milestone that builds it; [roadmap.md](roadmap.md) lists the steps. When the code and this document disagree, fix one of them in the same pull request. Decisions that had real alternatives are recorded as [ADRs](adr/), and this document links to them instead of repeating their reasoning.
 
 ## Principles
 
@@ -409,6 +409,8 @@ Secrets are never logged or displayed, and `config show` redacts them. Secrets c
 
 The loader (`internal/config`) reads each layer into its own koanf instance and resolves every setting to the highest layer that sets it, so it knows where each value came from. A database layer slots in between the file and the defaults. The config file is the one `--config` or `TRUEUP_CONFIG` names, or else `/etc/netbox-trueup-ai/config.yaml` if it exists; the working directory is never searched. Unknown keys and unknown `TRUEUP_` variables are errors. [configuration.md](configuration.md) lists every setting.
 
+The web UI's settings are `web.listen`, `web.base_url`, `web.read_timeout`, `web.write_timeout`, `web.idle_timeout`, `web.max_request_size` and `web.theme`. The listen address, timeouts and request size are process settings, declared only; `web.base_url` and `web.theme` become runtime settings in step 36. `web.base_url` is used for redirects, cookies and, later, OIDC and SAML callbacks, and is required when OIDC or SAML is configured.
+
 ## Linking, planning and applying (M2)
 
 **Importing and linking.** A link records that a NetBox object (object type and ID, in one NetBox, by its URL) is managed, and what it follows: its primary definition, or NetBox. Links are created only when a person imports an object ([ADR 0006](adr/0006-manage-only-linked-objects.md)). Importing from a source makes that source's definition primary. A person can later switch the primary to another source's definition, or to NetBox, which leaves the object as it is apart from its overrides ([ADR 0013](adr/0013-compose-objects-across-sources.md)), with `follow` ([ADR 0037](adr/0037-link-each-netbox-object-once-for-every-target.md)).
@@ -537,6 +539,8 @@ This covers sign-ins and failed sign-ins; changes to users, roles and settings; 
 ## Web UI (M3)
 
 The web UI is server-rendered HTML, built with templ and htmx and served by `net/http` (tooling.md §3.5). CodeMirror 6 provides YAML editing and side-by-side diffs. There is no single-page app. The layout is Style A with a dark left side navigation, and light, dark and NetBox themes are built in; custom theming is later ([ADR 0045](adr/0045-web-ui-side-navigation-and-themes.md)).
+
+`netbox-trueup-ai serve` runs the server (`internal/web`). Step 28 serves the shell: the setup page at `/`, `/healthz`, the theme switcher at `/theme` and the embedded JavaScript and CSS. The middleware chain is request ID, structured logging, security headers, recovery, `net/http`'s cross-origin protection, a request body limit and per-route rate limits. The Content Security Policy allows no inline scripts or styles; htmx runs with `allowEval` and `allowScriptTags` off. The three themes are CSS custom properties selected by `data-theme` on `<html>`, from the signed-in user's preference (step 30), the `trueup_theme` cookie or `web.theme`. The rate limiter is in-process and single-node in M3; M6 moves it to shared state. On SIGINT or SIGTERM, `serve` drains HTTP for up to 15 seconds, stops the job worker (step 37), closes the store and logs each step. No data routes are exposed before step 30.
 
 Each page renders in under a second on a local deployment, however many sources there are: pages read the database, never a source's files, and read NetBox only for the objects they show ([ADR 0029](adr/0029-keep-a-lookup-table-of-definitions.md)); an object's page matches its definitions with NetBox by their unique values, and reads only that object's whole ([ADR 0030](adr/0030-compare-what-netbox-has-by-default.md)). Lists of objects build each from its definitions' recorded comparisons, merged as `compare` merges them; an object whose comparisons were made against different states of NetBox is compared again, or shown as such ([ADR 0032](adr/0032-compare-definitions-across-sources-as-objects.md)). Loading a source and comparing it with NetBox run as jobs, after a fetch, on a schedule or on a webhook; a source still loading says so, from the jobs' leases (M6) once several processes share the work, and a page that waits for NetBox shows what it has first. In M3 the jobs run in an in-process worker with their state in the database; M6 adds River and leases.
 
@@ -726,7 +730,7 @@ internal/
   audit/                  audit events: actors, actions, times (exists)
   auth/                   sign-in (local, OIDC, SAML, trusted proxy), sessions, SCIM provisioning (M3)
   policy/                 built-in and custom roles, permissions and approval policies (M3, M4)
-  web/                    handlers, templ templates, themes and embedded assets (M3)
+  web/                    handlers, templ templates, themes and embedded assets (exists: shell, themes and middleware; data pages from step 30)
   jobs/                   background jobs and the in-process worker (M3; River and leases in M6)
   override/               composing desired objects: overrides, injected values (M5)
   cluster/                schedules, leader election (M6)

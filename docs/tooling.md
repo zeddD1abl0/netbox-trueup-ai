@@ -119,7 +119,7 @@ Third-party skills are instructions that run with your agent's permissions. Read
 | Docker with Compose | Use | Runs the disposable NetBox for integration tests and for `make netbox-up` ([internal/netboxtest](../internal/netboxtest/README.md)), PostgreSQL for the storage tests (`internal/store/postgres/pgtest`), and later container builds. |
 | [netbox-docker](https://github.com/netbox-community/netbox-docker) | Use | Standard way to run a disposable NetBox locally, at any version. We use its image (`netboxcommunity/netbox`, pinned by digest) and the environment variables its configuration reads, with a Compose file of our own in `internal/netboxtest`: smaller than netbox-docker's, with one Valkey, a worker only in the `branching` profile, and only on 127.0.0.1. |
 | [netbox-branching](https://github.com/netboxlabs/netbox-branching) (test only) | Use | NetBox Labs' plugin for branches, under its Limited Use License, which TrueUp targets where NetBox has it ([ADR 0033](adr/0033-runs-against-main-or-a-chosen-branch.md)). The test NetBox's `branching` profile installs 1.2.4, the line for NetBox 4.7, into netbox-docker's image ([ADR 0035](adr/0035-test-against-netbox-with-and-without-branching.md)): from PyPI, wheel only, pinned by hash, with `uv pip install --require-hashes`, which netbox-docker's image ships. It has no dependencies. Built on this machine and in CI, never published; TrueUp itself never ships or imports it. Dependabot proposes its patch releases, and a maintainer reviews them. |
-| [Node.js](https://nodejs.org) (current LTS) | Use | Runs markdownlint-cli2 and, later, rebuilds the web UI's JavaScript bundle. Bundled output is committed, so a plain `go build` needs only Go. Node 20 is end-of-life. |
+| [Node.js](https://nodejs.org) (current LTS) | Use | Runs markdownlint-cli2 and builds the web UI's JavaScript and CSS bundle with esbuild. Bundled output is committed, so a plain `go build` needs only Go. Node 20 is end-of-life. |
 
 ---
 
@@ -164,11 +164,11 @@ Third-party skills are instructions that run with your agent's permissions. Read
 
 | Tool | Status | Why |
 | --- | --- | --- |
-| `net/http` (standard library) | Use | Go's built-in router handles method and path patterns, and its cross-origin protection (Go 1.25+) covers CSRF. No web framework dependency. |
-| [templ](https://templ.guide) | Use | Type-checked HTML templates compiled to Go. Template mistakes fail the build instead of failing at runtime. |
-| [htmx](https://htmx.org) | Use | Interactive pages without a single-page-app framework. The UI stays server-rendered in Go, the JavaScript surface stays small, and contributors stay in one language. |
+| `net/http` (standard library) | Use | Go's built-in router handles method and path patterns, and its cross-origin protection (Go 1.25+) covers CSRF. No web framework dependency. The web server sets timeouts, a header limit, a body limit and security headers, and shuts down gracefully. |
+| [templ](https://templ.guide) | Use | Type-checked HTML templates compiled to Go. Template mistakes fail the build instead of failing at runtime. Pinned at v0.3.1118 in `mise.toml` (the CLI) and `go.mod` (the runtime library); generated `*_templ.go` files are committed and checked by `make generate-check`. |
+| [htmx](https://htmx.org) | Use | Interactive pages without a single-page-app framework. The UI stays server-rendered in Go, the JavaScript surface stays small, and contributors stay in one language. Pinned at 2.0.11 in `package.json`; configured with `allowEval` and `allowScriptTags` off so the strict Content Security Policy needs no `unsafe-eval`. |
 | [CodeMirror 6](https://codemirror.net) (YAML language + merge view) | Spike | Editing YAML before sync and showing side-by-side diffs (source vs NetBox, original vs override). Much lighter than Monaco. The spike in step 41 closes it (ADR 0051). |
-| [esbuild](https://esbuild.github.io) | Use | Bundles the small amount of JavaScript (CodeMirror plus glue). The output is embedded in the binary with `embed`. |
+| [esbuild](https://esbuild.github.io) | Use | Bundles the small amount of JavaScript (htmx, CodeMirror plus glue) and CSS. Pinned at 0.28.2 in `mise.toml` and `package.json`; `scripts/build-web.mjs` builds `internal/web/assets/dist`, which is committed and embedded in the binary with `embed`. |
 | [scs](https://github.com/alexedwards/scs) | Spike | Evaluated in ADR 0047; our own session table is the default, so sessions work across HA nodes without depending on a library's store. |
 | [go-oidc](https://github.com/coreos/go-oidc) + `golang.org/x/oauth2` | Use | OpenID Connect sign-in for the web UI, with roles mapped from the identity provider's groups (ADR 0046, ADR 0047). |
 | SAML library (to be chosen) | Spike | SP-initiated SAML sign-in in milestone 3 (ADR 0046). XML signature handling is a common source of vulnerabilities, so the library must be maintained and well reviewed; candidates are compared in ADR 0052. |
@@ -205,7 +205,7 @@ Third-party skills are instructions that run with your agent's permissions. Read
 | [Playwright](https://playwright.dev) | Use | End-to-end UI tests in CI from milestone 3. Agents can also use the Playwright MCP plugin interactively. |
 | [lefthook](https://github.com/evilmartians/lefthook) | Use | Fast Git hooks from a single binary: block commits on `main`, format, lint changed files, gitleaks, commit-message check, and block pushes to `main`. Hooks are a convenience; CI and the main ruleset enforce the same checks. |
 
-Generated code (sqlc, templ, bundled JS) is committed. CI regenerates it and fails if the result differs from what is committed. For sqlc, `make generate` regenerates its packages, and `make generate-check` generates them afresh into a temporary copy and fails on any difference, a missing or left-over file included. It is part of `make check`, and a step in CI's "Lint and scan" job.
+Generated code (sqlc, templ, bundled JS and CSS) is committed. CI regenerates it and fails if the result differs from what is committed. `make generate` regenerates sqlc's packages, the specs' choice values, templ's `*_templ.go` files and the esbuild bundle; `make generate-check` generates them afresh into a temporary copy and fails on any difference, a missing or left-over file included. It is part of `make check`, and a step in CI's "Lint and scan" job, which runs `npm ci` first. `make tools` installs the mise tools and runs `npm ci`.
 
 ---
 
@@ -304,7 +304,7 @@ Once the bootstrap PRs land, most of this is automated by `mise.toml`, `.devcont
 **Manual setup:**
 
 1. Install Git, Docker with Compose, and [mise](https://mise.jdx.dev/getting-started.html).
-2. In the repository, run `mise install` to install the pinned toolchain, including Go. Then run `make hooks` to install the Git hooks. You don't need to activate mise in your shell: `make` and the Git hooks find the pinned tools themselves, including when Git runs from an IDE or an AI agent.
+2. In the repository, run `make tools` to install the pinned toolchain, including Go, and the web build's npm packages. Then run `make hooks` to install the Git hooks. You don't need to activate mise in your shell: `make` and the Git hooks find the pinned tools themselves, including when Git runs from an IDE or an AI agent.
 3. Set up [commit signing](../CONTRIBUTING.md#signing-commits), and authenticate the GitHub CLI with `gh auth login`.
 4. Choose an agent harness and follow its adapter. For Claude Code, follow [docs/adapters/claude-code.md](adapters/claude-code.md#setting-up-claude-code): install Claude Code, trust the folder, and install the plugins listed in `.claude/settings.json`. Another harness needs only an adapter that points at `AGENTS.md`, `docs/skills/` and `docs/handoff/`.
 5. Optional: run a local NetBox with `make netbox-up` and set up the NetBox MCP server against it (section 1.5).

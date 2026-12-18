@@ -206,6 +206,122 @@ func SQLitePath(raw string) (path, problem string) {
 	return filepath.Clean(p), ""
 }
 
+// webListen checks the address the web UI listens on.
+func (ld *loader) webListen(r resolved) string {
+	if problem := WebListenProblem(r.str); problem != "" {
+		ld.problem(r.key, r.where, problem)
+		return defaultWebListen
+	}
+	return r.str
+}
+
+// WebListenProblem returns what is wrong with a web listen address, or "" if
+// nothing is. The web server checks its address with it too, so that the two
+// agree.
+func WebListenProblem(raw string) string {
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil {
+		return "must be a host and port, such as 127.0.0.1:8080"
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return "must have a port from 1 to 65535"
+	}
+	if host != "" && !validListenHost(host) {
+		return "must name a host, such as 127.0.0.1, localhost or 0.0.0.0"
+	}
+	return ""
+}
+
+// validListenHost reports whether host is an IP address, an IPv6 address with
+// a zone, or a host name.
+func validListenHost(host string) bool {
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	if i := strings.LastIndexByte(host, '%'); i > 0 && net.ParseIP(host[:i]) != nil {
+		return true
+	}
+	if len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		for i, c := range label {
+			ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+			if !ok || c == '-' && (i == 0 || i == len(label)-1) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// webBaseURL checks the URL the web UI is reached at, and warns when the UI
+// would be served over plain HTTP on a network.
+func (ld *loader) webBaseURL(r resolved, st *Settings) string {
+	base := ""
+	if r.str != "" {
+		if problem := WebBaseURLProblem(r.str); problem != "" {
+			ld.problem(r.key, r.where, problem)
+			return ""
+		}
+		u, err := url.Parse(r.str)
+		if err != nil {
+			ld.problem(r.key, r.where, "must be an https or http URL, such as https://trueup.example.com")
+			return ""
+		}
+		u.Scheme = strings.ToLower(u.Scheme)
+		base = strings.TrimRight(u.String(), "/")
+		if u.Scheme == "http" && !isLoopback(u.Hostname()) {
+			ld.warn(r.key, fmt.Sprintf("web.base_url uses http, so the web UI and its cookies cross the network to %s unencrypted: use https", u.Host))
+		}
+	}
+	if host, _, err := net.SplitHostPort(st.Web.Listen); err == nil && !isLoopback(host) && !strings.HasPrefix(base, "https://") {
+		ld.warn("web.listen", "web.listen is not loopback and web.base_url isn't https: the web UI is served over plain HTTP until TLS is configured")
+	}
+	return base
+}
+
+// WebBaseURLProblem returns what is wrong with a web base URL, or "" if
+// nothing is. The URL is used for redirects, cookies and, later, OIDC and
+// SAML callbacks, so it must be absolute and free of anything that could
+// redirect elsewhere or carry a secret.
+func WebBaseURLProblem(raw string) string {
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil || u.Opaque != "" || u.Hostname() == "" || !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http"):
+		return "must be an https or http URL, such as https://trueup.example.com"
+	case u.User != nil:
+		return "must not contain a user name or password"
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#"):
+		return "must not have a query or fragment"
+	case strings.ContainsFunc(raw, func(c rune) bool { return unicode.IsControl(c) || unicode.IsSpace(c) }):
+		return "must not contain white space or control characters"
+	case strings.Contains(u.Path, "//"):
+		return "must not contain // in its path"
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return "must not contain . or .. as a path segment"
+		}
+	}
+	return ""
+}
+
+// webTheme checks the default web UI theme.
+func (ld *loader) webTheme(r resolved) string {
+	switch theme := strings.ToLower(r.str); theme {
+	case ThemeLight, ThemeDark, ThemeNetBox:
+		return theme
+	default:
+		ld.problem(r.key, r.where, fmt.Sprintf("unknown theme %q: use light, dark or netbox", r.str))
+		return defaultWebTheme
+	}
+}
+
 // netboxURL checks the NetBox URL. Plain http is allowed, with a warning
 // unless the host is this machine, because the token would cross the network
 // unencrypted.

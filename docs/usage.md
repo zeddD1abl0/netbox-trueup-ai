@@ -33,6 +33,20 @@ sources:
 
 The token file holds the token alone, and should be readable by you only. To read only some manufacturers, give the source `include` patterns, such as `["device-types/Dell/**"]`; the library's schemas are added for you ([Patterns](configuration.md#patterns)).
 
+## Serve the web UI
+
+```sh
+netbox-trueup-ai serve
+```
+
+`serve` opens and migrates the database, listens on `web.listen` (by default `127.0.0.1:8080`), and serves the web UI's shell: the setup page, `/healthz`, the theme switcher and the embedded JavaScript and CSS. Sign-in and the data pages arrive in later steps; until then `/` explains how to create the first administrator with `netbox-trueup-ai user create --admin`.
+
+- **Themes.** The sidebar switches between the built-in `netbox` (default), `light` and `dark` themes. The choice is kept in the `trueup_theme` cookie for unauthenticated pages, and from step 30 in the signed-in user's preference. `web.theme` sets the default.
+- **Security.** The server sends a strict Content Security Policy with no inline scripts or styles, cross-origin protection on state-changing requests, a request body limit (`web.max_request_size`), rate limits and security headers. HTTPS, mTLS and trusted proxies arrive in step 29; keep the default loopback address or put the server behind a reverse proxy until then.
+- **Health.** `GET /healthz` returns `200` and `ok` without authentication or touching the database.
+- **Shutdown.** On SIGINT or SIGTERM, `serve` stops accepting requests, drains active ones for up to 15 seconds, stops the job worker (step 37), closes the database, and logs each step. It exits 0 on a clean shutdown, 1 on a listen, serve or close error, and 3 for a configuration problem.
+- **Settings.** `web.listen`, `web.base_url`, `web.read_timeout`, `web.write_timeout`, `web.idle_timeout`, `web.max_request_size` and `web.theme` are described in [configuration.md](configuration.md#web-ui).
+
 ## Check NetBox and fetch the library
 
 ```sh

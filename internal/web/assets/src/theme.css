@@ -1,0 +1,107 @@
+/* Theme variables for the three built-in themes.
+   netbox is Style A: light content with a dark sidebar.
+   light is light content with a light sidebar.
+   dark is dark content with a dark sidebar. */
+
+:root,
+[data-theme="netbox"] {
+  color-scheme: light;
+  --bg: #fcfcfd;
+  --panel-bg: #ffffff;
+  --panel-header-bg: #f8f9fa;
+  --border: #e4e6ea;
+  --text: #3c4858;
+  --muted: #6b7a8c;
+  --heading: #1f2d3d;
+  --link: #006bdc;
+  --link-hover: #005bbd;
+  --sidebar-bg: #2c3e50;
+  --sidebar-text: #ffffff;
+  --sidebar-muted: rgba(255, 255, 255, 0.72);
+  --sidebar-active-bg: rgba(255, 255, 255, 0.12);
+  --sidebar-active-text: #ffffff;
+  --sidebar-border: rgba(255, 255, 255, 0.12);
+  --input-bg: #ffffff;
+  --input-border: #e4e6ea;
+  --table-header-bg: #f8f9fa;
+  --row-hover: #f4f9ff;
+  --row-selected: #eaf4ff;
+  --badge-in-sync: #28a745;
+  --badge-in-step: #f28037;
+  --badge-absent: #6c757d;
+  --badge-conflict: #dc3545;
+  --badge-neutral: #ced4da;
+  --badge-neutral-text: #343a40;
+  --badge-blue: #41a3ff;
+  --diff-bg: #fff8e6;
+  --diff-border: #f28037;
+  --match-text: #2e7d32;
+  --unmanaged-bg: #fafbfc;
+  --code-bg: #f1f3f5;
+  --focus: #41a3ff;
+  --button-bg: #ffffff;
+  --button-text: #3c4858;
+  --button-border: #e4e6ea;
+  --button-hover: #f4f6f8;
+  --button-primary-bg: #006bdc;
+  --button-primary-text: #ffffff;
+  --button-danger-bg: #dc3545;
+  --button-danger-text: #ffffff;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --sidebar-bg: #f4f6f8;
+  --sidebar-text: #1f2d3d;
+  --sidebar-muted: #6b7a8c;
+  --sidebar-active-bg: #e7f1fb;
+  --sidebar-active-text: #14508f;
+  --sidebar-border: #e4e6ea;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #14181d;
+  --panel-bg: #1b2128;
+  --panel-header-bg: #202832;
+  --border: #2c3642;
+  --text: #d7dee7;
+  --muted: #8b98a8;
+  --heading: #f0f4f8;
+  --link: #6cb6ff;
+  --link-hover: #9ccdff;
+  --sidebar-bg: #0f1318;
+  --sidebar-text: #e6edf5;
+  --sidebar-muted: #8b98a8;
+  --sidebar-active-bg: #1f2a36;
+  --sidebar-active-text: #ffffff;
+  --sidebar-border: #2c3642;
+  --input-bg: #14181d;
+  --input-border: #2c3642;
+  --table-header-bg: #202832;
+  --row-hover: #1f2a36;
+  --row-selected: #1d2f45;
+  --badge-in-sync: #2f9e44;
+  --badge-in-step: #e07a2f;
+  --badge-absent: #6c757d;
+  --badge-conflict: #e03131;
+  --badge-neutral: #495057;
+  --badge-neutral-text: #e9ecef;
+  --badge-blue: #3b82f6;
+  --diff-bg: #2a2418;
+  --diff-border: #e07a2f;
+  --match-text: #69db7c;
+  --unmanaged-bg: #171c22;
+  --code-bg: #202832;
+  --focus: #6cb6ff;
+  --button-bg: #202832;
+  --button-text: #d7dee7;
+  --button-border: #2c3642;
+  --button-hover: #2a3440;
+  --button-primary-bg: #1c7ed6;
+  --button-primary-text: #ffffff;
+  --button-danger-bg: #e03131;
+  --button-danger-text: #ffffff;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}

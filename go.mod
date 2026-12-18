@@ -3,6 +3,7 @@ module github.com/zeddD1abl0/netbox-trueup-ai
 go 1.26.0
 
 require (
+	github.com/a-h/templ v0.3.1118
 	github.com/go-git/go-billy/v6 v6.0.0-beta.1
 	github.com/go-git/go-git/v6 v6.0.0-beta.2
 	github.com/google/go-cmp v0.7.0
