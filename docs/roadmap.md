@@ -249,8 +249,10 @@ Steps 16, 17 and 21 can start at once. Every step works with branching off, the 
 - **25. `feat(netbox): export the permissions TrueUp's token needs`.** Done in #56.
   - `permissions export` writes the NetBox permissions TrueUp's token needs, from the specs and the settings, as a file NetBox imports: view on what TrueUp reads, add and change on what it writes, netbox-branching's view where branches are used, and its add where branch management is on, never its delete nor NetBox Changes' bypass. A user with only those passes `netbox check` and applies a plan.
 
-- **26. `test(sync): create device types as NetBox's own import does`.**
-  - The same files imported through NetBox's own import and applied by TrueUp make the same objects, every field compared, defaults included. Run by hand on 400 device types sampled from the whole library.
+- **26. `test(sync): create device types as NetBox's own import does`.** Done in #59.
+  - `TestCreateParity` imports the test library (or a sample of the whole library) through NetBox's own YAML import into one NetBox, and imports, plans and applies the same files with TrueUp into a second NetBox. It matches each device type and manufacturer by NetBox's uniqueness rules, compares every field the specs describe, defaults included, and reports each difference; differences on an explicit allowlist pass, any other fails. A change to a default field in TrueUp's object is reported.
+  - The test library passes (20 device types, 18 manufacturers, 160 component templates, 4 port mappings), and the 400-device-type sample passes (400 device types, 127 manufacturers, 4,812 component templates, 113 port mappings).
+  - No new dependency.
 
 ## Later milestones
 
