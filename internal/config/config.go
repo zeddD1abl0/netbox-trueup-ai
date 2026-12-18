@@ -16,6 +16,7 @@ type Settings struct {
 	DataDir  string // absolute path
 	Database Database
 	NetBox   NetBox
+	Web      Web
 	Sources  []Source
 }
 
@@ -69,6 +70,35 @@ type NetBox struct {
 	// It has no effect with Branching off.
 	ManageBranches bool
 }
+
+// Web configures the web UI server.
+type Web struct {
+	// Listen is the address the HTTP server listens on, such as
+	// 127.0.0.1:8080.
+	Listen string
+	// BaseURL is the URL the UI is reached at, such as
+	// https://trueup.example.com, or empty when it isn't set. It is used
+	// for redirects, cookies and, later, OIDC and SAML callbacks.
+	BaseURL string
+	// ReadTimeout limits reading a request, headers and body included.
+	ReadTimeout time.Duration
+	// WriteTimeout limits writing a response.
+	WriteTimeout time.Duration
+	// IdleTimeout limits how long an idle keep-alive connection stays open.
+	IdleTimeout time.Duration
+	// MaxRequestSize is the most bytes TrueUp reads of a request body.
+	MaxRequestSize int64
+	// Theme is the default theme for users without a preference: light,
+	// dark or netbox.
+	Theme string
+}
+
+// Web themes.
+const (
+	ThemeLight  = "light"
+	ThemeDark   = "dark"
+	ThemeNetBox = "netbox"
+)
 
 // Source is where definitions come from.
 type Source struct {

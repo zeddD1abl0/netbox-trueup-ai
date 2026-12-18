@@ -63,6 +63,24 @@ const (
 	maxNetBoxMaxResponse     = 1 << 30  // 1 GiB
 )
 
+// Web server defaults and bounds (docs/configuration.md).
+const (
+	defaultWebListen         = "127.0.0.1:8080"
+	defaultWebReadTimeout    = 15 * time.Second
+	minWebReadTimeout        = time.Second
+	maxWebReadTimeout        = 5 * time.Minute
+	defaultWebWriteTimeout   = 30 * time.Second
+	minWebWriteTimeout       = time.Second
+	maxWebWriteTimeout       = 5 * time.Minute
+	defaultWebIdleTimeout    = 60 * time.Second
+	minWebIdleTimeout        = time.Second
+	maxWebIdleTimeout        = 10 * time.Minute
+	defaultWebMaxRequestSize = 1 << 20 // 1 MiB
+	minWebMaxRequestSize     = 1 << 10 // 1 KiB
+	maxWebMaxRequestSize     = 16 << 20
+	defaultWebTheme          = ThemeNetBox
+)
+
 // Defaults and bounds of each source's limits (docs/configuration.md).
 // devicetype-library's largest YAML file is 19 KB, and the library has
 // about 17,600 files.
@@ -189,6 +207,49 @@ var settings = []setting{
 				ld.warn(r.key, "netbox.manage_branches has no effect while netbox.branching is off: TrueUp creates no branches")
 			}
 		},
+	},
+	{
+		key: "web.listen", kind: kindString, flag: true, def: defaultWebListen,
+		usage: "address the web UI listens on, such as 127.0.0.1:8080",
+		apply: func(ld *loader, st *Settings, r resolved) { st.Web.Listen = ld.webListen(r) },
+	},
+	{
+		key: "web.base_url", kind: kindString, flag: true,
+		usage: "URL the web UI is reached at, such as https://trueup.example.com",
+		apply: func(ld *loader, st *Settings, r resolved) { st.Web.BaseURL = ld.webBaseURL(r, st) },
+	},
+	{
+		key: "web.read_timeout", kind: kindScalar, flag: true, def: defaultWebReadTimeout.String(),
+		usage: "limit on reading a web request, headers and body included",
+		apply: func(ld *loader, st *Settings, r resolved) {
+			st.Web.ReadTimeout = ld.duration(r, minWebReadTimeout, maxWebReadTimeout, defaultWebReadTimeout)
+		},
+	},
+	{
+		key: "web.write_timeout", kind: kindScalar, flag: true, def: defaultWebWriteTimeout.String(),
+		usage: "limit on writing a web response",
+		apply: func(ld *loader, st *Settings, r resolved) {
+			st.Web.WriteTimeout = ld.duration(r, minWebWriteTimeout, maxWebWriteTimeout, defaultWebWriteTimeout)
+		},
+	},
+	{
+		key: "web.idle_timeout", kind: kindScalar, flag: true, def: shortDuration(defaultWebIdleTimeout),
+		usage: "how long an idle web connection stays open",
+		apply: func(ld *loader, st *Settings, r resolved) {
+			st.Web.IdleTimeout = ld.duration(r, minWebIdleTimeout, maxWebIdleTimeout, defaultWebIdleTimeout)
+		},
+	},
+	{
+		key: "web.max_request_size", kind: kindScalar, flag: true, def: "1MiB",
+		usage: "the most TrueUp reads of a web request body, such as 1MiB",
+		apply: func(ld *loader, st *Settings, r resolved) {
+			st.Web.MaxRequestSize = ld.size(r, minWebMaxRequestSize, maxWebMaxRequestSize, defaultWebMaxRequestSize)
+		},
+	},
+	{
+		key: "web.theme", kind: kindString, flag: true, def: defaultWebTheme,
+		usage: "default web UI theme: light, dark or netbox",
+		apply: func(ld *loader, st *Settings, r resolved) { st.Web.Theme = ld.webTheme(r) },
 	},
 	{
 		key: "sources", kind: kindSources,

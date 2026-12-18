@@ -49,6 +49,10 @@ data_dir: /var/lib/netbox-trueup-ai
 netbox:
   url: https://netbox.example.com
   token_file: /run/secrets/netbox-token
+web:
+  listen: 127.0.0.1:8080
+  base_url: https://trueup.example.com
+  theme: netbox
 sources:
   - name: devicetype-library
     kind: git
@@ -96,7 +100,24 @@ A setting's environment variable is `TRUEUP_` followed by its key in upper case,
 | `netbox.branching` | `TRUEUP_NETBOX_BRANCHING` | `--netbox-branching` | `false` | Whether TrueUp works with NetBox's branches, from the netbox-branching plugin. Off, every run reads and writes main, and nothing asks about branches. See [Branches](#branches). |
 | `netbox.protect_main` | `TRUEUP_NETBOX_PROTECT_MAIN` | `--netbox-protect-main` | `true` | With `netbox.branching` on, keeps runs out of main: they target branches only. Off, a run may target main or a branch. It has no effect while `netbox.branching` is off, and setting it then is a warning. |
 | `netbox.manage_branches` | `TRUEUP_NETBOX_MANAGE_BRANCHES` | `--netbox-manage-branches` | `false` | With `netbox.branching` on, lets `netbox branches create` create branches in NetBox: branch management. Off, TrueUp uses the branches people create in NetBox, and creates none. It has no effect while `netbox.branching` is off, and setting it then is a warning. See [Branches](#branches). |
+| `web.listen` | `TRUEUP_WEB_LISTEN` | `--web-listen` | `127.0.0.1:8080` | The address the web UI listens on: a host and port, such as `127.0.0.1:8080` or `0.0.0.0:8080`. A non-loopback address without `https` in `web.base_url` is a warning. |
+| `web.base_url` | `TRUEUP_WEB_BASE_URL` | `--web-base-url` | not set | The URL the web UI is reached at, such as `https://trueup.example.com` or `https://example.com/trueup`. An absolute `http` or `https` URL with no user name, password, query or fragment; an optional path prefix is allowed. Used for redirects, cookies and, later, OIDC and SAML callbacks. Required when OIDC or SAML is configured. |
+| `web.read_timeout` | `TRUEUP_WEB_READ_TIMEOUT` | `--web-read-timeout` | `15s` | The limit on reading a web request, headers and body included: a number and a unit, from `1s` to `5m`. |
+| `web.write_timeout` | `TRUEUP_WEB_WRITE_TIMEOUT` | `--web-write-timeout` | `30s` | The limit on writing a web response, from `1s` to `5m`. |
+| `web.idle_timeout` | `TRUEUP_WEB_IDLE_TIMEOUT` | `--web-idle-timeout` | `1m` | How long an idle keep-alive connection stays open, from `1s` to `10m`. |
+| `web.max_request_size` | `TRUEUP_WEB_MAX_REQUEST_SIZE` | `--web-max-request-size` | `1MiB` | The most TrueUp reads of a web request body: a number of bytes, or one with `KiB`, `MiB` or `GiB`, from `1KiB` to `16MiB`. A larger body gets a 413. |
+| `web.theme` | `TRUEUP_WEB_THEME` | `--web-theme` | `netbox` | The default web UI theme: `light`, `dark` or `netbox`. A signed-in user's preference (step 30) and the `trueup_theme` cookie override it. |
 | `sources` | `TRUEUP_SOURCES`, as JSON | none | none | The sources to read definitions from. See below. |
+
+### Web UI
+
+`netbox-trueup-ai serve` serves the web UI on `web.listen`. `web.listen`, the three timeouts and `web.max_request_size` are process settings: they can only be declared, and changing them needs a restart. `web.base_url` and `web.theme` are runtime settings in step 36; until then they are declared settings too.
+
+- **`web.base_url`** is the URL people reach the UI at. Redirects use it, never the `Host` header; cookies are `Secure` when it is `https`; and OIDC and SAML callbacks will be built from it. It is required when OIDC or SAML is configured. An optional path prefix, such as `https://example.com/trueup`, mounts every route under that path. When it isn't set, redirects are relative and cookies aren't `Secure` until step 29 resolves the request scheme.
+- **`web.theme`** is the default theme for people without a preference. The three built-in themes are `netbox` (the default, Style A's light content with a dark sidebar), `light` and `dark`. A signed-in user's preference (step 30) and the `trueup_theme` cookie override it; the sidebar's theme switcher sets the cookie.
+- **Security.** The server sends a strict Content Security Policy with no inline scripts or styles, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `Permissions-Policy`, `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy`. State-changing requests are protected by `net/http`'s cross-origin protection, bodies are capped at `web.max_request_size`, and `/theme` is rate limited. HTTPS, mTLS and trusted proxies arrive in step 29.
+- **`/healthz`** answers `GET` with `200` and `ok`, without authentication or touching the database. It is a liveness probe.
+- **Shutdown.** On SIGINT or SIGTERM, `serve` stops accepting requests, drains active ones for up to 15 seconds, stops the job worker (step 37), closes the database, and logs each step. It exits 0 on a clean shutdown, 1 on a listen, serve or close error, and 3 for a configuration problem.
 
 ### Sources
 
