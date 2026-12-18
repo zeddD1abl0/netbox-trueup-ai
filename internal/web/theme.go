@@ -98,8 +98,15 @@ func (s *Server) secureCookies() bool {
 // host.
 func safeLocalPath(next, basePath string) string {
 	home := basePath + "/"
-	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") ||
-		strings.ContainsAny(next, "\\\r\n") || strings.ContainsFunc(next, unicode.IsControl) {
+	if next == "" || next[0] != '/' {
+		return home
+	}
+	// A second slash or backslash would make the browser read the value as
+	// a scheme-relative URL on another host.
+	if len(next) > 1 && (next[1] == '/' || next[1] == '\\') {
+		return home
+	}
+	if strings.ContainsAny(next, "\\\r\n") || strings.ContainsFunc(next, unicode.IsControl) {
 		return home
 	}
 	u, err := url.Parse(next)
