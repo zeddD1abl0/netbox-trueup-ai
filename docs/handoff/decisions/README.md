@@ -33,3 +33,5 @@ These notes record the maintainer's answers and the working rules settled while 
 | [`step23-apply-plans-decisions.md`](step23-apply-plans-decisions.md) | Apply plans: one apply per NetBox, staleness, recovery, changelog message |
 | [`step24-follow-branches-decisions.md`](step24-follow-branches-decisions.md) | Follow a run's branch, create branches, never delete one |
 | [`step25-export-permissions-decisions.md`](step25-export-permissions-decisions.md) | Export the permissions TrueUp's token needs (ADR 0043) |
+| [`step26-import-parity-decisions.md`](step26-import-parity-decisions.md) | Create device types as NetBox's own import does: uniqueness matching, allowlist, two NetBoxes |
+| [`step28-web-shell-decisions.md`](step28-web-shell-decisions.md) | Web shell: `web.*` settings, templ + esbuild, themes, CSP, sidebar, setup page, rate limits, shutdown |

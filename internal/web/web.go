@@ -1,0 +1,380 @@
+// Package web serves TrueUp's web UI: the server-rendered shell, its
+// middleware, themes and embedded assets (docs/adr/0045-web-ui-side-navigation-and-themes.md).
+//
+// Step 28 serves the shell, the setup page, /healthz, the theme switcher and
+// static assets. Data routes arrive from step 30.
+package web
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/a-h/templ"
+
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
+)
+
+// User is the signed-in person shown in the sidebar. Step 30 fills it in.
+type User struct {
+	Name       string
+	AuthMethod string
+}
+
+// Config configures the web server.
+type Config struct {
+	// BaseURL is the URL the UI is reached at, or empty. Its path, if any,
+	// is the prefix every route is mounted under.
+	BaseURL string
+	// Theme is the default theme: light, dark or netbox.
+	Theme string
+	// ReadTimeout, WriteTimeout and IdleTimeout are the HTTP server's
+	// timeouts.
+	ReadTimeout  time.Duration
+	WriteTimeout time.Duration
+	IdleTimeout  time.Duration
+	// MaxRequestSize is the most bytes read of a request body.
+	MaxRequestSize int64
+	// Logger receives request and error logs. Nil means slog.Default().
+	Logger *slog.Logger
+
+	// UserTheme, if set, returns the signed-in user's theme preference, or
+	// "". Step 30 sets it.
+	UserTheme func(*http.Request) string
+	// SetUserTheme, if set, saves the signed-in user's theme preference.
+	// Step 30 sets it.
+	SetUserTheme func(*http.Request, string) error
+	// CurrentUser, if set, returns the signed-in user. Step 30 sets it.
+	CurrentUser func(*http.Request) (User, bool)
+
+	// Now, if set, returns the current time. Only tests set it.
+	Now func() time.Time
+	// Limits, if set, overrides the default rate limits. Only tests set it.
+	Limits map[string]Limit
+	// testHandler, if set, is registered at /__test. Only tests set it.
+	testHandler http.Handler
+}
+
+// Server is the web UI's HTTP server.
+type Server struct {
+	cfg        Config
+	logger     *slog.Logger
+	now        func() time.Time
+	basePath   string
+	baseOrigin string
+	assets     map[string]asset
+	limiter    *Limiter
+	cop        *http.CrossOriginProtection
+	handler    http.Handler
+	httpServer *http.Server
+}
+
+// New builds the web server from cfg.
+func New(cfg Config) (*Server, error) {
+	if cfg.Theme == "" {
+		cfg.Theme = config.ThemeNetBox
+	}
+	if !validTheme(cfg.Theme) {
+		return nil, fmt.Errorf("unknown web theme %q", cfg.Theme)
+	}
+	if cfg.MaxRequestSize <= 0 {
+		cfg.MaxRequestSize = 1 << 20
+	}
+	if cfg.ReadTimeout <= 0 {
+		cfg.ReadTimeout = 15 * time.Second
+	}
+	if cfg.WriteTimeout <= 0 {
+		cfg.WriteTimeout = 30 * time.Second
+	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = 60 * time.Second
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+
+	basePath, baseOrigin := "", ""
+	if cfg.BaseURL != "" {
+		if problem := config.WebBaseURLProblem(cfg.BaseURL); problem != "" {
+			return nil, fmt.Errorf("web.base_url: %s", problem)
+		}
+		u, err := url.Parse(cfg.BaseURL)
+		if err != nil {
+			return nil, fmt.Errorf("parse web.base_url: %w", err)
+		}
+		u.Scheme = strings.ToLower(u.Scheme)
+		basePath = strings.TrimRight(u.Path, "/")
+		baseOrigin = u.Scheme + "://" + u.Host
+	}
+
+	assets, err := loadAssets()
+	if err != nil {
+		return nil, err
+	}
+
+	s := &Server{
+		cfg:        cfg,
+		logger:     cfg.Logger,
+		now:        cfg.Now,
+		basePath:   basePath,
+		baseOrigin: baseOrigin,
+		assets:     assets,
+		limiter:    NewLimiter(cfg.Limits, cfg.Now),
+	}
+	s.cop = http.NewCrossOriginProtection()
+	if baseOrigin != "" {
+		if err := s.cop.AddTrustedOrigin(baseOrigin); err != nil {
+			return nil, fmt.Errorf("trust web.base_url origin: %w", err)
+		}
+	}
+	s.handler = s.routes()
+	s.httpServer = &http.Server{
+		Handler:           s.handler,
+		ReadTimeout:       cfg.ReadTimeout,
+		WriteTimeout:      cfg.WriteTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
+		ReadHeaderTimeout: min(cfg.ReadTimeout, 5*time.Second),
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelWarn),
+	}
+	return s, nil
+}
+
+// Handler returns the middleware-wrapped handler, for tests and embedding.
+func (s *Server) Handler() http.Handler { return s.handler }
+
+// Serve serves requests on ln until Shutdown or Close is called.
+func (s *Server) Serve(ln net.Listener) error { return s.httpServer.Serve(ln) }
+
+// Shutdown stops accepting requests and waits for active ones to finish
+// until ctx ends.
+func (s *Server) Shutdown(ctx context.Context) error { return s.httpServer.Shutdown(ctx) }
+
+// Close stops the server at once, closing active connections.
+func (s *Server) Close() error { return s.httpServer.Close() }
+
+// routes builds the mux and the middleware chain: request ID, structured
+// logging, security headers, recovery, cross-origin protection, body limit,
+// per-route rate limits, then the handlers.
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+	root := s.basePath
+	mux.HandleFunc(root+"/{$}", s.handleSetup)
+	mux.HandleFunc(root+"/healthz", s.handleHealth)
+	mux.Handle(root+"/theme", s.rateLimit("theme", func(r *http.Request) string {
+		return rateLimitSubject(clientIP(r))
+	}, http.HandlerFunc(s.handleTheme)))
+	mux.HandleFunc(root+"/assets/", s.handleAsset)
+	if s.basePath != "" {
+		mux.HandleFunc(s.basePath, func(w http.ResponseWriter, r *http.Request) {
+			if !s.allowMethods(w, r, http.MethodGet, http.MethodHead) {
+				return
+			}
+			http.Redirect(w, r, s.basePath+"/", http.StatusMovedPermanently)
+		})
+	}
+	if s.cfg.testHandler != nil {
+		mux.Handle("/__test", s.cfg.testHandler)
+	}
+	mux.HandleFunc("/", s.handleNotFound)
+
+	var h http.Handler = mux
+	h = s.bodyLimit(h)
+	h = s.crossOrigin(h)
+	h = s.recovery(h)
+	h = s.securityHeaders(h)
+	h = s.logging(h)
+	h = s.requestID(h)
+	return h
+}
+
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	if !s.allowMethods(w, r, http.MethodGet, http.MethodHead) {
+		return
+	}
+	data := s.layoutData(r, "Setup")
+	data.Content = setupPage()
+	//nolint:contextcheck // templ components take their context when rendered
+	s.render(w, r, http.StatusOK, layout(data))
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if !s.allowMethods(w, r, http.MethodGet, http.MethodHead) {
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = io.WriteString(w, "ok\n")
+	}
+}
+
+func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
+	s.renderError(w, r, http.StatusNotFound, "Page not found")
+}
+
+// layoutData is what the layout template renders.
+type layoutData struct {
+	Title       string
+	Theme       string
+	BasePath    string
+	Next        string
+	RequestID   string
+	SignedIn    bool
+	User        User
+	Sections    []navSection
+	Themes      []themeOption
+	Breadcrumbs []crumb
+	Actions     templ.Component
+	Content     templ.Component
+}
+
+func (d layoutData) HomeURL() string             { return d.BasePath + "/" }
+func (d layoutData) ThemeURL() string            { return d.BasePath + "/theme" }
+func (d layoutData) AssetURL(name string) string { return d.BasePath + "/assets/" + name }
+
+type navSection struct {
+	Title string
+	Items []navItem
+}
+
+type navItem struct {
+	Label    string
+	Href     string
+	Tooltip  string
+	Current  string
+	Disabled bool
+	Active   bool
+}
+
+type themeOption struct {
+	Value       string
+	Label       string
+	AriaPressed string
+	Pressed     bool
+}
+
+type crumb struct {
+	Label string
+	Href  string
+}
+
+// navSections returns the sidebar's sections. Pages that don't exist yet are
+// disabled placeholders until their step adds them; Overrides stays disabled
+// until M5.
+func navSections() []navSection {
+	disabled := func(label, tooltip string) navItem {
+		return navItem{Label: label, Disabled: true, Tooltip: tooltip}
+	}
+	return []navSection{
+		{Title: "Browse", Items: []navItem{
+			disabled("Find", "Coming in M3"),
+			disabled("Device Types", "Coming in M3"),
+			disabled("Manufacturers", "Coming in M3"),
+		}},
+		{Title: "Sync", Items: []navItem{
+			disabled("Plans", "Coming in M3"),
+			disabled("Runs", "Coming in M3"),
+			disabled("History", "Coming in M3"),
+		}},
+		{Title: "Admin", Items: []navItem{
+			disabled("Sources", "Coming in M3"),
+			disabled("Activity", "Coming in M3"),
+			disabled("Settings", "Coming in M3"),
+			disabled("Users and Roles", "Coming in M3"),
+		}},
+		{Title: "Overrides", Items: []navItem{
+			disabled("Overrides", "For M5"),
+		}},
+	}
+}
+
+func themeOptions(current string) []themeOption {
+	themes := []struct{ value, label string }{
+		{config.ThemeLight, "Light"},
+		{config.ThemeDark, "Dark"},
+		{config.ThemeNetBox, "NetBox"},
+	}
+	out := make([]themeOption, 0, len(themes))
+	for _, t := range themes {
+		pressed := current == t.value
+		out = append(out, themeOption{
+			Value:       t.value,
+			Label:       t.label,
+			Pressed:     pressed,
+			AriaPressed: strconv.FormatBool(pressed),
+		})
+	}
+	return out
+}
+
+func (s *Server) layoutData(r *http.Request, title string) layoutData {
+	theme := s.themeFor(r)
+	data := layoutData{
+		Title:     title,
+		Theme:     theme,
+		BasePath:  s.basePath,
+		Next:      safeLocalPath(r.URL.Path, s.basePath),
+		RequestID: requestIDFrom(r.Context()),
+		Sections:  navSections(),
+		Themes:    themeOptions(theme),
+	}
+	if s.cfg.CurrentUser != nil {
+		if user, ok := s.cfg.CurrentUser(r); ok {
+			data.SignedIn = true
+			data.User = user
+		}
+	}
+	return data
+}
+
+// render renders a component into a buffer first, so that a template error
+// never leaves a half-written page.
+func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, c templ.Component) {
+	var buf bytes.Buffer
+	if err := c.Render(r.Context(), &buf); err != nil {
+		s.logger.Error("render page", "error", err, "request_id", requestIDFrom(r.Context()))
+		s.writePlainError(w, http.StatusInternalServerError, "Internal server error")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(buf.Bytes())
+	}
+}
+
+// renderError renders an error page: the shell layout for 4xx, and a minimal
+// page for 500 so that a broken layout can't hide the error.
+func (s *Server) renderError(w http.ResponseWriter, r *http.Request, status int, message string) {
+	if status == http.StatusInternalServerError {
+		//nolint:contextcheck // templ components take their context when rendered
+		s.render(w, r, status, minimalErrorPage(status, message, requestIDFrom(r.Context()), s.basePath+"/assets/app.css"))
+		return
+	}
+	data := s.layoutData(r, message)
+	//nolint:contextcheck // templ components take their context when rendered
+	data.Content = errorPage(status, message, requestIDFrom(r.Context()), data.HomeURL())
+	//nolint:contextcheck // templ components take their context when rendered
+	s.render(w, r, status, layout(data))
+}
+
+func (s *Server) writePlainError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, message+"\n")
+}
