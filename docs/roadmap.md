@@ -254,12 +254,151 @@ Steps 16, 17 and 21 can start at once. Every step works with branching off, the 
   - The test library passes (20 device types, 18 manufacturers, 160 component templates, 4 port mappings), and the 400-device-type sample passes (400 device types, 127 manufacturers, 4,812 component templates, 113 port mappings).
   - No new dependency.
 
+## Milestone 3: web UI
+
+From the browser, browse and search sources and objects, each page in under a second, reading the database. Each object's page compares every source's definition and NetBox's object side by side, with a live edit area compared against them as you type, showing each colour as a swatch beside its value. Import, choose the primary definition, pick a run's branch from NetBox's list, and review and apply plans. Sign in with local accounts, OpenID Connect, SAML, trusted proxy headers or SCIM; built-in and custom roles; light, dark and NetBox themes; settings from the database or the environment; HTTPS, mTLS and trusted proxies. The audit log is in the UI.
+
+### Scope
+
+- **In:** a server-rendered web UI on `net/http`, templ, htmx and CodeMirror 6, with a dark left side navigation, built-in light, dark and NetBox themes, embedded assets, security headers, CSRF protection, request limits, rate limits and graceful shutdown; HTTPS directly or behind an upstream reverse proxy (the default), mTLS between the proxy and TrueUp, and trusted-proxy handling for forwarded headers and client addresses; local accounts with argon2id, sessions in the database, OpenID Connect, SAML, opt-in proxy authentication from trusted proxies, and SCIM 2.0 provisioning; built-in roles (Viewer, Operator, Approver, Administrator) and custom roles, role grants to users and groups, group-to-role mappings, local sign-in enable/disable, and user deletion; runtime settings in the database or the environment, with the environment overriding the database, encrypted secrets in the database with a master key from the environment or a file, a settings page, and source, NetBox and authentication settings editable in the UI; background jobs for fetch/load/compare/plan/apply with job state in the database and an in-process worker; pages for sign-in, sources, find, device types, manufacturers, an object, plans, runs, history, activity, settings, and users and roles; UI actions for fetch now, add/edit/remove source, import (single and bulk), choose primary, unlink, start/finish/abandon run, pick a branch, create a branch when `netbox.manage_branches` is on, build plan, review/approve/apply plan, recover an interrupted apply, and manage users, roles, group mappings and SCIM providers; audit events for UI actions with actor kind `web_user`, through `web`, the authentication method and the client address, audit log filters by person, object, time, action, source, run, plan and change reference, and each object's page showing its own events; a live edit area with CodeMirror 6, htmx debounced validation and comparison as you type, the same parsing limits and validation as source files, rate limited, ephemeral in M3; tests with `httptest`, both store engines, fake OIDC, SAML, proxy and SCIM providers, Playwright end-to-end tests, and performance tests with the whole library loaded; and docs for the UI, configuration, architecture, ADRs, README, AGENTS.md and roadmap.
+- **Out:** overrides functionality and saving live edits (M5), though the Overrides navigation item and panel are present but disabled with the tooltip "For M5"; scoped permissions (source, object type, selection), approval policies and separation of duties (M4); custom theming (later); schedules, webhooks, job leases and high availability (M6, M7); export YAML to a writable source (M10); earlier snapshots, since TrueUp keeps only the latest snapshot, so the mockup's "Earlier snapshots" link is not supported; inventory item templates ([ADR 0028](adr/0028-no-inventory-item-templates.md)); and deletes of orphaned objects or components.
+
+### Done when
+
+- `netbox-trueup-ai serve` starts, serves the side-navigation UI with light, dark and NetBox themes, and every page renders in under a second with the whole devicetype-library loaded, measured.
+- Local account, OIDC, SAML and trusted-proxy sign-in work; SCIM provisions and deprovisions users and groups; roles (built-in and custom) are enforced in every handler; failed sign-ins are audited; proxy headers are trusted only from configured trusted proxies.
+- Settings can come from the database or the environment, with the environment overriding the database; secrets are encrypted at rest, never displayed and write-only in the UI; sources, NetBox and authentication settings are editable in the UI.
+- HTTPS works directly and behind a reverse proxy; mTLS between the proxy and TrueUp works; trusted-proxy client addresses are resolved correctly.
+- Sources page shows fetch and load state, problems and can fetch now; Find and object lists search and filter across sources; the object page shows side-by-side columns, a lazy NetBox column and the disabled Overrides placeholder; live edit validates and compares as you type; import, primary choice and unlink work; runs, plans and apply work against the disposable NetBox with stock and branching profiles; the audit log shows UI actions with the client address.
+- Security: strict CSP with no inline scripts, CSRF protection, `Secure`, `HttpOnly` and `SameSite` cookies, rate limits, request size limits, YAML limits, secrets never displayed, role checks and audit.
+- `make check`, `make test-integration` with `NETBOX_PROFILE=stock` and `NETBOX_PROFILE=branching`, the Playwright suite and the performance tests pass in CI.
+- Docs updated: usage, configuration, architecture, ADRs, README, AGENTS.md and roadmap.
+
+### Steps
+
+```mermaid
+flowchart LR
+    s27[27 Plan M3] --> s28[28 Web shell and themes]
+    s28 --> s29[29 HTTPS, mTLS, trusted proxies]
+    s28 --> s30[30 Local accounts, sessions, built-in roles]
+    s30 --> s31[31 Custom roles and user management]
+    s30 --> s32[32 OIDC sign-in]
+    s30 --> s33[33 SAML sign-in]
+    s30 --> s34[34 Proxy authentication]
+    s30 --> s35[35 SCIM provisioning]
+    s30 --> s36[36 Runtime settings and secrets]
+    s31 --> s36
+    s29 --> s34
+    s36 --> s37[37 Jobs]
+    s36 --> s38[38 Sources page]
+    s37 --> s38
+    s38 --> s39[39 Search and object lists]
+    s39 --> s40[40 Object page]
+    s40 --> s41[41 Live edit]
+    s40 --> s42[42 Import, primary, unlink]
+    s37 --> s43[43 Runs, plans, apply, history]
+    s42 --> s43
+    s30 --> s44[44 Audit log page]
+    s43 --> s44
+    s41 --> s45[45 E2E, performance, docs]
+    s43 --> s45
+    s44 --> s45
+```
+
+Steps not connected in the graph can run in parallel. Each step updates the docs it affects, and adds dependencies to [tooling.md](tooling.md) with the reason in its PR description.
+
+- **27. `docs(roadmap): plan milestone 3`.** Done in #64.
+  - This plan, the architecture and tooling updates, [ADR 0045](adr/0045-web-ui-side-navigation-and-themes.md) for the Style A side-navigation UI and built-in themes, and [ADR 0046](adr/0046-sign-in-methods-and-proxy-authentication.md) for local, OIDC, SAML, proxy and SCIM sign-in, amending ADR 0015 for opt-in proxy authentication.
+  - The maintainer's answers are recorded in [docs/handoff/decisions/m3-plan-decisions.md](handoff/decisions/m3-plan-decisions.md).
+
+- **28. `feat(web): serve the UI shell with side navigation and built-in themes`.**
+  - `serve` command, configuration (`web.listen`, `web.base_url`, timeouts, `web.max_request_size`, `web.theme`), embedded assets, templ and esbuild generation, the dark left sidebar, subhead and container, and the light, dark and NetBox themes with a theme switcher.
+  - Security headers with a strict Content Security Policy and no inline scripts, `net/http` cross-origin protection, request size limits, rate limits, `/healthz`, a setup page and graceful shutdown.
+  - No data routes before step 30.
+
+- **29. `feat(web): support HTTPS, mTLS and trusted proxies`.**
+  - `web.tls.enabled` (default false, upstream reverse proxy), `web.tls.cert_file`, `web.tls.key_file`, `web.tls.client_ca_file` for mTLS, `web.tls.min_version` and `web.trusted_proxies`.
+  - `X-Forwarded-For` and `X-Forwarded-Proto` are trusted only from configured trusted proxies; the client address is resolved from the rightmost untrusted address; HSTS and Secure cookies follow `web.base_url` and the resolved scheme.
+  - ADR 0050 (to be written): HTTPS, mTLS and trusted proxies.
+
+- **30. `feat(auth): local accounts, sessions and built-in roles`.**
+  - `internal/auth` and `internal/policy`: argon2id local accounts, our own session table by default, built-in roles (Viewer, Operator, Approver, Administrator), role grants with scope "everything", and authorization checks in every handler.
+  - Sign-in and sign-out pages, session rotation, idle and absolute expiry, revocation, `Secure`, `HttpOnly` and `SameSite=Lax` cookies, and safe local redirects.
+  - CLI `user create --admin`, `user passwd`, `user list`, `user disable` and `user delete`; `auth.local.enabled` (default true); `serve` refuses to start if no authentication method is enabled; deleting the last enabled administrator is refused unless another authentication method is enabled.
+  - Audit actor kind `web_user`, through `web`, the authentication method and the client address; sign-ins, failed sign-ins, sign-outs, user changes and role changes are audited.
+  - ADR 0047 (to be written): sessions and the OpenID Connect library, closing the scs spike.
+
+- **31. `feat(auth): add custom roles and user and role management`.**
+  - `roles`, `role_grants` and `group_role_mappings` tables on both engines; built-in roles seeded; custom roles with any subset of actions; role grants to users and groups; group mappings to any role.
+  - Users and Roles page: users (local and external), status, roles and last sign-in; create a local user when local sign-in is enabled; disable and delete users; roles list and editor; group mappings; SCIM providers and tokens.
+  - ADR 0049 (to be written): custom roles and permissions.
+
+- **32. `feat(auth): sign in with OpenID Connect`.**
+  - `auth.oidc.*` settings; authorization code flow with PKCE, state and nonce, ID token signature, issuer, audience, expiry and nonce checks; group claims mapped to built-in and custom roles; just-in-time provisioning; local fallback; audit.
+  - Tests with a fake OIDC provider.
+
+- **33. `feat(auth): sign in with SAML`.**
+  - Spike and ADR 0052 (to be written): compare maintained SAML libraries, check XML signature wrapping defenses, replay protection and test support.
+  - `auth.saml.*` settings; SP-initiated sign-in; signed assertions required; audience, recipient, validity window and issuer checked; assertion IDs remembered against replay; metadata endpoint; attribute and group mapping; just-in-time provisioning; audit.
+  - Tests with a fake SAML identity provider.
+
+- **34. `feat(auth): authenticate through a trusted proxy`.**
+  - `auth.proxy.enabled` (default false), configurable user, email, name and groups headers; identity headers trusted only from configured trusted proxies, authenticated by mTLS client certificate or trusted CIDR; refuse to enable proxy authentication when neither is configured.
+  - Just-in-time provisioning, group mapping, session creation, audit, and tests for trusted and untrusted sources.
+
+- **35. `feat(auth): provision users and groups with SCIM`.**
+  - Spike and ADR 0053 (to be written): compare a SCIM library with a small implementation of our own.
+  - SCIM 2.0 Users, Groups, ServiceProviderConfig, Schemas and ResourceTypes endpoints; a bearer token per provider that only reaches the SCIM endpoints; create, update, patch, delete, list and filter; deprovisioning ends sessions immediately; group mapping; audit.
+
+- **36. `feat(config): store runtime settings and secrets in the database`.**
+  - `runtime_settings` and encrypted secrets on both engines; the database layer between the file and defaults, keeping ADR 0012's order so the environment overrides the database; `config show` shows the origin and marks overridden settings read-only.
+  - Secrets encrypted at rest with AES-GCM using a master key from `TRUEUP_SECRET_KEY` or `secret_key_file`; without a master key, secrets come only from the environment or a file; secrets are never displayed and are write-only in the UI.
+  - Settings page with sections for general, NetBox, sources, authentication (local, OIDC, SAML, proxy, SCIM), web/TLS/trusted proxies and theme; test buttons; sources, NetBox and authentication settings editable; declared settings read-only with their origin.
+  - ADR 0048 (to be written): runtime settings and secrets in the database.
+
+- **37. `feat(web): run fetches, loads, comparisons, plans and applies as jobs`.**
+  - `jobs` table on both engines and an in-process worker in `serve`; job kinds `source.fetch`, `compare`, `plan`, `apply` and `branch.create`; jobs run with the actor who enqueued them; apply uses the apply lock and recovery; jobs left running on restart are marked failed, apart from apply recovery.
+  - Job status partial with htmx polling; source loading state; Fetch now, Compare now, Build plan and Apply enqueue jobs. CLI commands stay synchronous. M6 replaces this with River and leases.
+
+- **38. `feat(web): browse sources`.**
+  - Sources list and detail pages with latest fetch and load, health, version, definition count, problems, skipped files, connection and limits; Fetch now, Add/Edit/Remove source, Test NetBox connection, and a link to Find filtered by source.
+  - Store queries for source summaries, snapshot files and problems on both engines; source list and detail under a second with the whole library.
+
+- **39. `feat(web): search definitions and list objects`.**
+  - Find page searching manufacturer, model and part number across enabled sources, with source filters, source chips and NetBox state.
+  - Device Types and Manufacturers pages built from definitions grouped by type and identity and merged comparisons via `compare.Objects`, with outcome and source filters, pagination and counts; stale comparisons shown as stale and re-compared with a job.
+  - Home page with counts of sources, objects by outcome, open runs and recent activity; cross-source search and object list queries on both engines; search and lists under a second with the whole library.
+
+- **40. `feat(web): show an object side by side`.**
+  - Object page with header, outcome badge, link and primary, actions, side-by-side columns for each source definition, NetBox (lazy-loaded live read), live edit and desired object (primary in M3), component groups, and difference, match and unmanaged styling.
+  - Colour swatches beside colour values; sync history; the Overrides navigation item and panel disabled with the tooltip "For M5"; page under a second before the NetBox column loads.
+
+- **41. `feat(web): edit YAML live and compare as you type`.**
+  - CodeMirror 6 YAML editor bundled with esbuild and embedded, with the editor theme following the selected theme; htmx debounced POST to the live-edit endpoint; the same parsing limits and validation as source files; comparison against the columns; rate limits and request size limits; no saving in M3.
+  - ADR 0051 (to be written): YAML editor and diff view, closing the CodeMirror spike.
+
+- **42. `feat(web): import objects and choose primaries`.**
+  - Import (single and bulk, including manufacturer and model selections and the `--existing` and `--all` equivalents), Choose primary (another source's definition or NetBox) and Unlink, calling the existing `internal/sync` logic with the web actor.
+  - Role checks, CSRF, confirmation for unlink, audit, and tests against the disposable NetBox.
+
+- **43. `feat(web): review and apply plans`.**
+  - Runs page: list runs, target (main or branch), state and plans; start a run by picking a target from NetBox's list; finish or abandon; create a branch when `netbox.manage_branches` is on.
+  - Plans page: list plans, review operations, before and after values, change reference, sources and versions, warnings and blocked objects; build plan with an optional change reference; approve and apply; apply progress and results; recover an interrupted apply; stale plan handling.
+  - History page: writes with plan, object, result, request ID and times; role checks and audit; tests against the disposable NetBox with stock and branching profiles.
+
+- **44. `feat(web): show the audit log`.**
+  - Activity page with filters by person, object type and identity, time range, action, source, run, plan and change reference, pagination and newest first; object, run and plan pages show their own events.
+  - Audit model gains `web_user`, through `web`, the authentication method and the client address; object filters and pagination on both engines.
+
+- **45. `test(web): end-to-end and performance tests, and docs`.**
+  - Playwright suite for sign-in (local, fake OIDC, fake SAML, proxy), search, object page, live edit, import, plan, apply, audit, users and roles, settings and themes, run in CI.
+  - Performance tests and benchmarks with the whole library loaded; basic accessibility checks; final docs updates, including the web UI guide, configuration, architecture, README, AGENTS.md, roadmap and the M4 handoff.
+
 ## Later milestones
 
-Proposed order, to be refined when milestone 2 is done.
+Proposed order, to be refined as each milestone is planned.
 
-- **M3, web UI.** Browse and search sources and objects, each page in under a second, reading the database. Each object's page compares every source's definition and NetBox's object side by side, with a live edit area compared against them as you type, showing each colour, such as a port's, as a swatch beside its value. Import, choose the primary definition, pick a run's branch from NetBox's list, and review and apply plans. Sign-in with OpenID Connect single sign-on or local accounts, built-in roles mapped from the identity provider's groups, and the audit log in the UI.
-- **M4, access and change management.** Permissions scoped to sources, object types and selections; approval policies, off by default, with separation of duties and required change references; SAML sign-in; and SCIM provisioning ([ADR 0015](adr/0015-sign-in-and-provisioning.md), [ADR 0016](adr/0016-permissions-and-approval-policies.md)).
+- **M4, access and change management.** Permissions scoped to sources, object types and selections; approval policies, off by default, with separation of duties and required change references; custom theming ([ADR 0016](adr/0016-permissions-and-approval-policies.md)).
 - **M5, overrides and injected values.** Tick Override on any field to take it from another source, from NetBox, or from the live edit, and save live edits as overrides. Rules that inject values across many objects.
 - **M6, server operations.** Schedules, high availability with leader election, metrics for Prometheus and OpenTelemetry, traces, and running as a systemd unit or Windows service.
 - **M7, events and integrations.** Inbound webhooks from Git hosts and NetBox that trigger fetches and comparisons, outbound webhooks when something syncs, and streaming the audit log to log pipelines, OpenTelemetry or a SIEM.

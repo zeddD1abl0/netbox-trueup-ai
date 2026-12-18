@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sources — Style A · NetBox-Native · TrueUp AI</title>
+<link rel="stylesheet" href="../shared-a.css">
+</head>
+<body>
+
+<!-- ── Top bar ── -->
+<div class="topbar">
+  <a class="brand" href="index.html">TrueUp AI <small>for NetBox 4.7</small></a>
+  <nav class="topnav">
+    <a href="sources.html" class="active">Sources</a>
+    <a href="find.html">Find</a>
+    <a href="source.html">Definitions</a>
+    <a href="index.html">Device Types</a>
+    <a href="#">Overrides</a>
+    <a href="#">Activity</a>
+    <a href="#">Settings</a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="user">admin@example.com &nbsp;·&nbsp; SSO</div>
+</div>
+
+<!-- ── Sub-header ── -->
+<div class="subhead">
+  <div>
+    <div class="breadcrumbs">
+      <a href="#">Sources</a>
+    </div>
+    <h1>Sources</h1>
+  </div>
+  <div style="display:flex; gap:8px;">
+    <button class="btn">⟲ Fetch all now</button>
+    <button class="btn">Test connections</button>
+    <button class="btn primary">+ Add source</button>
+  </div>
+</div>
+
+<div class="container">
+
+  <!-- Source list -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2>Configured sources <span style="font-weight:400; color:var(--nb-muted);">— 3 sources, 2 enabled</span></h2>
+      <input class="search-box" placeholder="Search sources…">
+    </div>
+    <table class="grid">
+      <thead>
+        <tr>
+          <th style="width:26px"><input type="checkbox" checked></th>
+          <th>Name</th>
+          <th>Kind</th>
+          <th>Location</th>
+          <th>Include / exclude</th>
+          <th>Last fetch</th>
+          <th>Version</th>
+          <th>Definitions</th>
+          <th>Status</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><input type="checkbox" checked></td>
+          <td><a class="objlink" href="#">devicetype-library</a></td>
+          <td><span class="badge neutral">git</span></td>
+          <td class="mono" style="font-size:12px;">https://github.com/netbox-community/devicetype-library</td>
+          <td class="mono" style="font-size:11px; color:var(--nb-muted);">**/*.yaml<br>excl: images/**</td>
+          <td>2026-02-18 09:14 UTC<br><span style="color:var(--nb-muted); font-size:11px;">schedule: every 6 h</span></td>
+          <td class="mono">a41f9c2</td>
+          <td>13,187</td>
+          <td><span class="badge in-sync">healthy</span></td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox" checked></td>
+          <td><a class="objlink" href="#">infra-gitlab</a></td>
+          <td><span class="badge neutral">git</span></td>
+          <td class="mono" style="font-size:12px;">https://gitlab.corp.example.com/netbox/definitions</td>
+          <td class="mono" style="font-size:11px; color:var(--nb-muted);">devices/**/*.yaml<br>excl: archive/**</td>
+          <td>2026-02-18 08:02 UTC<br><span style="color:var(--nb-muted); font-size:11px;">on webhook: push</span></td>
+          <td class="mono">77b0e3d</td>
+          <td>412</td>
+          <td><span class="badge in-sync">healthy</span></td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td><a class="objlink" href="#">vendor-staging</a></td>
+          <td><span class="badge neutral">git</span></td>
+          <td class="mono" style="font-size:12px;">https://github.com/partner/vendor-definitions</td>
+          <td class="mono" style="font-size:11px; color:var(--nb-muted);">**/*.yaml</td>
+          <td>2026-02-15 17:41 UTC<br><span style="color:var(--nb-muted); font-size:11px;">manual</span></td>
+          <td class="mono">c02e88a</td>
+          <td>96</td>
+          <td><span class="badge in-step">2 invalid files</span></td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="panel-header" style="border-bottom:none; border-top:1px solid var(--nb-border);">
+      <span style="color:var(--nb-muted); font-size:12px;">Disabled sources are not searched or compared against. Fetches are recorded in the activity log.</span>
+      <span style="font-size:12px; color:var(--nb-muted);">Next scheduled fetch: 2026-02-18 15:14 UTC</span>
+    </div>
+  </div>
+
+  <!-- Source detail: devicetype-library -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2>devicetype-library <span style="font-weight:400; color:var(--nb-muted);">— details</span></h2>
+      <div style="display:flex; gap:8px;">
+        <button class="btn sm">Fetch now</button>
+        <button class="btn sm">Browse files</button>
+        <button class="btn sm">View validation errors (2)</button>
+      </div>
+    </div>
+    <div class="detail-grid">
+      <div class="detail-block">
+        <h3>Connection</h3>
+        <table class="fields">
+          <tr><td class="k">Kind</td><td class="v">git (HTTPS, TLS verified)</td></tr>
+          <tr><td class="k">URL</td><td class="v" style="word-break:break-all;">https://github.com/netbox-community/devicetype-library</td></tr>
+          <tr><td class="k">Ref</td><td class="v">main (default branch)</td></tr>
+          <tr><td class="k">Authentication</td><td class="v">none (public)</td></tr>
+          <tr><td class="k">Depth</td><td class="v">shallow clone, single branch</td></tr>
+        </table>
+      </div>
+      <div class="detail-block">
+        <h3>Limits &amp; filters</h3>
+        <table class="fields">
+          <tr><td class="k">Include patterns</td><td class="v">**/*.yaml</td></tr>
+          <tr><td class="k">Exclude patterns</td><td class="v">images/**</td></tr>
+          <tr><td class="k">Max file size</td><td class="v">128 KiB</td></tr>
+          <tr><td class="k">Max files</td><td class="v">20,000</td></tr>
+          <tr><td class="k">Skipped last fetch</td><td class="v">8,714 files (over size limit)</td></tr>
+        </table>
+      </div>
+      <div class="detail-block">
+        <h3>Snapshot a41f9c2</h3>
+        <table class="fields">
+          <tr><td class="k">Fetched</td><td class="v">2026-02-18 09:14:07 UTC</td></tr>
+          <tr><td class="k">Commit</td><td class="v mono">a41f9c2 — “Add Arista 7060DX5-32C”</td></tr>
+          <tr><td class="k">Files read</td><td class="v">13,187 valid · 0 invalid</td></tr>
+          <tr><td class="k">Manufacturers</td><td class="v">18</td></tr>
+          <tr><td class="k">Device types</td><td class="v">1,297</td></tr>
+        </table>
+      </div>
+    </div>
+    <div class="panel-header" style="border-bottom:none; border-top:1px solid var(--nb-border);">
+      <span style="font-size:12px; color:var(--nb-muted);">Snapshots are stored in the database — comparisons read from the snapshot, never from the source's files.</span>
+      <span style="font-size:12px;"><a class="objlink" href="#">Earlier snapshots (214) ▸</a></span>
+    </div>
+  </div>
+
+  <div class="footer-note">
+    Mockup — Style A “Sources”: the set of sources, their health, schedules and snapshot state.
+    <a href="find.html">Next: Find a Device Type ▸</a>
+  </div>
+</div>
+
+</body>
+</html>

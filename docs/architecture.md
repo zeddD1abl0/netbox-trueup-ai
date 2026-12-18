@@ -2,7 +2,7 @@
 
 This document describes how NetBox TrueUp AI is designed: its components, how data moves between them, and where the trust boundaries are. Read it before you build or change a component.
 
-**Status:** design. Apart from the command tree, declared configuration, logging, the NetBox client (which can write, though no command makes it yet), Git sources, the store on SQLite and PostgreSQL, the object model with specs for manufacturers and device types, the devicetype-library format with `list`, each source's definitions loaded into the database, the comparison engine with `compare`, for manufacturers and device types, and the audit log with `audit`, none of this exists yet. Each component below names the milestone that builds it; [roadmap.md](roadmap.md) lists the steps. When the code and this document disagree, fix one of them in the same pull request. Decisions that had real alternatives are recorded as [ADRs](adr/), and this document links to them instead of repeating their reasoning.
+**Status:** design. Milestones 1 and 2 are built: the CLI, configuration and logging; the SQLite and PostgreSQL store; the NetBox REST client (read and write); Git sources; the devicetype-library format; the object model and specs; the comparison engine; the audit log; links; runs, plans and apply; branch following and creation; and the permissions export. Milestone 3 (the web UI) is planned in [roadmap.md](roadmap.md). Each component below names the milestone that builds it; [roadmap.md](roadmap.md) lists the steps. When the code and this document disagree, fix one of them in the same pull request. Decisions that had real alternatives are recorded as [ADRs](adr/), and this document links to them instead of repeating their reasoning.
 
 ## Principles
 
@@ -90,13 +90,14 @@ flowchart LR
 | [Comparison engine](#comparison-engine) | Group definitions across sources, match them to NetBox, and compare any number of versions of an object | `internal/compare` | M1 |
 | [NetBox client](#netbox-client) | REST access: reads in M1, writes in M2 | `internal/netbox` | M1, M2 |
 | [Storage](#storage) | Database access and migrations | `internal/store/...` | M1 |
-| [Configuration](#configuration) | Declared and runtime settings | `internal/config` | M1 |
+| [Configuration](#configuration) | Declared and runtime settings, including encrypted secrets | `internal/config` | M1, M3 |
 | [Linking, planning and applying](#linking-planning-and-applying-m2) | Links; building, storing and applying plans | `internal/sync`, `internal/apply` | M2 |
 | [Change management](#change-management) | Change references and NetBox branches; approval policies that can be turned on | `internal/sync`, `internal/policy` | M2, M4 |
-| [Identity, access and audit](#identity-access-and-audit) | Sign-in, provisioning, scoped permissions, and an append-only record of every action | `internal/auth`, `internal/policy`, `internal/audit` | M2 (audit), M3 (sign-in), M4 (SAML, SCIM, scopes) |
-| [Web UI](#web-ui-m3) | Browse, compare side by side, edit live, import, review and apply | `internal/web` | M3 |
+| [Identity, access and audit](#identity-access-and-audit) | Sign-in (local, OIDC, SAML, trusted proxy), SCIM provisioning, built-in and custom roles, scoped permissions, and an append-only record of every action | `internal/auth`, `internal/policy`, `internal/audit` | M2 (audit), M3 (sign-in, SAML, proxy auth, SCIM, roles), M4 (scopes, approval policies) |
+| [Web UI](#web-ui-m3) | Browse, compare side by side, edit live, import, review and apply, settings, users and roles | `internal/web` | M3 |
+| [Jobs](#web-ui-m3) | Run fetches, loads, comparisons, plans and applies in the background | `internal/jobs` | M3 (in-process), M6 (River, leases) |
 | [Overrides and injected values](#overrides-and-injected-values-m5) | Compose desired objects from the primary definition, other sources, NetBox and edits | `internal/override` | M5 |
-| [High availability](#high-availability-m6) | Jobs, schedules, leader election | `internal/cluster` | M6 |
+| [High availability](#high-availability-m6) | Schedules, leader election, job leases | `internal/cluster` | M6 |
 | [Observability](#observability) | Logs, metrics for Prometheus and OpenTelemetry, traces | `internal/telemetry` | M1 (logs), M6 |
 | [Events and integrations](#events-and-integrations-m7) | Inbound webhooks, outbound webhooks, streaming the audit log out | `internal/events`, `internal/webhook` | M7 |
 
@@ -368,11 +369,12 @@ erDiagram
 | Runs, plans and operations | Sync history: each run, its NetBox and target (main, or a branch by schema ID, with its ID and name), its state and times, one open per target; each plan, its state, change reference, NetBox version and TrueUp release, scope, counts and report of what it did for each object, the sources and loads it read, the digest of each file it used, and its operations in order, each with its body, its changes before and after, its ETag or the earlier operation that gives it, and the link it acts for or adds. A plan being applied, or applied whole or in part, records when its apply started and ended, why it stopped and at which operation, and keeps its operations and files as the sync history, each operation with its result, the ID it made, NetBox's request ID, its error and its times. A plan superseded, closed or abandoned before it was applied keeps its row but loses its operations and files ([ADR 0040](adr/0040-plan-in-runs-against-main-or-a-branch.md), [ADR 0041](adr/0041-apply-plans-once-and-recover-by-reading-netbox.md)). Who started and ended each run, built each plan, and approved and applied it, and each write, are in the audit log | M2 |
 | Branches | Each branch of a NetBox that TrueUp has run in or created, by its schema ID, with its NetBox ID and name as last read, its state (open, merged, archived or deleted), when TrueUp created it, if it did, when and by whom NetBox says it was merged, when TrueUp saw its merge reverted, and when it recorded it archived or deleted. Runs refer to their branch's row; following updates it ([ADR 0042](adr/0042-follow-a-runs-branch-and-create-branches.md)) | M2 |
 | Audit events | Every action that changes what TrueUp manages, what NetBox holds or what sources it reads: who, what, when, through what, about what, with the run, plan and change reference it belongs to, and the result, recorded in the change's own transaction. Append-only: triggers refuse to change or delete one ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)) | M2 (sources', links' and runs' changes exist), with UI actions from M3 |
-| Users and sessions | Local accounts, single sign-on identities, users and groups provisioned through SCIM, and sessions shared across replicas | M3, M4 |
-| Permissions and approval policies | Role grants on scopes, approval policies, and each approval or rejection | M3, M4 |
-| Runtime settings | Settings edited in the UI | M3 |
+| Users and sessions | Local accounts, OpenID Connect, SAML and trusted-proxy identities, users and groups provisioned through SCIM, sessions shared across replicas, and each user's theme preference | M3 |
+| Permissions and approval policies | Built-in and custom roles, role grants on scopes, group-to-role mappings, approval policies, and each approval or rejection | M3 (roles, scope everything), M4 (scoped permissions, policies) |
+| Runtime settings and secrets | Settings edited in the UI, including secrets encrypted at rest with a master key from the environment or a file | M3 |
+| SCIM providers | Each provider's name, hashed bearer token and disabled flag | M3 |
 | Overrides and injection rules | Per-field choices for each object (another source, NetBox, or an edited value), and rules that set fields across many objects | M5 |
-| Jobs and leases | Scheduled work and leader election | M6 |
+| Jobs and leases | Background jobs for fetch/load/compare/plan/apply, and later scheduled work and leader election | M3 (in-process), M6 (River, leases) |
 | Event outbox, webhook endpoints and deliveries | Events waiting to be sent, where they go, and each delivery attempt | M7 |
 
 Not stored: source files, which are read from each node's cache of the latest snapshot when it is loaded, and NetBox state, which is read live. Plans keep the before and after values of the fields they change, for history.
@@ -386,9 +388,9 @@ To begin with, each deployment talks to one NetBox instance. Links and locks are
 Settings come in two kinds ([ADR 0012](adr/0012-layered-configuration.md)):
 
 - **Declared settings** come from command-line flags, then environment variables with the `TRUEUP_` prefix, then a YAML config file, then defaults. `database.url` becomes `TRUEUP_DATABASE_URL`. Secrets can be read from files, which suits Docker and Kubernetes secrets. Process settings, such as the listen address, database, data directory and logging, can only be declared, and changing them needs a restart.
-- **Runtime settings**, such as sources, the NetBox connection, schedules and sync policies, can also be edited in the UI or CLI and are stored in the database. If a runtime setting is declared, the declared value wins and the UI shows it as read-only, so a config file kept in Git stays authoritative. The full order is therefore flags, environment, file, database, defaults.
+- **Runtime settings**, such as sources, the NetBox connection, authentication settings, schedules and sync policies, can also be edited in the UI or CLI and are stored in the database. If a runtime setting is declared, the declared value wins and the UI shows it as read-only, so a config file kept in Git stays authoritative. The full order is therefore flags, environment, file, database, defaults; the environment overrides the database.
 
-Keys are snake_case, and each secret setting has a companion ending in `_file` that names a file to read the secret from. In the file below, `netbox.token_file` is that companion; in the environment it is `TRUEUP_NETBOX_TOKEN_FILE`. Milestone 1 has no UI, so everything is declared. For example:
+Keys are snake_case, and each secret setting has a companion ending in `_file` that names a file to read the secret from. In the file below, `netbox.token_file` is that companion; in the environment it is `TRUEUP_NETBOX_TOKEN_FILE`. A deployment can declare everything, or edit runtime settings in the UI. For example:
 
 ```yaml
 netbox:
@@ -403,7 +405,7 @@ sources:
     include: ["device-types/Juniper/**"]
 ```
 
-Secrets are never logged or displayed, and `config show` redacts them. Until an ADR covers encrypting secrets entered in the UI, secrets come only from declarations, and never from command-line flags ([ADR 0018](adr/0018-cli-conventions.md)).
+Secrets are never logged or displayed, and `config show` redacts them. Secrets can come from declarations or from the database; those in the database are encrypted at rest with AES-GCM using a master key from `TRUEUP_SECRET_KEY` or `secret_key_file`, are write-only in the UI, and are overridden by the environment or a file (ADR 0048, to be written). Secrets never come from command-line flags ([ADR 0018](adr/0018-cli-conventions.md)).
 
 The loader (`internal/config`) reads each layer into its own koanf instance and resolves every setting to the highest layer that sets it, so it knows where each value came from. A database layer slots in between the file and the defaults. The config file is the one `--config` or `TRUEUP_CONFIG` names, or else `/etc/netbox-trueup-ai/config.yaml` if it exists; the working directory is never searched. Unknown keys and unknown `TRUEUP_` variables are errors. [configuration.md](configuration.md) lists every setting.
 
@@ -497,28 +499,29 @@ Every action is attributed to someone, and recorded ([ADR 0014](adr/0014-audit-e
 | Actor | How it is identified | From |
 | --- | --- | --- |
 | A person at the CLI | The operating system user running it | M2 |
-| A person in the web UI | Single sign-on through OpenID Connect (M3) or SAML (M4), or a local account | M3 |
+| A person in the web UI | A local account, OpenID Connect, SAML, or a trusted proxy's identity headers, with the authentication method recorded | M3 |
 | The scheduler | A named system actor, plus the schedule that triggered it | M6 |
 | A webhook | A named system actor for each webhook endpoint, plus the delivery that triggered it | M7 |
 
 Sign-in and provisioning ([ADR 0015](adr/0015-sign-in-and-provisioning.md)):
 
 - **OpenID Connect (M3)** uses the authorization code flow with PKCE. TrueUp checks the ID token's signature, issuer, audience, expiry and nonce.
-- **SAML (M4)** uses SP-initiated sign-in. TrueUp requires signed assertions and checks their audience, recipient, validity window and issuer, and remembers assertion IDs to reject replays. XML signature handling is easy to get wrong, so it relies on a maintained, well-reviewed library, chosen with its own ADR.
-- **SCIM (M4).** An identity provider can provision and deprovision users and groups through TrueUp's SCIM 2.0 endpoints, authenticated with a bearer token for that provider. Deprovisioning a user ends their sessions straight away.
-- **Local accounts** use argon2id password hashes. They suit small installations, and keep an administrator able to sign in when the identity provider is down.
-- **No proxy authentication.** TrueUp never takes a user's identity from request headers set by a reverse proxy. Such headers are easy to forge when the proxy is bypassed or misconfigured.
+- **SAML (M3)** uses SP-initiated sign-in. TrueUp requires signed assertions and checks their audience, recipient, validity window and issuer, and remembers assertion IDs to reject replays. XML signature handling is easy to get wrong, so it relies on a maintained, well-reviewed library, chosen with its own ADR.
+- **SCIM (M3).** An identity provider can provision and deprovision users and groups through TrueUp's SCIM 2.0 endpoints, authenticated with a bearer token for that provider. Deprovisioning a user ends their sessions straight away.
+- **Proxy authentication (M3)** is off by default and enabled only when configured. Identity headers are trusted only from configured trusted proxies, authenticated by an mTLS client certificate or a trusted CIDR, with configurable header names; untrusted headers are ignored. Users are provisioned just in time, groups map to roles, and sign-ins are audited. This amends [ADR 0015](adr/0015-sign-in-and-provisioning.md) ([ADR 0046](adr/0046-sign-in-methods-and-proxy-authentication.md)).
+- **Local accounts** use argon2id password hashes. They suit small installations, and keep an administrator able to sign in when the identity provider is down. `auth.local.enabled` defaults to true; when it is false, local sign-in is disabled and local users can be deleted. `serve` refuses to start if no authentication method is enabled, and deleting the last enabled administrator is refused unless another authentication method is enabled.
+- **No proxy authentication by default.** TrueUp never takes a user's identity from request headers unless proxy authentication is enabled and the request comes from a configured trusted proxy.
 - **The CLI** acts as the operating system user that runs it, on a host that already holds the configuration and secrets: the user of the process's real user ID, named from the system's user database, never from `$USER`, with the host's name, and the user who ran sudo where a command runs through it ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)). That is only as strong as the host's own accounts, so in a team deployment people should act through the UI.
 
 **Permissions** ([ADR 0016](adr/0016-permissions-and-approval-policies.md)). A permission grants a role to a user or group on a scope:
 
-- **Roles** bundle actions: view; import and choose primaries; override and edit; build plans; approve plans; apply plans; create branches, apart from using them ([ADR 0042](adr/0042-follow-a-runs-branch-and-create-branches.md)); administer sources, settings, policies, users and webhooks. Built-in roles cover the usual cases: Viewer, Operator, Approver and Administrator.
+- **Roles** bundle actions: view; import and choose primaries; override and edit; build plans; approve plans; apply plans; create branches, apart from using them ([ADR 0042](adr/0042-follow-a-runs-branch-and-create-branches.md)); administer sources, settings, policies, users and webhooks. Built-in roles cover the usual cases: Viewer, Operator, Approver and Administrator. Custom roles can hold any subset of actions.
 - **Scopes** are everything (M3), or a source, an object type, or a selection such as a manufacturer (M4), so different teams can own different parts of the data.
-- **Groups** come from the identity provider: OpenID Connect group claims, SAML attributes, or groups provisioned through SCIM. Each is mapped to roles explicitly; nothing is granted by default.
+- **Groups** come from the identity provider: OpenID Connect group claims, SAML attributes, groups provisioned through SCIM, or proxy headers. Each is mapped to built-in or custom roles explicitly; nothing is granted by default.
 
 **Audit log.** Every action that changes what TrueUp manages, what NetBox holds, or what sources TrueUp reads records an audit event, in the same transaction as the change ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)):
 
-- who: the actor, and how they were identified;
+- who: the actor, how they were identified, and for the web UI the authentication method;
 - what: the action, the objects, run and plan involved, the plan's change reference, and before and after values where they matter;
 - when, and through what: UI, CLI, schedule or webhook, with the client address for UI requests and webhooks;
 - the result: success, or the error.
@@ -533,33 +536,40 @@ This covers sign-ins and failed sign-ins; changes to users, roles and settings; 
 
 ## Web UI (M3)
 
-The web UI is server-rendered HTML, built with templ and htmx and served by `net/http` (tooling.md §3.5). CodeMirror 6 provides YAML editing and side-by-side diffs. There is no single-page app.
+The web UI is server-rendered HTML, built with templ and htmx and served by `net/http` (tooling.md §3.5). CodeMirror 6 provides YAML editing and side-by-side diffs. There is no single-page app. The layout is Style A with a dark left side navigation, and light, dark and NetBox themes are built in; custom theming is later ([ADR 0045](adr/0045-web-ui-side-navigation-and-themes.md)).
 
-Each page renders in under a second on a local deployment, however many sources there are: pages read the database, never a source's files, and read NetBox only for the objects they show ([ADR 0029](adr/0029-keep-a-lookup-table-of-definitions.md)); an object's page matches its definitions with NetBox by their unique values, and reads only that object's whole ([ADR 0030](adr/0030-compare-what-netbox-has-by-default.md)). Lists of objects build each from its definitions' recorded comparisons, merged as `compare` merges them; an object whose comparisons were made against different states of NetBox is compared again, or shown as such ([ADR 0032](adr/0032-compare-definitions-across-sources-as-objects.md)). Loading a source and comparing it with NetBox run as jobs, after a fetch, on a schedule or on a webhook; a source still loading says so, from the jobs' leases (M6) once several processes share the work, and a page that waits for NetBox shows what it has first.
+Each page renders in under a second on a local deployment, however many sources there are: pages read the database, never a source's files, and read NetBox only for the objects they show ([ADR 0029](adr/0029-keep-a-lookup-table-of-definitions.md)); an object's page matches its definitions with NetBox by their unique values, and reads only that object's whole ([ADR 0030](adr/0030-compare-what-netbox-has-by-default.md)). Lists of objects build each from its definitions' recorded comparisons, merged as `compare` merges them; an object whose comparisons were made against different states of NetBox is compared again, or shown as such ([ADR 0032](adr/0032-compare-definitions-across-sources-as-objects.md)). Loading a source and comparing it with NetBox run as jobs, after a fetch, on a schedule or on a webhook; a source still loading says so, from the jobs' leases (M6) once several processes share the work, and a page that waits for NetBox shows what it has first. In M3 the jobs run in an in-process worker with their state in the database; M6 adds River and leases.
 
 Main pages:
 
+- sign-in, with local accounts, OpenID Connect, SAML and trusted-proxy sign-in when configured;
 - sources, their latest fetch and load, and a search of every source's definitions by manufacturer, model or part number;
-- objects, filtered by outcome and by the sources that define them;
-- an object's page, built around the side-by-side comparison: a column for each source that defines the object, one for NetBox, one for the live edit area, and the resulting desired object. Here a person imports the object, chooses which column it follows (a source, or NetBox to leave it as it is) and, from M5, ticks Override on any field to take it from another column ([Overrides](#overrides-and-injected-values-m5)). The page also shows the object's sync history;
-- plans: review, approve and apply;
-- sync history, the audit log, and settings.
+- device types and manufacturers, filtered by outcome and by the sources that define them;
+- an object's page, built around the side-by-side comparison: a column for each source that defines the object, one for NetBox, one for the live edit area, and the resulting desired object. Here a person imports the object, chooses which column it follows (a source, or NetBox to leave it as it is) and, from M5, ticks Override on any field to take it from another column ([Overrides](#overrides-and-injected-values-m5)). The page also shows the object's sync history and audit trail. In M3 the Overrides navigation item and panel are present but disabled, with the tooltip "For M5";
+- plans: review, approve and apply; runs: pick a target, finish or abandon; history: the writes;
+- the audit log, settings, and users and roles.
+
+Settings come from the database or the environment, with the environment overriding the database; declared settings show read-only with their origin. Secrets in the database are encrypted at rest with a master key from the environment or a file, are never displayed, and are write-only in the UI. The settings page edits sources, the NetBox connection and authentication settings, and tests connections.
 
 Wherever a value is a colour, such as a port's or a cable's, the UI shows it as a swatch of that colour beside its hex value, so a person sees the colour as it was entered. The CLI's text and JSON keep the hex value alone.
 
 Security controls:
 
-- sign-in through single sign-on or a local account, and roles checked in every handler, as described in [Identity, access and audit](#identity-access-and-audit);
+- sign-in through local accounts, OpenID Connect, SAML or a configured trusted proxy, SCIM provisioning, and built-in or custom roles checked in every handler, as described in [Identity, access and audit](#identity-access-and-audit);
 - sessions stored in the database, so any replica can serve them, with `Secure`, `HttpOnly` and `SameSite` cookies;
 - `net/http`'s cross-origin protection against CSRF, and a strict Content Security Policy with no inline scripts;
 - templ escapes all output, and source YAML is shown as text, never as HTML;
-- the live edit area is browser input: it goes through the same parsing limits and validation as source files, with limits on request size and rate.
+- the live edit area is browser input: it goes through the same parsing limits and validation as source files, with limits on request size and rate;
+- HTTPS directly or behind an upstream reverse proxy, mTLS between the proxy and TrueUp, and forwarded headers trusted only from configured trusted proxies;
+- secrets encrypted at rest, never displayed, and write-only in the UI.
 
 The CLI doesn't go through the web server. It runs the same engine in-process, against the same database, NetBox and source caches, and takes the same locks. A remote CLI over an HTTP API can come later if it is needed.
 
 ## Overrides and injected values (M5)
 
 An object can be defined by several sources, and none of them may be right about every field. Say a Git source and a file source both define a Dell PowerEdge R710: the file's definition is wrong, but its comment is better. A person makes the Git definition primary, and ticks Override on the comment to take it from the file source. The desired object is composed in layers ([ADR 0013](adr/0013-compose-objects-across-sources.md)):
+
+In milestone 3 the Overrides navigation item and the object page's Overrides panel are present but disabled, with the tooltip "For M5".
 
 ```mermaid
 flowchart LR
@@ -673,11 +683,11 @@ flowchart LR
 | B1 | Source to TrueUp | Content and metadata from Git repositories, URLs or directories, written by people TrueUp doesn't control | Oversized files, YAML bombs and deep nesting; archive bombs, and archive entries that escape their directory; symlinks and path tricks; hostile JSON schemas; values that become XSS in the UI or junk in NetBox; credentials leaking through source URLs | For every kind: only administrators add sources; limits on size, count, depth and nodes, with sizes and counts checked from a snapshot's list before a file is read, since Git stores a file once however many names list it; paths confined to the snapshot; strict YAML, read as PyYAML reads it, with aliases, tags and duplicate keys refused; JSON Schema with every reference outside the source's own schemas refused, and the validator's input kept to numbers it can hold; spec validation; values quoted, cut short and escaped in errors and output; templ escaping; credentials by reference, with user info stripped from logged URLs. Git: read from Git objects, never a checkout; `https` and `ssh` URLs only, and `https` alone until credentials are supported; TLS verification and no redirects; limits on fetch time, disk written and objects fetched. HTTP: TLS verification, few redirects, limits on response size and decompression. Local files: only under directories the configuration allows |
 | B2 | NetBox to TrueUp | API responses | A compromised or impersonated NetBox sending hostile values or huge responses, or leading the token elsewhere | TLS verification, with a custom CA allowed but no way to turn it off; redirects never followed; version check, and the API version checked on every answer, so that a proxy's 403 isn't taken for NetBox's; response size limits; JSON only; listings checked for rising IDs and the parents asked for; NetBox's text quoted, cut short and stripped of the token in errors; decoding through specs, with an answer that doesn't decode failing the command rather than leaving an object out; two objects that break NetBox's own uniqueness rules reported as a conflict; escaping in the CLI and the UI |
 | B3 | TrueUp to NetBox | Writes made with TrueUp's API token, to main or into a branch | Wrong writes from a bug, a bad upstream change or a stale plan; a write made twice; a write to main where every change should go through a branch | A least-privilege token from the permissions `permissions export` writes ([ADR 0043](adr/0043-export-the-permissions-trueups-token-needs.md)); a client that writes only when made to, which only applying a plan does; writes only to linked objects, from approved plans; only changed fields sent; `If-Match`, with ETags from the plan's own reads; writes never retried, and one whose outcome is uncertain read back instead; no type written in a branch that netbox-branching's `exempt_models` sends to main; no deletes unless a person selects them; approval policies and branches where teams need them, with main kept out of runs where it is protected; TrueUp never merges or deletes a branch, so a person confirms what reaches main through one, and only a person drops a branch's history; creating branches only with branch management on, and a token whose user has `add_branch`, the create recorded before it is sent and never retried; changelog messages for audit |
-| B4 | Browser to TrueUp | Logins, form posts, override choices, live YAML edits | Credential stuffing, CSRF, XSS, privilege escalation; hostile or oversized YAML, and floods of live-edit requests | argon2id hashes and login rate limits; hardened session cookies; cross-origin protection; Content Security Policy; role checks in every handler; identity never taken from proxy-set headers; live edits parsed and validated like source files, with limits on request size and rate; audit log |
-| B5 | Operator to TrueUp | Config file, environment, secret files | Secrets leaking through logs, `config show`, error messages or the UI | Secrets only from the environment or files, never from command-line flags; redaction everywhere, error messages included; a warning when a file holding secrets is readable by every user; no config file read from the working directory |
+| B4 | Browser to TrueUp | Logins, form posts, override choices, live YAML edits | Credential stuffing, CSRF, XSS, privilege escalation; hostile or oversized YAML, and floods of live-edit requests | argon2id hashes and login rate limits; hardened session cookies; cross-origin protection; Content Security Policy; role checks in every handler; identity never taken from proxy-set headers unless proxy authentication is enabled and the request comes from a configured trusted proxy (mTLS or trusted CIDR); live edits parsed and validated like source files, with limits on request size and rate; audit log |
+| B5 | Operator to TrueUp | Config file, environment, secret files, database settings | Secrets leaking through logs, `config show`, error messages or the UI | Secrets from the environment, files or the database (encrypted at rest with a master key from the environment or a file), never from command-line flags; redaction everywhere, error messages included; a warning when a file holding secrets is readable by every user; no config file read from the working directory |
 | B6 | TrueUp and its database | All of TrueUp's state | Leaked database credentials; tampering by anyone with database access | The database is inside the trust boundary; its credentials are secrets, never printed, and neither is the URL; TLS to PostgreSQL as `sslmode` sets it, by default libpq's `prefer`, which verifies nothing, so `verify-full` is recommended; TrueUp's PostgreSQL tables in a schema of their own, with `search_path` pinned to it, which only TrueUp's role may own or create objects in, checked with `search_path` set to `pg_catalog` alone before anything trusts it; the SQLite file is created readable by its owner only (on Windows, for now, it takes its directory's permissions) |
 | B7 | TrueUp to a writable Git source (export, M10) | Commits containing NetBox data | Pushing to the wrong place; leaked write credentials | Separate write credentials; commits go to a branch, never straight to a protected branch; designed in detail with the feature |
-| B8 | Identity provider to TrueUp (M3, M4) | OpenID Connect ID tokens, SAML assertions, and SCIM provisioning requests | Forged or replayed tokens and assertions, including XML signature wrapping; sign-in CSRF; roles granted too widely by loose group mapping; a leaked SCIM token used to create accounts | OpenID Connect: authorization code flow with PKCE, `state` and `nonce`, and signature, issuer, audience and expiry checks. SAML: signed assertions required, audience, recipient and validity checked, assertion IDs remembered against replay, a maintained library. SCIM: a bearer token per provider that only reaches the SCIM endpoints. Roles only from explicitly mapped groups; local administrator sign-ins audited |
+| B8 | Identity provider and trusted proxy to TrueUp (M3) | OpenID Connect ID tokens, SAML assertions, SCIM provisioning requests, and proxy identity headers | Forged or replayed tokens and assertions, including XML signature wrapping; sign-in CSRF; roles granted too widely by loose group mapping; a leaked SCIM token used to create accounts; forged proxy headers | OpenID Connect: authorization code flow with PKCE, `state` and `nonce`, and signature, issuer, audience and expiry checks. SAML: signed assertions required, audience, recipient and validity checked, assertion IDs remembered against replay, a maintained library. SCIM: a bearer token per provider that only reaches the SCIM endpoints; deprovisioning ends sessions. Proxy authentication: off by default, identity headers trusted only from configured trusted proxies authenticated by mTLS client certificate or trusted CIDR, configurable header names, untrusted headers ignored. Roles only from explicitly mapped groups; local administrator sign-ins audited |
 | B9 | Webhook senders to TrueUp (M7) | Notifications from Git hosts and NetBox that something changed | Forged or replayed notifications; floods; payloads trusted as data | A secret per endpoint, checked with the sender's scheme; delivery IDs de-duplicated; size and rate limits; a notification only triggers a fetch or a comparison, TrueUp re-reads the real source, and nothing is written to NetBox without a plan |
 | B10 | TrueUp to event sinks (M7) | Audit events and change notifications | Sending data to the wrong place; requests to internal services through receiver URLs; lost events | Only administrators configure sinks; HTTPS and signed payloads; redirects to other hosts not followed; no secrets in events; delivery from a database outbox with retries |
 
@@ -692,7 +702,7 @@ Planned; packages are created when the code that needs them is written.
 ```text
 cmd/netbox-trueup-ai/     entry point and cobra commands
 internal/
-  config/                 declared and runtime settings (declared settings exist)
+  config/                 declared and runtime settings, including encrypted secrets (declared settings exist)
   telemetry/              logging, metrics and tracing setup (logging exists)
   glob/                   include and exclude patterns, with ** (exists)
   filelock/               operating system file locks (exists)
@@ -714,11 +724,12 @@ internal/
   sync/                   what import, follow and unlink do to links, and the planner (exist)
   apply/                  the executor and recovery (exist)
   audit/                  audit events: actors, actions, times (exists)
-  auth/                   sign-in, sessions, SCIM provisioning (M3, M4)
-  policy/                 permissions and approval policies (M3, M4)
-  web/                    handlers and templ templates (M3)
+  auth/                   sign-in (local, OIDC, SAML, trusted proxy), sessions, SCIM provisioning (M3)
+  policy/                 built-in and custom roles, permissions and approval policies (M3, M4)
+  web/                    handlers, templ templates, themes and embedded assets (M3)
+  jobs/                   background jobs and the in-process worker (M3; River and leases in M6)
   override/               composing desired objects: overrides, injected values (M5)
-  cluster/                jobs, schedules, leader election (M6)
+  cluster/                schedules, leader election (M6)
   events/                 event outbox and sinks (M7)
   webhook/                inbound and outbound webhooks (M7)
   version/                build version (exists)
@@ -741,7 +752,7 @@ ADRs that record this design:
 | [0012](adr/0012-layered-configuration.md) | Layer configuration from flags, environment, file and database |
 | [0013](adr/0013-compose-objects-across-sources.md) | Compare objects across sources side by side, and compose them field by field |
 | [0014](adr/0014-audit-every-action.md) | Record every action in an append-only audit log, and stream it out |
-| [0015](adr/0015-sign-in-and-provisioning.md) | Sign in with OpenID Connect, SAML or local accounts, provision with SCIM, and never trust proxy headers |
+| [0015](adr/0015-sign-in-and-provisioning.md) | Sign in with OpenID Connect, SAML or local accounts, provision with SCIM, and never trust proxy headers; amended by [0046](adr/0046-sign-in-methods-and-proxy-authentication.md) for opt-in proxy authentication from trusted proxies |
 | [0016](adr/0016-permissions-and-approval-policies.md) | Scoped permissions, and approval policies and change references that can be turned on |
 | [0017](adr/0017-netbox-branches.md) | Write plans through NetBox branches where teams want them (superseded by 0033) |
 | [0018](adr/0018-cli-conventions.md) | CLI conventions: command names, exit codes and machine-readable output |
@@ -765,15 +776,20 @@ ADRs that record this design:
 | [0037](adr/0037-link-each-netbox-object-once-for-every-target.md) | Link each NetBox object once, for every target, to the file its primary definition is in |
 | [0038](adr/0038-compare-linked-objects-by-id.md) | Compare linked objects with their NetBox objects by ID, as their links claim them |
 | [0043](adr/0043-export-the-permissions-trueups-token-needs.md) | Export the permissions TrueUp's token needs |
+| [0045](adr/0045-web-ui-side-navigation-and-themes.md) | Serve a NetBox-native web UI with a side navigation and built-in themes |
+| [0046](adr/0046-sign-in-methods-and-proxy-authentication.md) | Sign in with local accounts, OpenID Connect, SAML, trusted proxy headers or SCIM |
 
 ADRs still to write, with the work that needs each one:
 
 | Decision | When |
 | --- | --- |
-| Web UI sessions and the OpenID Connect library (closes the scs spike) | M3 |
-| The SAML library, and implementing SCIM | M4 |
-| YAML editor and diff view (closes the CodeMirror spike) | M3 |
-| Storing secrets entered in the UI | M3, if UI-entered secrets are wanted |
+| Sessions and the OpenID Connect library (closes the scs spike) | M3 (step 30/32) |
+| Custom roles and permissions | M3 (step 31) |
+| HTTPS, mTLS and trusted proxies | M3 (step 29) |
+| Runtime settings and secrets in the database | M3 (step 36) |
+| YAML editor and diff view (closes the CodeMirror spike) | M3 (step 41) |
+| The SAML library | M3 (step 33) |
+| SCIM implementation | M3 (step 35) |
 | Storing overrides and injection rules, and the field path syntax | M5 |
 | Job queue and leader election (closes the River spike) | M6 |
 | Metrics and traces with OpenTelemetry alongside Prometheus | M6 |

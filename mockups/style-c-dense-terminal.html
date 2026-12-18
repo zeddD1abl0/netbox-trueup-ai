@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mockup C — Dense Terminal · TrueUp AI</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #11161d;
+    --panel-2: #161c24;
+    --border: #262d37;
+    --text: #c9d1d9;
+    --dim: #7d8590;
+    --faint: #4d5661;
+    --accent: #58a6ff;
+    --green: #3fb950;
+    --orange: #d29922;
+    --red: #f85149;
+    --purple: #bc8cff;
+    --mono: "JetBrains Mono", "SFMono-Regular", "Cascadia Code", Consolas, Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--mono);
+    font-size: 12px; color: var(--text); background: var(--bg);
+  }
+
+  /* ── Command bar ── */
+  .cmdbar {
+    display: flex; align-items: center; gap: 14px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+    padding: 8px 14px; position: sticky; top: 0; z-index: 10;
+  }
+  .cmdbar .brand { color: var(--accent); font-weight: 700; white-space: nowrap; }
+  .cmdbar .brand .v { color: var(--faint); font-weight: 400; }
+  .cmdkeys { display: flex; gap: 4px; flex-wrap: wrap; }
+  .key {
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 3px 8px; color: var(--dim); font-size: 11px; cursor: pointer;
+    background: var(--panel-2);
+  }
+  .key.on { border-color: var(--accent); color: var(--accent); }
+  .key kbd { font-family: inherit; color: var(--text); background: #21262d; border-radius: 3px; padding: 0 4px; margin-right: 5px; }
+  .cmdbar .spacer { flex: 1; }
+  .status-led { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .led { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .led.warn { background: var(--orange); box-shadow: 0 0 6px var(--orange); }
+
+  /* ── Layout ── */
+  .layout {
+    display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 1px; background: var(--border); min-height: calc(100vh - 78px);
+  }
+  .pane { background: var(--panel); overflow: auto; }
+
+  .pane-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 12px; border-bottom: 1px solid var(--border);
+    background: var(--panel-2); color: var(--dim); font-size: 11px;
+    position: sticky; top: 0;
+  }
+  .pane-head b { color: var(--text); font-weight: 600; }
+  .pane-head .hint { color: var(--faint); }
+  .pane-head .hint kbd {
+    font-family: inherit; color: var(--dim); background: #21262d;
+    border-radius: 3px; padding: 0 4px; margin: 0 2px;
+  }
+
+  /* ── Table ── */
+  table.grid { width: 100%; border-collapse: collapse; white-space: nowrap; }
+  table.grid th {
+    text-align: left; padding: 5px 10px; color: var(--faint); font-weight: 600;
+    border-bottom: 1px solid var(--border); font-size: 11px;
+    position: sticky; top: 31px; background: var(--panel);
+  }
+  table.grid td { padding: 4px 10px; border-bottom: 1px solid #1a2029; }
+  table.grid tbody tr:hover td { background: #182029; }
+  table.grid tbody tr.sel td { background: #14263c; }
+  table.grid tbody tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
+
+  .st { font-weight: 600; }
+  .st.sync  { color: var(--green); }
+  .st.step  { color: var(--orange); }
+  .st.conf  { color: var(--red); }
+  .st.abs   { color: var(--dim); }
+  .mfr { color: var(--purple); }
+  .mdl { color: var(--accent); cursor: pointer; }
+  .sha { color: var(--dim); }
+  .num-ok { color: var(--green); }
+  .num-warn { color: var(--orange); }
+  .num-bad { color: var(--red); }
+
+  /* ── Summary strip ── */
+  .summary {
+    display: flex; gap: 0; border-bottom: 1px solid var(--border);
+    background: var(--panel-2); font-size: 11px;
+  }
+  .summary div { padding: 6px 14px; border-right: 1px solid var(--border); color: var(--dim); }
+  .summary b { font-weight: 700; }
+  .summary .g b { color: var(--green); }
+  .summary .o b { color: var(--orange); }
+  .summary .r b { color: var(--red); }
+  .summary .n b { color: var(--dim); }
+
+  /* ── Compare pane ── */
+  .obj-head {
+    padding: 8px 12px; border-bottom: 1px solid var(--border);
+    background: var(--panel-2); font-size: 12px;
+  }
+  .obj-head .path { color: var(--dim); }
+  .obj-head .path b { color: var(--text); }
+  .obj-head .verdict { float: right; }
+
+  table.fields { width: 100%; border-collapse: collapse; }
+  table.fields td, table.fields th { padding: 3px 10px; text-align: left; vertical-align: top; }
+  table.fields th {
+    color: var(--faint); font-size: 10.5px; font-weight: 600;
+    border-bottom: 1px solid var(--border); background: var(--panel);
+    position: sticky; top: 31px;
+  }
+  table.fields td { border-bottom: 1px solid #171d25; }
+  table.fields td.f { color: var(--dim); white-space: nowrap; }
+  table.fields td.v { font-family: var(--mono); }
+  tr.diff td.v { background: #2a2413; }
+  tr.diff td.v::after { content: " ◂"; color: var(--orange); }
+  .old { color: var(--red); text-decoration: line-through; }
+  .new { color: var(--green); }
+  .unset { color: var(--faint); font-style: italic; }
+  .nullv { color: var(--faint); }
+
+  .sect {
+    color: var(--accent); padding: 6px 10px 3px; font-weight: 600;
+    border-top: 1px solid var(--border); background: #131922;
+  }
+  .sect .cnt { color: var(--faint); font-weight: 400; }
+
+  .tag { font-size: 10px; border: 1px solid; border-radius: 3px; padding: 0 4px; margin-left: 6px; }
+  .tag.ovr { color: var(--purple); border-color: var(--purple); }
+  .tag.nb { color: var(--dim); border-color: var(--faint); }
+
+  /* ── Status line ── */
+  .statusline {
+    position: fixed; bottom: 0; left: 0; right: 0;
+    display: flex; gap: 18px; align-items: center;
+    background: var(--panel-2); border-top: 1px solid var(--border);
+    padding: 5px 14px; color: var(--dim); font-size: 11px;
+  }
+  .statusline .prompt { color: var(--green); }
+  .statusline .spacer { flex: 1; }
+
+  .footer-note { text-align: center; color: var(--faint); font-size: 10.5px; padding: 24px 0 40px; }
+</style>
+</head>
+<body>
+
+<!-- Command bar with keybindings -->
+<div class="cmdbar">
+  <div class="brand">trueup <span class="v">v0.4.0</span></div>
+  <div class="cmdkeys">
+    <span class="key on"><kbd>1</kbd>device-types</span>
+    <span class="key"><kbd>2</kbd>manufacturers</span>
+    <span class="key"><kbd>3</kbd>sources</span>
+    <span class="key"><kbd>4</kbd>activity</span>
+    <span class="key"><kbd>/</kbd>search</span>
+    <span class="key"><kbd>?</kbd>help</span>
+  </div>
+  <div class="spacer"></div>
+  <div class="status-led"><span class="led"></span>netbox 4.7.2 · ro</div>
+  <div class="status-led"><span class="led warn"></span>src a41f9c2 · fetched 09:14Z</div>
+</div>
+
+<div class="layout">
+
+  <!-- ── Left pane: the list ── -->
+  <div class="pane">
+    <div class="pane-head">
+      <span><b>dcim.device-type</b> — 1,297 definitions · filter: <span style="color:var(--accent)">manufacturer~=Cisco</span></span>
+      <span class="hint"><kbd>j</kbd><kbd>k</kbd> move · <kbd>⏎</kbd> compare · <kbd>s</kbd> sync</span>
+    </div>
+    <div class="summary">
+      <div class="g"><b>1204</b> in-sync</div>
+      <div class="o"><b>38</b> in-step</div>
+      <div class="r"><b>3</b> conflict</div>
+      <div class="n"><b>52</b> absent</div>
+      <div>comparison @ 2026-02-18T09:20:11Z</div>
+    </div>
+    <table class="grid">
+      <thead>
+        <tr>
+          <th></th>
+          <th>manufacturer</th>
+          <th>model</th>
+          <th>u</th>
+          <th>source</th>
+          <th>Δ fields</th>
+          <th>Δ comps</th>
+          <th>synced</th>
+          <th>status</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="st sync">✓</span></td>
+          <td class="mfr">Cisco</td>
+          <td class="mdl">AIR-CT5520-K9</td>
+          <td>1</td>
+          <td class="sha">lib@a41f9c2</td>
+          <td class="num-ok">0</td>
+          <td class="num-ok">0</td>
+          <td class="sha">09:14Z</td>
+          <td class="st sync">in-sync</td>
+        </tr>
+        <tr>
+          <td><span class="st step">~</span></td>
+          <td class="mfr">Cisco</td>
+          <td class="mdl">NCS-5501</td>
+          <td>2</td>
+          <td class="sha">lib@a41f9c2</td>
+          <td class="num-warn">3</td>
+          <td class="num-warn">1</td>
+          <td class="sha">09:14Z</td>
+          <td class="st step">in-step</td>
+        </tr>
+        <tr>
+          <td><span class="st step">~</span></td>
+          <td class="mfr">Cisco</td>
+          <td class="mdl">C9300-48P</td>
+          <td>1</td>
+          <td class="sha">lib@a41f9c2</td>
+          <td class="num-warn">2</td>
+          <td class="num-warn">2</td>
+          <td class="sha">Feb17</td>
+          <td class="st step">in-step</td>
+        </tr>
+        <tr class="sel">
+          <td><span class="st conf">✗</span></td>
+          <td class="mfr">Cisco</td>
+          <td class="mdl">ACS PRS-1000</td>
+          <td>1</td>
+          <td class="sha">lib@a41f9c2</td>
+          <td class="num-bad">2</td>
+          <td class="num-bad">1</td>
+          <td class="sha">Feb16</td>
+          <td class="st conf">conflict</td>
+        </tr>
+        <tr>
+          <td><span class="st abs">○</span></td>
+          <td class="mfr">Arista</td>
+          <td class="mdl">7050SX3-48YC12</td>
+          <td>1</td>
+          <td class="sha">glb@77b0e3d</td>
+          <td class="unset">—</td>
+          <td class="unset">—</td>
+          <td class="unset">never</td>
+          <td class="st abs">absent</td>
+        </tr>
+        <tr>
+          <td><span class="st sync">✓</span></td>
+          <td class="mfr">Juniper</td>
+          <td class="mdl">MX204</td>
+          <td>11</td>
+          <td class="sha">lib+a41f9c2, glb+77b0e3d</td>
+          <td class="num-ok">0</td>
+          <td class="num-ok">0</td>
+          <td class="sha">09:14Z</td>
+          <td class="st sync">in-sync</td>
+        </tr>
+        <tr>
+          <td><span class="st sync">✓</span></td>
+          <td class="mfr">Arista</td>
+          <td class="mdl">7280R-32C</td>
+          <td>14</td>
+          <td class="sha">lib@a41f9c2</td>
+          <td class="num-ok">0</td>
+          <td class="num-ok">0</td>
+          <td class="sha">09:14Z</td>
+          <td class="st sync">in-sync</td>
+        </tr>
+        <tr>
+          <td><span class="st step">~</span></td>
+          <td class="mfr">Cisco</td>
+          <td class="mdl">N9K-C93180YC-FX</td>
+          <td>1</td>
+          <td class="sha">lib@a41f9c2</td>
+          <td class="num-warn">1</td>
+          <td class="num-ok">0</td>
+          <td class="sha">Feb12</td>
+          <td class="st step">in-step</td>
+        </tr>
+        <tr>
+          <td><span class="st sync">✓</span></td>
+          <td class="mfr">Juniper</td>
+          <td class="mdl">EX4400-48T</td>
+          <td>1</td>
+          <td class="sha">lib@a41f9c2</td>
+          <td class="num-ok">0</td>
+          <td class="num-ok">0</td>
+          <td class="sha">09:14Z</td>
+          <td class="st sync">in-sync</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="footer-note">Mockup C — “Dense terminal”: keyboard-first, everything on one screen, three-pane diff. Pure HTML/CSS.</div>
+  </div>
+
+  <!-- ── Right pane: three-way diff ── -->
+  <div class="pane">
+    <div class="obj-head">
+      <span class="verdict"><span class="st conf">✗ conflict</span></span>
+      <span class="path">dcim.device-type / <b>Cisco</b> / <b>PRS-1000</b> — netbox #4821 · matched by (manufacturer, model)</span>
+    </div>
+    <table class="fields">
+      <thead>
+        <tr>
+          <th>field</th>
+          <th>source @a41f9c2</th>
+          <th>edits (draft)</th>
+          <th>netbox #4821</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="f">manufacturer</td>
+          <td class="v">Cisco</td><td class="v">Cisco</td><td class="v">Cisco</td>
+        </tr>
+        <tr>
+          <td class="f">model</td>
+          <td class="v">PRS-1000</td><td class="v">PRS-1000</td><td class="v">PRS-1000</td>
+        </tr>
+        <tr class="diff">
+          <td class="f">part_number</td>
+          <td class="v">UCS-CPU-A2200</td>
+          <td class="v">UCS-CPU-A2200<span class="tag ovr">pinned</span></td>
+          <td class="v"><span class="old">PRS-1000-OLD</span></td>
+        </tr>
+        <tr class="diff">
+          <td class="f">u_height</td>
+          <td class="v">1</td>
+          <td class="v new">2</td>
+          <td class="v"><span class="old">1</span></td>
+        </tr>
+        <tr>
+          <td class="f">is_full_depth</td>
+          <td class="v">true</td><td class="v">true</td><td class="v">true</td>
+        </tr>
+        <tr>
+          <td class="f">subdevice_role</td>
+          <td class="v unset">(unset)</td><td class="v unset">(unset)</td><td class="v nullv">null</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="sect">▾ interfaces <span class="cnt">— source 8 · netbox 9 · managed 8</span></div>
+    <table class="fields">
+      <tbody>
+        <tr>
+          <td class="f">sfp+1..4</td>
+          <td class="v">40GE QSFP+</td><td class="v">40GE QSFP+</td><td class="v">40GE QSFP+</td>
+        </tr>
+        <tr class="diff">
+          <td class="f">ethernet1/1</td>
+          <td class="v">1000BASE-T</td>
+          <td class="v new">10GBASE-T</td>
+          <td class="v"><span class="old">1000BASE-T</span><span class="tag nb">nb-edit</span></td>
+        </tr>
+        <tr>
+          <td class="f">mgmt0</td>
+          <td class="v">1000BASE-T oob</td><td class="v">1000BASE-T oob</td><td class="v">1000BASE-T oob</td>
+        </tr>
+        <tr>
+          <td class="f">sfp+5 <span class="unset">id 9912</span></td>
+          <td class="v unset">—</td><td class="v unset">—</td>
+          <td class="v unset">40GE QSFP+ · unmanaged</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="sect">▾ power-outlets <span class="cnt">— 2 · all match</span></div>
+    <table class="fields">
+      <tbody>
+        <tr>
+          <td class="f">psu0 / psu1</td>
+          <td class="v">IEC-60320 C14</td><td class="v">IEC-60320 C14</td><td class="v">IEC-60320 C14</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="sect">▾ console-ports <span class="cnt">— 1 · all match</span></div>
+    <table class="fields">
+      <tbody>
+        <tr>
+          <td class="f">console0</td>
+          <td class="v">RJ-45</td><td class="v">RJ-45</td><td class="v">RJ-45</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Status line -->
+<div class="statusline">
+  <span class="prompt">❯</span>
+  <span>241/1297 rows · filter manufacturer~=Cisco</span>
+  <span>selected: Cisco ACS PRS-1000</span>
+  <span class="spacer"></span>
+  <span>db: sqlite · schema v31</span>
+  <span>read-only: no writes to netbox</span>
+</div>
+
+</body>
+</html>
