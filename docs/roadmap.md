@@ -311,10 +311,10 @@ Steps not connected in the graph can run in parallel. Each step updates the docs
   - This plan, the architecture and tooling updates, [ADR 0045](adr/0045-web-ui-side-navigation-and-themes.md) for the Style A side-navigation UI and built-in themes, and [ADR 0046](adr/0046-sign-in-methods-and-proxy-authentication.md) for local, OIDC, SAML, proxy and SCIM sign-in, amending ADR 0015 for opt-in proxy authentication.
   - The maintainer's answers are recorded in [docs/handoff/decisions/m3-plan-decisions.md](handoff/decisions/m3-plan-decisions.md).
 
-- **28. `feat(web): serve the UI shell with side navigation and built-in themes`.**
+- **28. `feat(web): serve the UI shell with side navigation and built-in themes`.** Done in #65.
   - `serve` command, configuration (`web.listen`, `web.base_url`, timeouts, `web.max_request_size`, `web.theme`), embedded assets, templ and esbuild generation, the dark left sidebar, subhead and container, and the light, dark and NetBox themes with a theme switcher.
   - Security headers with a strict Content Security Policy and no inline scripts, `net/http` cross-origin protection, request size limits, rate limits, `/healthz`, a setup page and graceful shutdown.
-  - No data routes before step 30.
+  - The shell serves `/`, `/healthz`, `/theme` and the embedded assets; `web.base_url` supports a path prefix; the rate limiter is in-process (M6 moves it to shared state); `serve` drains HTTP for 15 seconds, stops the job worker (step 37) and closes the store. No data routes before step 30.
 
 - **29. `feat(web): support HTTPS, mTLS and trusted proxies`.**
   - `web.tls.enabled` (default false, upstream reverse proxy), `web.tls.cert_file`, `web.tls.key_file`, `web.tls.client_ca_file` for mTLS, `web.tls.min_version` and `web.trusted_proxies`.
