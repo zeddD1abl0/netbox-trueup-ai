@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Find a Device Type — Style B · Modern Dashboard · TrueUp AI</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --border: #e6e8ec;
+    --text: #1a1d23;
+    --muted: #6f7681;
+    --accent: #5b5bd6;
+    --accent-soft: #eeeefc;
+    --green: #18794e;
+    --green-soft: #e6f6ee;
+    --orange: #9a6700;
+    --orange-soft: #fff4d6;
+    --red: #d03b3b;
+    --red-soft: #fdebec;
+    --gray-soft: #eef0f2;
+    --mono: "SFMono-Regular", "JetBrains Mono", Consolas, Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13.5px; color: var(--text); background: var(--bg);
+    display: grid; grid-template-columns: 232px 1fr; min-height: 100vh;
+  }
+
+  /* ── Sidebar ── */
+  .sidebar {
+    background: #17181d; color: #c9cdd5;
+    display: flex; flex-direction: column; padding: 20px 12px;
+    position: sticky; top: 0; height: 100vh;
+  }
+  .logo { display: flex; align-items: center; gap: 10px; padding: 0 10px 22px; }
+  .logo .mark {
+    width: 30px; height: 30px; border-radius: 8px;
+    background: linear-gradient(135deg, #6e6ee8, #9b6ef3);
+    display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 13px;
+  }
+  .logo .name { color: #fff; font-weight: 700; font-size: 14px; }
+  .logo .name span { display: block; font-size: 10.5px; font-weight: 400; color: #8b909a; }
+  .nav-group { font-size: 10.5px; text-transform: uppercase; letter-spacing: .8px; color: #6b7078; padding: 14px 10px 6px; }
+  .nav a {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; border-radius: 8px; color: #c9cdd5;
+    text-decoration: none; font-size: 13px; margin-bottom: 2px;
+  }
+  .nav a .ic { width: 16px; text-align: center; opacity: .8; }
+  .nav a.active { background: #26272e; color: #fff; font-weight: 600; }
+  .nav a:hover:not(.active) { background: #1f2026; }
+  .sidebar .foot { margin-top: auto; padding: 12px 10px; font-size: 11.5px; color: #6b7078; border-top: 1px solid #26272e; }
+  .sidebar .foot .env { color: #9b6ef3; font-weight: 600; }
+
+  /* ── Main ── */
+  .main { padding: 24px 28px 56px; max-width: 1360px; }
+  .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+  .page-head h1 { font-size: 21px; font-weight: 700; letter-spacing: -.2px; }
+  .page-head .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .actions { display: flex; gap: 8px; }
+
+  .btn {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 8px 14px; font-size: 13px; font-weight: 500;
+    border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); cursor: pointer;
+    box-shadow: 0 1px 2px rgba(16,18,23,.04);
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.ghost { border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); }
+
+  /* ── Cards ── */
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; margin-bottom: 20px; overflow: hidden;
+    box-shadow: 0 1px 2px rgba(16,18,23,.04);
+  }
+  .card-head {
+    padding: 14px 18px; display: flex; align-items: center;
+    justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    border-bottom: 1px solid var(--border);
+  }
+  .card-head h2 { font-size: 15px; font-weight: 600; }
+  .card-head .count { color: var(--muted); font-weight: 400; font-size: 13px; }
+  .card-body { padding: 18px; }
+
+  /* ── Big search ── */
+  .bigsearch { text-align: center; padding: 34px 18px 30px; }
+  .bigsearch h2 { font-size: 18px; font-weight: 700; margin-bottom: 4px; }
+  .bigsearch p { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+  .searchrow { display: flex; gap: 10px; max-width: 720px; margin: 0 auto 14px; }
+  .searchrow input {
+    flex: 1; border: 1.5px solid var(--border); border-radius: 10px;
+    padding: 12px 16px; font-size: 14px; outline: none; background: #fff;
+  }
+  .searchrow input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .searchrow .btn { padding: 12px 22px; }
+  .advrow { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  .advrow select {
+    border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px;
+    font-size: 12.5px; color: var(--text); background: #fff; cursor: pointer;
+  }
+
+  /* ── Tables ── */
+  table.grid { width: 100%; border-collapse: collapse; }
+  table.grid th {
+    text-align: left; padding: 10px 16px; font-size: 11px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: .5px; color: var(--muted);
+    border-bottom: 1px solid var(--border); background: #fafbfc;
+  }
+  table.grid td { padding: 11px 16px; border-bottom: 1px solid #f1f2f4; }
+  table.grid tr:last-child td { border-bottom: none; }
+  table.grid tbody tr { cursor: pointer; }
+  table.grid tbody tr:hover td { background: #f8f9fb; }
+  table.grid tbody tr.selected td { background: var(--accent-soft); }
+  a.objlink { color: var(--accent); text-decoration: none; font-weight: 600; }
+  a.objlink:hover { text-decoration: underline; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .dim { color: var(--muted); }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  }
+  .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .pill.sync { background: var(--green-soft); color: var(--green); }
+  .pill.step { background: var(--orange-soft); color: var(--orange); }
+  .pill.absent { background: var(--gray-soft); color: var(--muted); }
+  .pill.conflict { background: var(--red-soft); color: var(--red); }
+
+  .src-tag {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-family: var(--mono); font-size: 11px;
+    background: var(--gray-soft); border-radius: 6px; padding: 3px 8px; margin: 1px 2px 1px 0; color: #454b54;
+  }
+  .src-tag.root { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .src-tag em { font-style: normal; font-size: 9.5px; text-transform: uppercase; letter-spacing: .4px; }
+
+  .footer-note { text-align: center; color: #a2a8b1; font-size: 11.5px; margin-top: 28px; }
+  .footer-note a { color: var(--accent); text-decoration: none; }
+</style>
+</head>
+<body>
+
+<!-- ── Sidebar ── -->
+<aside class="sidebar">
+  <div class="logo">
+    <div class="mark">TU</div>
+    <div class="name">TrueUp AI<span>NetBox sync · v0.4.0</span></div>
+  </div>
+  <nav class="nav">
+    <div class="nav-group">Overview</div>
+    <a href="index.html"><span class="ic">◧</span> Dashboard</a>
+    <a href="index.html"><span class="ic">▤</span> Device Types</a>
+    <a href="#"><span class="ic">◈</span> Manufacturers</a>
+    <div class="nav-group">Pipeline</div>
+    <a href="sources.html"><span class="ic">⟲</span> Sources</a>
+    <a href="find.html"><span class="ic">⌕</span> Find</a>
+    <a href="source.html"><span class="ic">⇄</span> Definitions</a>
+    <a href="#"><span class="ic">✎</span> Overrides</a>
+    <div class="nav-group">Operations</div>
+    <a href="#"><span class="ic">≡</span> Activity Log</a>
+    <a href="#"><span class="ic">⚙</span> Settings</a>
+  </nav>
+  <div class="foot">
+    Connected to <span class="env">netbox.corp.example.com</span><br>
+    NetBox 4.7.2 · read-only token
+  </div>
+</aside>
+
+<!-- ── Main ── -->
+<main class="main">
+
+  <div class="page-head">
+    <div>
+      <h1>Find a Device Type</h1>
+      <div class="sub">Search across all enabled sources — then pick the root source to open its definition</div>
+    </div>
+    <div class="actions">
+      <button class="btn ghost">Recent searches</button>
+    </div>
+  </div>
+
+  <!-- Search card -->
+  <div class="card">
+    <div class="card-body bigsearch">
+      <h2>What are you looking for?</h2>
+      <p>Searching definitions from 3 configured sources · last fetched 2026-02-18 09:14 UTC</p>
+      <div class="searchrow">
+        <input type="text" value="Cisco PRS" placeholder="Model, part number, manufacturer…">
+        <button class="btn primary">Search</button>
+      </div>
+      <div class="advrow">
+        <select>
+          <option>Manufacturer: Cisco</option>
+          <option>Any manufacturer</option>
+        </select>
+        <select>
+          <option>All enabled sources</option>
+          <option>devicetype-library only</option>
+          <option>infra-gitlab only</option>
+        </select>
+        <select>
+          <option>Any NetBox state</option>
+          <option>Only those missing from NetBox</option>
+          <option>Only those in NetBox</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- Results -->
+  <div class="card">
+    <div class="card-head">
+      <h2>Results <span class="count">· 6 matches across 2 sources · 41 ms</span></h2>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <span class="pill step" style="background:var(--accent-soft); color:var(--accent);">manufacturer: Cisco ✕</span>
+        <span class="pill step" style="background:var(--accent-soft); color:var(--accent);">2 sources ✕</span>
+        <button class="btn ghost">Import a new device type…</button>
+      </div>
+    </div>
+    <table class="grid">
+      <thead>
+        <tr>
+          <th>Device type</th>
+          <th>Manufacturer</th>
+          <th>U</th>
+          <th>Defined in</th>
+          <th>In NetBox?</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><a class="objlink" href="source.html">ACS PRS-1000</a><div class="dim mono" style="font-size:11px">UCS-CPU-A2200</div></td>
+          <td>Cisco</td>
+          <td>1U</td>
+          <td>
+            <span class="src-tag root">devicetype-library@a41f9c2 <em>root</em></span>
+            <span class="src-tag">infra-gitlab@77b0e3d</span>
+          </td>
+          <td><span class="pill conflict">conflict</span></td>
+          <td><a class="objlink" href="source.html">Open ▸</a></td>
+        </tr>
+        <tr>
+          <td><a class="objlink" href="#">AIR-CT5520-K9</a><div class="dim mono" style="font-size:11px">AIR-CT5520-K9</div></td>
+          <td>Cisco</td>
+          <td>1U</td>
+          <td><span class="src-tag root">devicetype-library@a41f9c2 <em>root</em></span></td>
+          <td><span class="pill sync">in sync</span></td>
+          <td><a class="objlink" href="#">Open ▸</a></td>
+        </tr>
+        <tr>
+          <td><a class="objlink" href="#">NCS-5501</a><div class="dim mono" style="font-size:11px">NCS-5501</div></td>
+          <td>Cisco</td>
+          <td>2U</td>
+          <td><span class="src-tag root">devicetype-library@a41f9c2 <em>root</em></span></td>
+          <td><span class="pill step">in step</span></td>
+          <td><a class="objlink" href="#">Open ▸</a></td>
+        </tr>
+        <tr>
+          <td><a class="objlink" href="#">C9300-48P</a><div class="dim mono" style="font-size:11px">LIC-C9300-N</div></td>
+          <td>Cisco</td>
+          <td>1U</td>
+          <td>
+            <span class="src-tag root">devicetype-library@a41f9c2 <em>root</em></span>
+            <span class="src-tag">infra-gitlab@77b0e3d</span>
+          </td>
+          <td><span class="pill step">in step</span></td>
+          <td><a class="objlink" href="#">Open ▸</a></td>
+        </tr>
+        <tr>
+          <td><a class="objlink" href="#">N9K-C93180YC-FX</a><div class="dim mono" style="font-size:11px">N9K-C93180YC-FX</div></td>
+          <td>Cisco</td>
+          <td>1U</td>
+          <td><span class="src-tag root">devicetype-library@a41f9c2 <em>root</em></span></td>
+          <td><span class="pill absent">present</span></td>
+          <td><a class="objlink" href="#">Open ▸</a></td>
+        </tr>
+        <tr>
+          <td><a class="objlink" href="#">ISR4331/K9</a><div class="dim mono" style="font-size:11px">ISR4331/K9</div></td>
+          <td>Cisco</td>
+          <td>1U</td>
+          <td><span class="src-tag root">infra-gitlab@77b0e3d <em>root</em></span></td>
+          <td><span class="pill absent">missing</span></td>
+          <td><a class="objlink" href="#">Open ▸</a></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="card-head" style="border-bottom:none; border-top:1px solid var(--border);">
+      <span class="dim" style="font-size:12px;">6 of 13,695 definitions scanned</span>
+      <span class="dim" style="font-size:12px;">Page 1 of 1</span>
+    </div>
+  </div>
+
+  <div class="footer-note">
+    Mockup — Style B “Find a Device Type”: prominent search across sources; results show which sources define the object.
+    <a href="source.html">Next: Source Definition ▸</a>
+  </div>
+</main>
+
+</body>
+</html>

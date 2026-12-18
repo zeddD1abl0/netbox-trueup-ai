@@ -20,7 +20,7 @@ An architecture decision record (ADR) captures one significant decision: the pro
 | [0012](0012-layered-configuration.md) | Layer configuration from flags, environment, file and database | Accepted |
 | [0013](0013-compose-objects-across-sources.md) | Compare objects across sources side by side, and compose them field by field | Accepted |
 | [0014](0014-audit-every-action.md) | Record every action in an append-only audit log, and stream it out | Accepted |
-| [0015](0015-sign-in-and-provisioning.md) | Sign in with OpenID Connect, SAML or local accounts, provision with SCIM, and never trust proxy headers | Accepted |
+| [0015](0015-sign-in-and-provisioning.md) | Sign in with OpenID Connect, SAML or local accounts, provision with SCIM, and never trust proxy headers | Accepted; amended by [0046](0046-sign-in-methods-and-proxy-authentication.md) for opt-in proxy authentication from trusted proxies |
 | [0016](0016-permissions-and-approval-policies.md) | Scoped permissions, and approval policies and change references that can be turned on | Accepted; NetBox decides merges without a change request integration since [0033](0033-runs-against-main-or-a-chosen-branch.md) |
 | [0017](0017-netbox-branches.md) | Write plans through NetBox branches where teams want them | Superseded by [0033](0033-runs-against-main-or-a-chosen-branch.md) |
 | [0018](0018-cli-conventions.md) | CLI conventions: command names, exit codes and machine-readable output | Accepted; `follow`, `unlink` and `links` join the top-level verbs in [0037](0037-link-each-netbox-object-once-for-every-target.md), `run` the nouns in [0040](0040-plan-in-runs-against-main-or-a-branch.md), and `apply` and `history` the verbs in [0041](0041-apply-plans-once-and-recover-by-reading-netbox.md) |
@@ -50,6 +50,8 @@ An architecture decision record (ADR) captures one significant decision: the pro
 | [0042](0042-follow-a-runs-branch-and-create-branches.md) | Follow what becomes of a run's branch, and create branches where branch management is on | Accepted |
 | [0043](0043-export-the-permissions-trueups-token-needs.md) | Export the permissions TrueUp's token needs | Accepted |
 | [0044](0044-keep-agent-instructions-harness-neutral.md) | Keep agent instructions harness-neutral, with thin adapters | Accepted |
+| [0045](0045-web-ui-side-navigation-and-themes.md) | Serve a NetBox-native web UI with a side navigation and built-in themes | Accepted |
+| [0046](0046-sign-in-methods-and-proxy-authentication.md) | Sign in with local accounts, OpenID Connect, SAML, trusted proxy headers or SCIM | Accepted |
 
 ## When to write one
 

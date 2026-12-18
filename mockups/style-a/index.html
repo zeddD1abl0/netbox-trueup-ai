@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Device Types — Style A · NetBox-Native · TrueUp AI</title>
+<link rel="stylesheet" href="../shared-a.css">
+
+</head>
+<body>
+
+<div class="topbar">
+  <a class="brand" href="index.html">TrueUp AI <small>for NetBox 4.7</small></a>
+  <nav class="topnav">
+    <a href="sources.html">Sources</a>
+    <a href="find.html">Find</a>
+    <a href="source.html">Definitions</a>
+    <a href="index.html" class="active">Device Types</a>
+    <a href="#">Overrides</a>
+    <a href="#">Activity</a>
+    <a href="#">Settings</a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="user">admin@example.com &nbsp;·&nbsp; SSO</div>
+</div>
+
+<div class="subhead">
+  <div>
+    <div class="breadcrumbs">
+      <a href="find.html">Find</a><span class="sep">›</span>
+      <a href="#">Device Types</a><span class="sep">›</span>
+      ACS — PRS-1000
+    </div>
+    <h1>Device Type: PRS-1000</h1>
+  </div>
+  <div style="display:flex; gap:8px;">
+    <button class="btn">Export YAML</button>
+    <button class="btn">Edit</button>
+    <button class="btn primary">Import to NetBox</button>
+  </div>
+</div>
+
+<div class="container">
+
+  <!-- Object list -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2>Device Types</h2>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <span class="filter-chip">manufacturer: Cisco ▾</span>
+        <span class="filter-chip">status: in step ▾</span>
+        <input class="search-box" placeholder="Search by model, part number…">
+        <button class="btn sm">Search</button>
+      </div>
+    </div>
+    <table class="grid">
+      <thead>
+        <tr>
+          <th style="width:24px"><input type="checkbox"></th>
+          <th>Manufacturer</th>
+          <th>Model</th>
+          <th>Part Number / SLUG</th>
+          <th>U Height</th>
+          <th>Defined In</th>
+          <th>Last Synced</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td><a class="objlink" href="#">Cisco</a></td>
+          <td><a class="objlink" href="#">AIR-CT5520-K9</a></td>
+          <td class="mono">AIR-CT5520-K9</td>
+          <td>1U</td>
+          <td class="mono">devicetype-library @ a41f9c2</td>
+          <td>2026-02-18 09:14 UTC</td>
+          <td><span class="badge in-sync">In sync</span></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td><a class="objlink" href="#">Cisco</a></td>
+          <td><a class="objlink" href="#">NCS-5501</a></td>
+          <td class="mono">NCS-5501</td>
+          <td>2U</td>
+          <td class="mono">devicetype-library @ a41f9c2</td>
+          <td>2026-02-18 09:14 UTC</td>
+          <td><span class="badge in-step">In step</span></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td><a class="objlink" href="#">Cisco</a></td>
+          <td><a class="objlink" href="#">C9300-48P</a></td>
+          <td class="mono">LIC-C9300-N</td>
+          <td>1U</td>
+          <td class="mono">devicetype-library @ a41f9c2</td>
+          <td>2026-02-17 22:03 UTC</td>
+          <td><span class="badge in-step">In step</span></td>
+        </tr>
+        <tr class="selected">
+          <td><input type="checkbox" checked></td>
+          <td><a class="objlink" href="#">Cisco</a></td>
+          <td><a class="objlink" href="#">ACS PRS-1000</a></td>
+          <td class="mono">UCS-CPU-A2200</td>
+          <td>1U</td>
+          <td class="mono">devicetype-library @ a41f9c2</td>
+          <td>2026-02-16 14:47 UTC</td>
+          <td><span class="badge conflict">Conflict</span></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td><a class="objlink" href="#">Arista</a></td>
+          <td><a class="objlink" href="#">7050SX3-48YC12</a></td>
+          <td class="mono">7050SX3-48YC12</td>
+          <td>1U</td>
+          <td class="mono">infra-gitlab @ 77b0e3d</td>
+          <td>—</td>
+          <td><span class="badge absent">Absent in NetBox</span></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td><a class="objlink" href="#">Juniper</a></td>
+          <td><a class="objlink" href="#">MX204</a></td>
+          <td class="mono">MX204-AC</td>
+          <td>11U</td>
+          <td class="mono">devicetype-library @ a41f9c2<br>infra-gitlab @ 77b0e3d</td>
+          <td>2026-02-18 09:14 UTC</td>
+          <td><span class="badge in-sync">In sync</span></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="panel-header" style="border-bottom:none; border-top:1px solid var(--nb-border);">
+      <span style="color:var(--nb-muted); font-size:12px;">241 device types · 18 manufacturers · source version a41f9c2 (fetched 2026-02-18 09:14 UTC)</span>
+      <span style="font-size:12px; color:var(--nb-muted);">Page 1 of 41 &nbsp; ‹ &nbsp; 1 &nbsp; 2 &nbsp; 3 &nbsp; … &nbsp; ›</span>
+    </div>
+  </div>
+
+  <!-- Field-by-field comparison -->
+  <div class="diff-legend">
+    <span><span class="dot o"></span>Difference</span>
+    <span><span class="dot g"></span>Match</span>
+    <span><span class="dot gray"></span>Only in NetBox (unmanaged)</span>
+  </div>
+  <div class="compare-layout">
+
+    <div class="compare-col">
+      <header>
+        <div class="t">Source — devicetype-library</div>
+        <div class="s mono">Cisco/ACS-PRS-1000.yaml @ a41f9c2</div>
+      </header>
+      <table class="fields">
+        <tr class="match"><td class="k">manufacturer</td><td class="v">Cisco</td></tr>
+        <tr class="match"><td class="k">model</td><td class="v">PRS-1000</td></tr>
+        <tr class="diff"><td class="k">part_number</td><td class="v">UCS-CPU-A2200</td></tr>
+        <tr class="diff"><td class="k">u_height</td><td class="v">1</td></tr>
+        <tr class="match"><td class="k">is_full_depth</td><td class="v">true</td></tr>
+        <tr><td class="k">subdevice_role</td><td class="v">(unset)</td></tr>
+      </table>
+      <div class="component-group">
+        <h3>Interfaces — 8</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">sfp+1 … sfp+4</td><td class="v">40GE (QSFP+)</td></tr>
+          <tr class="diff"><td class="k">ethernet1/1</td><td class="v">1000BASE-T</td></tr>
+          <tr class="match"><td class="k">mgmt0</td><td class="v">1000BASE-T (out-of-band)</td></tr>
+        </table>
+        <h3>Power Outlets — 2</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">psu0 / psu1</td><td class="v">IEC-60320 C14</td></tr>
+        </table>
+      </div>
+    </div>
+
+    <div class="compare-col">
+      <header>
+        <div class="t">Your edits (draft)</div>
+        <div class="s">Unsaved · override: part_number kept</div>
+      </header>
+      <table class="fields">
+        <tr class="match"><td class="k">manufacturer</td><td class="v">Cisco</td></tr>
+        <tr class="match"><td class="k">model</td><td class="v">PRS-1000</td></tr>
+        <tr class="diff"><td class="k">part_number</td><td class="v">UCS-CPU-A2200 <span class="badge blue">override</span></td></tr>
+        <tr class="diff"><td class="k">u_height</td><td class="v">2</td></tr>
+        <tr class="match"><td class="k">is_full_depth</td><td class="v">true</td></tr>
+        <tr><td class="k">subdevice_role</td><td class="v">(unset)</td></tr>
+      </table>
+      <div class="component-group">
+        <h3>Interfaces — 8</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">sfp+1 … sfp+4</td><td class="v">40GE (QSFP+)</td></tr>
+          <tr class="diff"><td class="k">ethernet1/1</td><td class="v">10GBASE-T</td></tr>
+          <tr class="match"><td class="k">mgmt0</td><td class="v">1000BASE-T (out-of-band)</td></tr>
+        </table>
+        <h3>Power Outlets — 2</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">psu0 / psu1</td><td class="v">IEC-60320 C14</td></tr>
+        </table>
+      </div>
+    </div>
+
+    <div class="compare-col">
+      <header>
+        <div class="t">NetBox — dcim.device-type #4821</div>
+        <div class="s">netbox.corp.example.com · NetBox 4.7.2 · read at 2026-02-18 09:20 UTC</div>
+      </header>
+      <table class="fields">
+        <tr class="match"><td class="k">manufacturer</td><td class="v">Cisco</td></tr>
+        <tr class="match"><td class="k">model</td><td class="v">PRS-1000</td></tr>
+        <tr class="diff"><td class="k">part_number</td><td class="v">PRS-1000-OLD</td></tr>
+        <tr class="diff"><td class="k">u_height</td><td class="v">1</td></tr>
+        <tr class="match"><td class="k">is_full_depth</td><td class="v">true</td></tr>
+        <tr><td class="k">subdevice_role</td><td class="v">null</td></tr>
+      </table>
+      <div class="component-group">
+        <h3>Interfaces — 9</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">sfp+1 … sfp+4</td><td class="v">40GE (QSFP+)</td></tr>
+          <tr class="diff"><td class="k">ethernet1/1</td><td class="v">1000BASE-T <span class="badge neutral">edited in NetBox</span></td></tr>
+          <tr class="match"><td class="k">mgmt0</td><td class="v">1000BASE-T (out-of-band)</td></tr>
+          <tr class="unmanaged"><td class="k">sfp+5 <em>(NetBox ID 9912)</em></td><td class="v">40GE — only in NetBox, unmanaged</td></tr>
+        </table>
+        <h3>Power Outlets — 2</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">psu0 / psu1</td><td class="v">IEC-60320 C14</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer-note">
+    Mockup — Style A “Device Types” (existing overview page). New pages:
+    <a href="find.html">Find a Device Type</a> · <a href="source.html">Source Definition</a> · <a href="sources.html">Sources</a>
+  </div>
+</div>
+
+</body>
+</html>

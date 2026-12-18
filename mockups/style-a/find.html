@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Find a Device Type — Style A · NetBox-Native · TrueUp AI</title>
+<link rel="stylesheet" href="../shared-a.css">
+</head>
+<body>
+
+<!-- ── Top bar ── -->
+<div class="topbar">
+  <a class="brand" href="index.html">TrueUp AI <small>for NetBox 4.7</small></a>
+  <nav class="topnav">
+    <a href="sources.html">Sources</a>
+    <a href="find.html" class="active">Find</a>
+    <a href="source.html">Definitions</a>
+    <a href="index.html">Device Types</a>
+    <a href="#">Overrides</a>
+    <a href="#">Activity</a>
+    <a href="#">Settings</a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="user">admin@example.com &nbsp;·&nbsp; SSO</div>
+</div>
+
+<!-- ── Sub-header ── -->
+<div class="subhead">
+  <div>
+    <div class="breadcrumbs">
+      <a href="find.html">Find</a><span class="sep">›</span>
+      Device Types
+    </div>
+    <h1>Find a Device Type</h1>
+  </div>
+  <div style="display:flex; gap:8px;">
+    <button class="btn">Recent searches</button>
+    <button class="btn primary">Search all sources</button>
+  </div>
+</div>
+
+<div class="container">
+
+  <!-- Search form -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2>Search criteria</h2>
+      <span style="font-size:12px; color:var(--nb-muted);">Searching across 3 enabled sources · definitions last fetched 2026-02-18 09:14 UTC</span>
+    </div>
+    <div class="panel-body">
+      <div class="search-form">
+        <div class="field">
+          <label>Manufacturer</label>
+          <input type="text" value="Cisco" placeholder="any">
+        </div>
+        <div class="field">
+          <label>Model</label>
+          <input type="text" placeholder="e.g. PRS-1000, 7050SX3…">
+        </div>
+        <div class="field">
+          <label>Part number</label>
+          <input type="text" placeholder="exact or partial">
+        </div>
+        <div class="field">
+          <label>Sources</label>
+          <select>
+            <option>All enabled sources</option>
+            <option>devicetype-library only</option>
+            <option>infra-gitlab only</option>
+            <option>Choose…</option>
+          </select>
+        </div>
+        <div class="field" style="align-self:flex-end;">
+          <label style="visibility:hidden;">go</label>
+          <button class="btn primary" style="padding:7px 18px;">Search</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Results -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2>Results <span style="font-weight:400; color:var(--nb-muted);">— 6 matches across 2 sources</span></h2>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <span class="filter-chip">manufacturer: Cisco ✕</span>
+        <span class="filter-chip">sources: 2 ✕</span>
+        <input class="search-box" placeholder="Refine results…">
+      </div>
+    </div>
+    <table class="grid">
+      <thead>
+        <tr>
+          <th>Manufacturer</th>
+          <th>Model</th>
+          <th>Part number</th>
+          <th>U</th>
+          <th>Defined in</th>
+          <th>In NetBox?</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><a class="objlink" href="#">Cisco</a></td>
+          <td><a class="objlink" href="source.html">ACS PRS-1000</a></td>
+          <td class="mono">UCS-CPU-A2200</td>
+          <td>1U</td>
+          <td>
+            <span class="src-chip primary">devicetype-library @ a41f9c2 <em>root</em></span>
+            <span class="src-chip">infra-gitlab @ 77b0e3d</span>
+          </td>
+          <td><span class="badge conflict">yes · conflict</span></td>
+          <td><a class="objlink" href="source.html">Open ▸</a></td>
+        </tr>
+        <tr>
+          <td><a class="objlink" href="#">Cisco</a></td>
+          <td><a class="objlink" href="#">AIR-CT5520-K9</a></td>
+          <td class="mono">AIR-CT5520-K9</td>
+          <td>1U</td>
+          <td><span class="src-chip primary">devicetype-library @ a41f9c2 <em>root</em></span></td>
+          <td><span class="badge in-sync">yes · in sync</span></td>
+          <td><a class="objlink" href="#">Open ▸</a></td>
+        </tr>
+        <tr>
+          <td><a class="objlink" href="#">Cisco</a></td>
+          <td><a class="objlink" href="#">NCS-5501</a></td>
+          <td class="mono">NCS-5501</td>
+          <td>2U</td>
+          <td><span class="src-chip primary">devicetype-library @ a41f9c2 <em>root</em></span></td>
+          <td><span class="badge in-step">yes · in step</span></td>
+          <td><a class="objlink" href="#">Open ▸</a></td>
+        </tr>
+        <tr>
+          <td><a class="objlink" href="#">Cisco</a></td>
+          <td><a class="objlink" href="#">C9300-48P</a></td>
+          <td class="mono">LIC-C9300-N</td>
+          <td>1U</td>
+          <td>
+            <span class="src-chip primary">devicetype-library @ a41f9c2 <em>root</em></span>
+            <span class="src-chip">infra-gitlab @ 77b0e3d</span>
+          </td>
+          <td><span class="badge in-step">yes · in step</span></td>
+          <td><a class="objlink" href="#">Open ▸</a></td>
+        </tr>
+        <tr>
+          <td><a class="objlink" href="#">Cisco</a></td>
+          <td><a class="objlink" href="#">N9K-C93180YC-FX</a></td>
+          <td class="mono">N9K-C93180YC-FX</td>
+          <td>1U</td>
+          <td><span class="src-chip primary">devicetype-library @ a41f9c2 <em>root</em></span></td>
+          <td><span class="badge neutral">yes</span></td>
+          <td><a class="objlink" href="#">Open ▸</a></td>
+        </tr>
+        <tr>
+          <td><a class="objlink" href="#">Cisco</a></td>
+          <td><a class="objlink" href="#">ISR4331/K9</a></td>
+          <td class="mono">ISR4331/K9</td>
+          <td>1U</td>
+          <td><span class="src-chip">infra-gitlab @ 77b0e3d</span></td>
+          <td><span class="badge absent">no</span></td>
+          <td><a class="objlink" href="#">Open ▸</a></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="panel-header" style="border-bottom:none; border-top:1px solid var(--nb-border);">
+      <span style="color:var(--nb-muted); font-size:12px;">6 of 13,187 definitions scanned · searched in 41 ms</span>
+      <span style="font-size:12px;">
+        <a class="objlink" href="#">Import this device type…</a>
+        &nbsp;— or pick a result above to open its definition
+      </span>
+    </div>
+  </div>
+
+  <div class="footer-note">
+    Mockup — Style A “Find a Device Type”: search across all sources, results show which sources define the object and its NetBox state.
+    <a href="source.html">Next: Source Definition ▸</a>
+  </div>
+</div>
+
+</body>
+</html>

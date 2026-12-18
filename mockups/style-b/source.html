@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Source Definition — Style B · Modern Dashboard · TrueUp AI</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --border: #e6e8ec;
+    --text: #1a1d23;
+    --muted: #6f7681;
+    --accent: #5b5bd6;
+    --accent-soft: #eeeefc;
+    --green: #18794e;
+    --green-soft: #e6f6ee;
+    --orange: #9a6700;
+    --orange-soft: #fff4d6;
+    --red: #d03b3b;
+    --red-soft: #fdebec;
+    --gray-soft: #eef0f2;
+    --mono: "SFMono-Regular", "JetBrains Mono", Consolas, Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13.5px; color: var(--text); background: var(--bg);
+    display: grid; grid-template-columns: 232px 1fr; min-height: 100vh;
+  }
+
+  /* ── Sidebar ── */
+  .sidebar {
+    background: #17181d; color: #c9cdd5;
+    display: flex; flex-direction: column; padding: 20px 12px;
+    position: sticky; top: 0; height: 100vh;
+  }
+  .logo { display: flex; align-items: center; gap: 10px; padding: 0 10px 22px; }
+  .logo .mark {
+    width: 30px; height: 30px; border-radius: 8px;
+    background: linear-gradient(135deg, #6e6ee8, #9b6ef3);
+    display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 13px;
+  }
+  .logo .name { color: #fff; font-weight: 700; font-size: 14px; }
+  .logo .name span { display: block; font-size: 10.5px; font-weight: 400; color: #8b909a; }
+  .nav-group { font-size: 10.5px; text-transform: uppercase; letter-spacing: .8px; color: #6b7078; padding: 14px 10px 6px; }
+  .nav a {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; border-radius: 8px; color: #c9cdd5;
+    text-decoration: none; font-size: 13px; margin-bottom: 2px;
+  }
+  .nav a .ic { width: 16px; text-align: center; opacity: .8; }
+  .nav a.active { background: #26272e; color: #fff; font-weight: 600; }
+  .nav a:hover:not(.active) { background: #1f2026; }
+  .sidebar .foot { margin-top: auto; padding: 12px 10px; font-size: 11.5px; color: #6b7078; border-top: 1px solid #26272e; }
+  .sidebar .foot .env { color: #9b6ef3; font-weight: 600; }
+
+  /* ── Main ── */
+  .main { padding: 24px 28px 56px; max-width: 1360px; }
+  .crumbs { font-size: 12.5px; color: var(--muted); margin-bottom: 8px; }
+  .crumbs a { color: var(--accent); text-decoration: none; }
+  .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+  .page-head h1 { font-size: 21px; font-weight: 700; letter-spacing: -.2px; display: flex; align-items: center; gap: 10px; }
+  .page-head .sub { color: var(--muted); font-size: 13px; margin-top: 5px; }
+  .page-head .sub .mono { font-family: var(--mono); font-size: 12px; }
+  .actions { display: flex; gap: 8px; align-items: center; }
+
+  .btn {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 8px 14px; font-size: 13px; font-weight: 500;
+    border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); cursor: pointer;
+    box-shadow: 0 1px 2px rgba(16,18,23,.04);
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.ghost { border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); }
+  select.btn { cursor: pointer; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  }
+  .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .pill.conflict { background: var(--red-soft); color: var(--red); }
+  .pill.root { background: var(--accent-soft); color: var(--accent); font-size: 11px; }
+
+  /* ── Cards ── */
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; margin-bottom: 20px; overflow: hidden;
+    box-shadow: 0 1px 2px rgba(16,18,23,.04);
+  }
+  .card-head {
+    padding: 13px 18px; display: flex; align-items: center;
+    justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    border-bottom: 1px solid var(--border);
+  }
+  .card-head h2 { font-size: 15px; font-weight: 600; }
+  .card-head .count { color: var(--muted); font-weight: 400; font-size: 13px; }
+
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); align-items: center; }
+  .legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+
+  /* ── Compare columns ── */
+  .compare-grid { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .ccol { border-right: 1px solid var(--border); }
+  .ccol:last-child { border-right: none; }
+  .ccol.root { box-shadow: inset 0 3px 0 var(--accent); }
+  .ccol header { padding: 12px 16px; border-bottom: 1px solid var(--border); background: #fafbfc; }
+  .ccol header .t { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ccol header .t .dotc { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .ccol header .s { font-size: 11.5px; color: var(--muted); margin-top: 3px; font-family: var(--mono); }
+
+  table.fields { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.fields td { padding: 6px 16px; border-bottom: 1px solid #f4f5f7; }
+  table.fields td.k { color: var(--muted); width: 44%; }
+  table.fields td.v { font-family: var(--mono); font-size: 12px; }
+  table.fields tr.diff td { background: #fff9e8; }
+  table.fields tr.diff td.v { box-shadow: inset 3px 0 0 var(--orange); font-weight: 600; }
+  table.fields tr.match td.v { color: var(--green); }
+  table.fields tr.unmanaged td { color: var(--muted); background: #fafbfc; }
+
+  .group-label {
+    font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .5px;
+    color: var(--muted); padding: 8px 16px 4px; background: #fff;
+    border-top: 1px solid var(--border);
+  }
+  .mini-pill { font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; margin-left: 6px; }
+  .mini-pill.ovr { background: var(--accent-soft); color: var(--accent); }
+  .mini-pill.nb { background: var(--gray-soft); color: var(--muted); }
+
+  .col-footer { padding: 10px 16px; border-top: 1px solid var(--border); background: #fafbfc; font-size: 12.5px; }
+  .col-footer label { cursor: pointer; }
+
+  /* ── Overrides table ── */
+  table.grid { width: 100%; border-collapse: collapse; }
+  table.grid th {
+    text-align: left; padding: 10px 16px; font-size: 11px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: .5px; color: var(--muted);
+    border-bottom: 1px solid var(--border); background: #fafbfc;
+  }
+  table.grid td { padding: 10px 16px; border-bottom: 1px solid #f1f2f4; }
+  table.grid tr:last-child td { border-bottom: none; }
+  a.objlink { color: var(--accent); text-decoration: none; font-weight: 600; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .dim { color: var(--muted); }
+
+  .footer-note { text-align: center; color: #a2a8b1; font-size: 11.5px; margin-top: 28px; }
+  .footer-note a { color: var(--accent); text-decoration: none; }
+</style>
+</head>
+<body>
+
+<!-- ── Sidebar ── -->
+<aside class="sidebar">
+  <div class="logo">
+    <div class="mark">TU</div>
+    <div class="name">TrueUp AI<span>NetBox sync · v0.4.0</span></div>
+  </div>
+  <nav class="nav">
+    <div class="nav-group">Overview</div>
+    <a href="index.html"><span class="ic">◧</span> Dashboard</a>
+    <a href="index.html"><span class="ic">▤</span> Device Types</a>
+    <a href="#"><span class="ic">◈</span> Manufacturers</a>
+    <div class="nav-group">Pipeline</div>
+    <a href="sources.html"><span class="ic">⟲</span> Sources</a>
+    <a href="find.html"><span class="ic">⌕</span> Find</a>
+    <a href="source.html" class="active"><span class="ic">⇄</span> Definitions</a>
+    <a href="#"><span class="ic">✎</span> Overrides</a>
+    <div class="nav-group">Operations</div>
+    <a href="#"><span class="ic">≡</span> Activity Log</a>
+    <a href="#"><span class="ic">⚙</span> Settings</a>
+  </nav>
+  <div class="foot">
+    Connected to <span class="env">netbox.corp.example.com</span><br>
+    NetBox 4.7.2 · read-only token
+  </div>
+</aside>
+
+<!-- ── Main ── -->
+<main class="main">
+
+  <div class="crumbs"><a href="find.html">Find</a> › <a href="find.html">Cisco</a> › ACS PRS-1000</div>
+  <div class="page-head">
+    <div>
+      <h1>Cisco ACS PRS-1000 <span class="pill conflict">conflict with NetBox</span></h1>
+      <div class="sub">
+        Root source <strong>devicetype-library</strong> · <span class="mono">Cisco/ACS-PRS-1000.yaml @ a41f9c2</span> ·
+        fetched 2026-02-18 09:14 UTC · also defined in <a class="objlink" href="#">infra-gitlab</a>
+      </div>
+    </div>
+    <div class="actions">
+      <select class="btn" title="Source to import from">
+        <option>Import from: devicetype-library (root)</option>
+        <option>Import from: infra-gitlab</option>
+      </select>
+      <button class="btn">Edit YAML</button>
+      <button class="btn">Add override…</button>
+      <button class="btn primary">Import to NetBox</button>
+    </div>
+  </div>
+
+  <!-- Comparison -->
+  <div class="card">
+    <div class="card-head">
+      <h2>Definition comparison <span class="count">· compared 2026-02-18 09:20 UTC · matched by (manufacturer, model) → NetBox #4821</span></h2>
+      <div class="legend">
+        <span><span class="sw" style="background:var(--orange)"></span>differs</span>
+        <span><span class="sw" style="background:var(--green)"></span>matches</span>
+        <span><span class="sw" style="background:#ced4da"></span>unmanaged</span>
+      </div>
+    </div>
+    <div class="compare-grid">
+
+      <div class="ccol root">
+        <header>
+          <div class="t"><span class="dotc" style="background:var(--accent)"></span>Source <span class="pill root">root</span></div>
+          <div class="s">devicetype-library · Cisco/ACS-PRS-1000.yaml @ a41f9c2</div>
+        </header>
+        <table class="fields">
+          <tr class="match"><td class="k">manufacturer</td><td class="v">Cisco</td></tr>
+          <tr class="match"><td class="k">model</td><td class="v">PRS-1000</td></tr>
+          <tr class="diff"><td class="k">part_number</td><td class="v">UCS-CPU-A2200</td></tr>
+          <tr class="diff"><td class="k">u_height</td><td class="v">1</td></tr>
+          <tr class="match"><td class="k">is_full_depth</td><td class="v">true</td></tr>
+          <tr><td class="k">subdevice_role</td><td class="v dim">(unset)</td></tr>
+        </table>
+        <div class="group-label">Interfaces · 8</div>
+        <table class="fields">
+          <tr class="match"><td class="k">sfp+1…4</td><td class="v">40GE QSFP+</td></tr>
+          <tr class="diff"><td class="k">ethernet1/1</td><td class="v">1000BASE-T</td></tr>
+          <tr class="match"><td class="k">mgmt0</td><td class="v">1000BASE-T OOBI</td></tr>
+        </table>
+        <div class="group-label">Power outlets · 2</div>
+        <table class="fields">
+          <tr class="match"><td class="k">psu0 / psu1</td><td class="v">IEC-60320 C14</td></tr>
+        </table>
+        <div class="group-label">Console ports · 1</div>
+        <table class="fields">
+          <tr class="match"><td class="k">console0</td><td class="v">RJ-45</td></tr>
+        </table>
+      </div>
+
+      <div class="ccol">
+        <header>
+          <div class="t"><span class="dotc" style="background:#e8912d"></span>Other sources <span class="count" style="font-weight:400; color:var(--muted); font-size:12px;">(1)</span></div>
+          <div class="s">infra-gitlab · devices/cisco/prs-1000.yaml @ 77b0e3d</div>
+        </header>
+        <table class="fields">
+          <tr class="match"><td class="k">manufacturer</td><td class="v">Cisco</td></tr>
+          <tr class="match"><td class="k">model</td><td class="v">PRS-1000</td></tr>
+          <tr class="diff"><td class="k">part_number</td><td class="v">PRS-1000-DXI</td></tr>
+          <tr class="diff"><td class="k">u_height</td><td class="v">1</td></tr>
+          <tr class="match"><td class="k">is_full_depth</td><td class="v">true</td></tr>
+          <tr><td class="k">subdevice_role</td><td class="v dim">(unset)</td></tr>
+        </table>
+        <div class="group-label">Interfaces · 8</div>
+        <table class="fields">
+          <tr class="match"><td class="k">sfp+1…4</td><td class="v">40GE QSFP+</td></tr>
+          <tr class="match"><td class="k">ethernet1/1</td><td class="v">10GBASE-T</td></tr>
+          <tr class="match"><td class="k">mgmt0</td><td class="v">1000BASE-T OOBI</td></tr>
+        </table>
+        <div class="group-label">Power outlets · 2</div>
+        <table class="fields">
+          <tr class="match"><td class="k">psu0 / psu1</td><td class="v">IEC-60320 C14</td></tr>
+        </table>
+        <div class="group-label">Console ports · 1</div>
+        <table class="fields">
+          <tr class="match"><td class="k">console0</td><td class="v">RJ-45</td></tr>
+        </table>
+        <div class="col-footer">
+          <label><input type="radio" name="rootpick"> Make infra-gitlab the root source</label>
+        </div>
+      </div>
+
+      <div class="ccol">
+        <header>
+          <div class="t"><span class="dotc" style="background:var(--green)"></span>NetBox</div>
+          <div class="s">dcim.device-type #4821 · read 2026-02-18 09:20 UTC</div>
+        </header>
+        <table class="fields">
+          <tr class="match"><td class="k">manufacturer</td><td class="v">Cisco</td></tr>
+          <tr class="match"><td class="k">model</td><td class="v">PRS-1000</td></tr>
+          <tr class="diff"><td class="k">part_number</td><td class="v">PRS-1000-OLD</td></tr>
+          <tr class="diff"><td class="k">u_height</td><td class="v">1</td></tr>
+          <tr class="match"><td class="k">is_full_depth</td><td class="v">true</td></tr>
+          <tr><td class="k">subdevice_role</td><td class="v dim">null</td></tr>
+        </table>
+        <div class="group-label">Interfaces · 9</div>
+        <table class="fields">
+          <tr class="match"><td class="k">sfp+1…4</td><td class="v">40GE QSFP+</td></tr>
+          <tr class="diff"><td class="k">ethernet1/1</td><td class="v">1000BASE-T<span class="mini-pill nb">edited in NetBox</span></td></tr>
+          <tr class="match"><td class="k">mgmt0</td><td class="v">1000BASE-T OOBI</td></tr>
+          <tr class="unmanaged"><td class="k">sfp+5 (id 9912)</td><td class="v">40GE · unmanaged</td></tr>
+        </table>
+        <div class="group-label">Power outlets · 2</div>
+        <table class="fields">
+          <tr class="match"><td class="k">psu0 / psu1</td><td class="v">IEC-60320 C14</td></tr>
+        </table>
+        <div class="group-label">Console ports · 1</div>
+        <table class="fields">
+          <tr class="match"><td class="k">console0</td><td class="v">RJ-45</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Overrides -->
+  <div class="card">
+    <div class="card-head">
+      <h2>Overrides <span class="count">· remembered across imports · applied on top of the chosen source</span></h2>
+      <button class="btn">+ Add override</button>
+    </div>
+    <table class="grid">
+      <thead>
+        <tr>
+          <th style="width:28px"><input type="checkbox" checked></th>
+          <th>Field / component</th>
+          <th>Value</th>
+          <th>Was in source</th>
+          <th>Set by</th>
+          <th>Since</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><input type="checkbox" checked></td>
+          <td class="mono">part_number</td>
+          <td class="mono">UCS-CPU-A2200 <span class="mini-pill ovr">keep source</span></td>
+          <td class="mono dim">UCS-CPU-A2200</td>
+          <td>admin@example.com</td>
+          <td class="dim">2026-01-30</td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td class="mono">interfaces[ethernet1/1].type</td>
+          <td class="mono">10GBASE-T</td>
+          <td class="mono dim">1000BASE-T</td>
+          <td>admin@example.com</td>
+          <td class="dim">2026-02-02</td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox" checked></td>
+          <td class="mono">tags</td>
+          <td class="mono">["dcim:managed"]</td>
+          <td class="mono dim">(unset)</td>
+          <td>jane.doe@example.com</td>
+          <td class="dim">2026-02-10</td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="card-head" style="border-bottom:none; border-top:1px solid var(--border);">
+      <span class="dim" style="font-size:12px;">2 of 3 active — disabled overrides are kept but not applied</span>
+      <span class="dim" style="font-size:12px;">Overrides apply to this device type only, from the chosen root source</span>
+    </div>
+  </div>
+
+  <div class="footer-note">
+    Mockup — Style B “Source Definition”: root source marked, other sources compared alongside, NetBox on the right, overrides below.
+    <a href="sources.html">Next: Sources ▸</a>
+  </div>
+</main>
+
+</body>
+</html>

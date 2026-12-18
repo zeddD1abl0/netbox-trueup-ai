@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Source Definition — Style A · NetBox-Native · TrueUp AI</title>
+<link rel="stylesheet" href="../shared-a.css">
+</head>
+<body>
+
+<!-- ── Top bar ── -->
+<div class="topbar">
+  <a class="brand" href="index.html">TrueUp AI <small>for NetBox 4.7</small></a>
+  <nav class="topnav">
+    <a href="sources.html">Sources</a>
+    <a href="find.html" class="active">Find</a>
+    <a href="source.html">Definitions</a>
+    <a href="index.html">Device Types</a>
+    <a href="#">Overrides</a>
+    <a href="#">Activity</a>
+    <a href="#">Settings</a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="user">admin@example.com &nbsp;·&nbsp; SSO</div>
+</div>
+
+<!-- ── Sub-header ── -->
+<div class="subhead">
+  <div>
+    <div class="breadcrumbs">
+      <a href="find.html">Find</a><span class="sep">›</span>
+      <a href="find.html">Cisco</a><span class="sep">›</span>
+      ACS PRS-1000
+    </div>
+    <h1>
+      Cisco ACS PRS-1000
+      <span class="badge conflict" style="vertical-align:3px;">conflict with NetBox</span>
+    </h1>
+    <div style="font-size:12px; color:var(--nb-muted); margin-top:4px;">
+      Root source: <strong>devicetype-library</strong> ·
+      <span class="mono">Cisco/ACS-PRS-1000.yaml</span> ·
+      version <span class="mono">a41f9c2</span> (fetched 2026-02-18 09:14 UTC) ·
+      also defined in <a class="objlink" href="#">infra-gitlab</a>
+    </div>
+  </div>
+  <div style="display:flex; gap:8px; align-items:center;">
+    <span style="font-size:12px; color:var(--nb-muted); margin-right:6px;">Import into NetBox:</span>
+    <select class="btn" style="padding:6px 10px;">
+      <option>devicetype-library (root)</option>
+      <option>infra-gitlab</option>
+    </select>
+    <button class="btn">Edit YAML</button>
+    <button class="btn">Add override…</button>
+    <button class="btn primary">Import to NetBox</button>
+  </div>
+</div>
+
+<div class="container">
+
+  <!-- Three-way comparison -->
+  <div class="diff-legend">
+    <span><span class="dot o"></span>Difference</span>
+    <span><span class="dot g"></span>Match</span>
+    <span><span class="dot gray"></span>Only in NetBox (unmanaged)</span>
+    <span style="margin-left:auto;">Importing writes the values from the <strong>chosen source</strong>, with your overrides applied. NetBox is not modified until you import.</span>
+  </div>
+
+  <div class="compare-layout">
+
+    <!-- ROOT SOURCE column -->
+    <div class="compare-col root">
+      <header>
+        <div class="t">
+          Root source — devicetype-library
+          <span class="badge blue" style="margin-left:6px;">root</span>
+        </div>
+        <div class="s mono">Cisco/ACS-PRS-1000.yaml @ a41f9c2</div>
+      </header>
+      <table class="fields">
+        <tr class="match"><td class="k">manufacturer</td><td class="v">Cisco</td></tr>
+        <tr class="match"><td class="k">model</td><td class="v">PRS-1000</td></tr>
+        <tr class="diff"><td class="k">part_number</td><td class="v">UCS-CPU-A2200</td></tr>
+        <tr class="diff"><td class="k">u_height</td><td class="v">1</td></tr>
+        <tr class="match"><td class="k">is_full_depth</td><td class="v">true</td></tr>
+        <tr><td class="k">subdevice_role</td><td class="v">(unset)</td></tr>
+      </table>
+      <div class="component-group">
+        <h3>Interfaces — 8</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">sfp+1 … sfp+4</td><td class="v">40GE (QSFP+)</td></tr>
+          <tr class="diff"><td class="k">ethernet1/1</td><td class="v">1000BASE-T</td></tr>
+          <tr class="match"><td class="k">mgmt0</td><td class="v">1000BASE-T (out-of-band)</td></tr>
+        </table>
+        <h3>Power Outlets — 2</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">psu0 / psu1</td><td class="v">IEC-60320 C14</td></tr>
+        </table>
+        <h3>Console Ports — 1</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">console0</td><td class="v">RJ-45</td></tr>
+        </table>
+      </div>
+    </div>
+
+    <!-- OTHER SOURCES column -->
+    <div class="compare-col">
+      <header>
+        <div class="t">Other sources (1)</div>
+        <div class="s mono">infra-gitlab · devices/cisco/prs-1000.yaml @ 77b0e3d</div>
+      </header>
+      <table class="fields">
+        <tr class="match"><td class="k">manufacturer</td><td class="v">Cisco</td></tr>
+        <tr class="match"><td class="k">model</td><td class="v">PRS-1000</td></tr>
+        <tr class="diff"><td class="k">part_number</td><td class="v">PRS-1000-DXI</td></tr>
+        <tr class="diff"><td class="k">u_height</td><td class="v">1</td></tr>
+        <tr class="match"><td class="k">is_full_depth</td><td class="v">true</td></tr>
+        <tr><td class="k">subdevice_role</td><td class="v">(unset)</td></tr>
+      </table>
+      <div class="component-group">
+        <h3>Interfaces — 8</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">sfp+1 … sfp+4</td><td class="v">40GE (QSFP+)</td></tr>
+          <tr class="match"><td class="k">ethernet1/1</td><td class="v">10GBASE-T</td></tr>
+          <tr class="match"><td class="k">mgmt0</td><td class="v">1000BASE-T (out-of-band)</td></tr>
+        </table>
+        <h3>Power Outlets — 2</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">psu0 / psu1</td><td class="v">IEC-60320 C14</td></tr>
+        </table>
+        <h3>Console Ports — 1</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">console0</td><td class="v">RJ-45</td></tr>
+        </table>
+      </div>
+      <div class="col-footer">
+        <label><input type="radio" name="rootpick"> Make infra-gitlab the root source</label>
+      </div>
+    </div>
+
+    <!-- NETBOX column -->
+    <div class="compare-col">
+      <header>
+        <div class="t">NetBox — dcim.device-type #4821</div>
+        <div class="s">netbox.corp.example.com · NetBox 4.7.2 · read at 2026-02-18 09:20 UTC</div>
+      </header>
+      <table class="fields">
+        <tr class="match"><td class="k">manufacturer</td><td class="v">Cisco</td></tr>
+        <tr class="match"><td class="k">model</td><td class="v">PRS-1000</td></tr>
+        <tr class="diff"><td class="k">part_number</td><td class="v">PRS-1000-OLD</td></tr>
+        <tr class="diff"><td class="k">u_height</td><td class="v">1</td></tr>
+        <tr class="match"><td class="k">is_full_depth</td><td class="v">true</td></tr>
+        <tr><td class="k">subdevice_role</td><td class="v">null</td></tr>
+      </table>
+      <div class="component-group">
+        <h3>Interfaces — 9</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">sfp+1 … sfp+4</td><td class="v">40GE (QSFP+)</td></tr>
+          <tr class="diff"><td class="k">ethernet1/1</td><td class="v">1000BASE-T <span class="badge neutral">edited in NetBox</span></td></tr>
+          <tr class="match"><td class="k">mgmt0</td><td class="v">1000BASE-T (out-of-band)</td></tr>
+          <tr class="unmanaged"><td class="k">sfp+5 <em>(NetBox ID 9912)</em></td><td class="v">40GE — only in NetBox, unmanaged</td></tr>
+        </table>
+        <h3>Power Outlets — 2</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">psu0 / psu1</td><td class="v">IEC-60320 C14</td></tr>
+        </table>
+        <h3>Console Ports — 1</h3>
+        <table class="fields">
+          <tr class="match"><td class="k">console0</td><td class="v">RJ-45</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Overrides panel -->
+  <div class="panel" style="margin-top:16px;">
+    <div class="panel-header">
+      <h2>Overrides <span style="font-weight:400; color:var(--nb-muted);">— remembered across imports, applied on top of the chosen source</span></h2>
+      <button class="btn sm">+ Add override</button>
+    </div>
+    <table class="grid">
+      <thead>
+        <tr>
+          <th style="width:26px"><input type="checkbox" checked></th>
+          <th>Field / component</th>
+          <th>Value</th>
+          <th>Was in source</th>
+          <th>Set by</th>
+          <th>Since</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><input type="checkbox" checked></td>
+          <td class="mono">part_number</td>
+          <td class="mono">UCS-CPU-A2200 <span class="badge blue" style="font-weight:600;">keep source</span></td>
+          <td class="mono" style="color:var(--nb-muted);">UCS-CPU-A2200</td>
+          <td>admin@example.com</td>
+          <td>2026-01-30</td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td class="mono">interfaces[ethernet1/1].type</td>
+          <td class="mono">10GBASE-T</td>
+          <td class="mono" style="color:var(--nb-muted);">1000BASE-T</td>
+          <td>admin@example.com</td>
+          <td>2026-02-02</td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox" checked></td>
+          <td class="mono">tags</td>
+          <td class="mono">["dcim:managed"]</td>
+          <td class="mono" style="color:var(--nb-muted);">(unset)</td>
+          <td>jane.doe@example.com</td>
+          <td>2026-02-10</td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="panel-header" style="border-bottom:none; border-top:1px solid var(--nb-border);">
+      <span style="font-size:12px; color:var(--nb-muted);">2 of 3 overrides active — disabled overrides are kept but not applied.</span>
+      <span style="font-size:12px; color:var(--nb-muted);">Overrides apply to this device type only, from the chosen root source.</span>
+    </div>
+  </div>
+
+  <div class="footer-note">
+    Mockup — Style A “Source Definition”: root source on the left, other sources comparable in the middle, NetBox on the right, with per-object overrides below.
+    <a href="sources.html">Next: Sources ▸</a>
+  </div>
+</div>
+
+</body>
+</html>

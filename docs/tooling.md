@@ -26,7 +26,7 @@ Any pull request that adds, removes, or replaces a tool updates this file in the
 | AI agent | Any agent following `AGENTS.md`; Claude Code is the checked-in adapter |
 | NetBox access | Own thin REST client, driven by the target NetBox's OpenAPI schema |
 | Storage | SQLite (single node) and PostgreSQL (HA) via sqlc + goose |
-| Web UI | Server-rendered: templ + htmx, CodeMirror 6 for YAML editing |
+| Web UI | Server-rendered: templ + htmx, CodeMirror 6 for YAML editing, light/dark/NetBox themes |
 | Config | cobra (CLI) + koanf (flags, env, file), plus settings edited in the UI |
 | Quality | golangci-lint v2, `go test -race`, fuzzing, testcontainers-go |
 | Supply chain | govulncheck, CodeQL, gitleaks, Dependabot, SBOMs, cosign, build provenance |
@@ -167,13 +167,15 @@ Third-party skills are instructions that run with your agent's permissions. Read
 | `net/http` (standard library) | Use | Go's built-in router handles method and path patterns, and its cross-origin protection (Go 1.25+) covers CSRF. No web framework dependency. |
 | [templ](https://templ.guide) | Use | Type-checked HTML templates compiled to Go. Template mistakes fail the build instead of failing at runtime. |
 | [htmx](https://htmx.org) | Use | Interactive pages without a single-page-app framework. The UI stays server-rendered in Go, the JavaScript surface stays small, and contributors stay in one language. |
-| [CodeMirror 6](https://codemirror.net) (YAML language + merge view) | Spike | Editing YAML before sync and showing side-by-side diffs (source vs NetBox, original vs override). Much lighter than Monaco. |
+| [CodeMirror 6](https://codemirror.net) (YAML language + merge view) | Spike | Editing YAML before sync and showing side-by-side diffs (source vs NetBox, original vs override). Much lighter than Monaco. The spike in step 41 closes it (ADR 0051). |
 | [esbuild](https://esbuild.github.io) | Use | Bundles the small amount of JavaScript (CodeMirror plus glue). The output is embedded in the binary with `embed`. |
-| [scs](https://github.com/alexedwards/scs) | Spike | Server-side sessions stored in our own database, so sessions work across HA nodes. |
-| [go-oidc](https://github.com/coreos/go-oidc) + `golang.org/x/oauth2` | Later | Single sign-on (OIDC) for the web UI, with roles mapped from the identity provider's groups. Planned for milestone 3 (ADR 0015). |
-| SAML library (to be chosen) | Later | SP-initiated SAML sign-in, planned for milestone 4 (ADR 0015). XML signature handling is a common source of vulnerabilities, so the library must be maintained and well reviewed; candidates are compared in an ADR. |
-| SCIM 2.0 endpoints (own code or a library, to be chosen) | Later | Provisioning users and groups from the identity provider, planned for milestone 4 (ADR 0015). |
+| [scs](https://github.com/alexedwards/scs) | Spike | Evaluated in ADR 0047; our own session table is the default, so sessions work across HA nodes without depending on a library's store. |
+| [go-oidc](https://github.com/coreos/go-oidc) + `golang.org/x/oauth2` | Use | OpenID Connect sign-in for the web UI, with roles mapped from the identity provider's groups (ADR 0046, ADR 0047). |
+| SAML library (to be chosen) | Spike | SP-initiated SAML sign-in in milestone 3 (ADR 0046). XML signature handling is a common source of vulnerabilities, so the library must be maintained and well reviewed; candidates are compared in ADR 0052. |
+| SCIM 2.0 endpoints (own code or a library, to be chosen) | Spike | Provisioning users and groups from the identity provider in milestone 3 (ADR 0046); a library and a small implementation of our own are compared in ADR 0053. |
 | `golang.org/x/crypto/argon2` | Use | argon2id password hashing for local UI accounts. |
+| `crypto/tls` (standard library) | Use | HTTPS listener, mTLS client certificate verification and TLS 1.2 or later, with no third-party TLS library (ADR 0050). |
+| `crypto/aes` and `crypto/cipher` (standard library) | Use | AES-GCM encryption of secrets stored in the database, with a master key from the environment or a file (ADR 0048). |
 
 ### 3.6 Configuration, CLI, and service integration
 
@@ -200,7 +202,7 @@ Third-party skills are instructions that run with your agent's permissions. Read
 | [go-cmp](https://github.com/google/go-cmp) | Use | Readable diffs in test failures. Test-only; never used in production code. |
 | [testcontainers-go](https://golang.testcontainers.org) | Use | Integration tests start real containers: a disposable NetBox, and PostgreSQL for the storage tests. Test-only, core module only, so no PostgreSQL module: `pgtest` starts the image that `internal/store/postgres/pgtest/compose.yaml` pins, PostgreSQL 16, on 127.0.0.1, and gives each test a database of its own. The NetBox stack is defined once, in `internal/netboxtest/compose.yaml`, which `make netbox-up` runs with Docker Compose. `netboxtest` reads the same file and runs each service of the chosen profile with the core module, building the `branching` profile's image with it from the files it embeds, and rejects any Compose key it can't run the same way, so the two can't drift. It also imports moby's API types, which the core module's container options take. Integration tests carry the `integration` build tag, run with `make test-integration`, and have their own CI job. CI runs them against every supported NetBox version, which is 4.7.2 for now, with and without netbox-branching. Its reaper container, which removes what a crashed test leaves behind, publishes a control port on every interface while tests run; [the README](../internal/netboxtest/README.md#the-reaper) says how to keep it off a network you don't trust. |
 | [goleak](https://github.com/uber-go/goleak) | Use | Catches goroutine leaks in a long-running service. |
-| [Playwright](https://playwright.dev) | Later | End-to-end UI tests in CI. Agents can also use the Playwright MCP plugin interactively. |
+| [Playwright](https://playwright.dev) | Use | End-to-end UI tests in CI from milestone 3. Agents can also use the Playwright MCP plugin interactively. |
 | [lefthook](https://github.com/evilmartians/lefthook) | Use | Fast Git hooks from a single binary: block commits on `main`, format, lint changed files, gitleaks, commit-message check, and block pushes to `main`. Hooks are a convenience; CI and the main ruleset enforce the same checks. |
 
 Generated code (sqlc, templ, bundled JS) is committed. CI regenerates it and fails if the result differs from what is committed. For sqlc, `make generate` regenerates its packages, and `make generate-check` generates them afresh into a temporary copy and fails on any difference, a missing or left-over file included. It is part of `make check`, and a step in CI's "Lint and scan" job.

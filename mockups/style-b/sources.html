@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sources — Style B · Modern Dashboard · TrueUp AI</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --border: #e6e8ec;
+    --text: #1a1d23;
+    --muted: #6f7681;
+    --accent: #5b5bd6;
+    --accent-soft: #eeeefc;
+    --green: #18794e;
+    --green-soft: #e6f6ee;
+    --orange: #9a6700;
+    --orange-soft: #fff4d6;
+    --red: #d03b3b;
+    --red-soft: #fdebec;
+    --gray-soft: #eef0f2;
+    --mono: "SFMono-Regular", "JetBrains Mono", Consolas, Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13.5px; color: var(--text); background: var(--bg);
+    display: grid; grid-template-columns: 232px 1fr; min-height: 100vh;
+  }
+
+  /* ── Sidebar ── */
+  .sidebar {
+    background: #17181d; color: #c9cdd5;
+    display: flex; flex-direction: column; padding: 20px 12px;
+    position: sticky; top: 0; height: 100vh;
+  }
+  .logo { display: flex; align-items: center; gap: 10px; padding: 0 10px 22px; }
+  .logo .mark {
+    width: 30px; height: 30px; border-radius: 8px;
+    background: linear-gradient(135deg, #6e6ee8, #9b6ef3);
+    display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 13px;
+  }
+  .logo .name { color: #fff; font-weight: 700; font-size: 14px; }
+  .logo .name span { display: block; font-size: 10.5px; font-weight: 400; color: #8b909a; }
+  .nav-group { font-size: 10.5px; text-transform: uppercase; letter-spacing: .8px; color: #6b7078; padding: 14px 10px 6px; }
+  .nav a {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; border-radius: 8px; color: #c9cdd5;
+    text-decoration: none; font-size: 13px; margin-bottom: 2px;
+  }
+  .nav a .ic { width: 16px; text-align: center; opacity: .8; }
+  .nav a.active { background: #26272e; color: #fff; font-weight: 600; }
+  .nav a:hover:not(.active) { background: #1f2026; }
+  .sidebar .foot { margin-top: auto; padding: 12px 10px; font-size: 11.5px; color: #6b7078; border-top: 1px solid #26272e; }
+  .sidebar .foot .env { color: #9b6ef3; font-weight: 600; }
+
+  /* ── Main ── */
+  .main { padding: 24px 28px 56px; max-width: 1360px; }
+  .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+  .page-head h1 { font-size: 21px; font-weight: 700; letter-spacing: -.2px; }
+  .page-head .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .actions { display: flex; gap: 8px; }
+
+  .btn {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 8px 14px; font-size: 13px; font-weight: 500;
+    border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); cursor: pointer;
+    box-shadow: 0 1px 2px rgba(16,18,23,.04);
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.ghost { border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); }
+  .btn.sm { padding: 5px 10px; font-size: 12px; }
+
+  /* ── Stat tiles ── */
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 20px; }
+  .tile {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px 18px;
+    box-shadow: 0 1px 2px rgba(16,18,23,.04);
+  }
+  .tile .label { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .tile .num { font-size: 26px; font-weight: 700; letter-spacing: -.5px; margin: 4px 0 2px; }
+  .tile .delta { font-size: 12px; color: var(--muted); }
+  .tile .delta.ok { color: var(--green); }
+  .tile .delta.warn { color: var(--orange); }
+
+  /* ── Cards ── */
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; margin-bottom: 20px; overflow: hidden;
+    box-shadow: 0 1px 2px rgba(16,18,23,.04);
+  }
+  .card-head {
+    padding: 14px 18px; display: flex; align-items: center;
+    justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    border-bottom: 1px solid var(--border);
+  }
+  .card-head h2 { font-size: 15px; font-weight: 600; }
+  .card-head .count { color: var(--muted); font-weight: 400; font-size: 13px; }
+
+  table.grid { width: 100%; border-collapse: collapse; }
+  table.grid th {
+    text-align: left; padding: 10px 16px; font-size: 11px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: .5px; color: var(--muted);
+    border-bottom: 1px solid var(--border); background: #fafbfc;
+  }
+  table.grid td { padding: 11px 16px; border-bottom: 1px solid #f1f2f4; vertical-align: top; }
+  table.grid tr:last-child td { border-bottom: none; }
+  a.objlink { color: var(--accent); text-decoration: none; font-weight: 600; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .dim { color: var(--muted); }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  }
+  .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .pill.sync { background: var(--green-soft); color: var(--green); }
+  .pill.step { background: var(--orange-soft); color: var(--orange); }
+  .pill.off { background: var(--gray-soft); color: var(--muted); }
+  .pill.git { background: var(--accent-soft); color: var(--accent); }
+  .pill.git::before { display: none; }
+
+  .search {
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 12px; width: 220px; font-size: 13px; background: var(--bg);
+    color: var(--text); outline: none;
+  }
+
+  /* ── Source detail blocks ── */
+  .detail-grid { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .detail-block { padding: 16px 18px; border-right: 1px solid var(--border); }
+  .detail-block:last-child { border-right: none; }
+  .detail-block h3 {
+    font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .5px;
+    color: var(--muted); margin-bottom: 10px;
+  }
+  table.fields { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.fields td { padding: 5px 0; border-bottom: 1px solid #f4f5f7; }
+  table.fields td.k { color: var(--muted); width: 42%; }
+  table.fields td.v { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+
+  .footer-note { text-align: center; color: #a2a8b1; font-size: 11.5px; margin-top: 28px; }
+  .footer-note a { color: var(--accent); text-decoration: none; }
+</style>
+</head>
+<body>
+
+<!-- ── Sidebar ── -->
+<aside class="sidebar">
+  <div class="logo">
+    <div class="mark">TU</div>
+    <div class="name">TrueUp AI<span>NetBox sync · v0.4.0</span></div>
+  </div>
+  <nav class="nav">
+    <div class="nav-group">Overview</div>
+    <a href="index.html"><span class="ic">◧</span> Dashboard</a>
+    <a href="index.html"><span class="ic">▤</span> Device Types</a>
+    <a href="#"><span class="ic">◈</span> Manufacturers</a>
+    <div class="nav-group">Pipeline</div>
+    <a href="sources.html" class="active"><span class="ic">⟲</span> Sources</a>
+    <a href="find.html"><span class="ic">⌕</span> Find</a>
+    <a href="source.html"><span class="ic">⇄</span> Definitions</a>
+    <a href="#"><span class="ic">✎</span> Overrides</a>
+    <div class="nav-group">Operations</div>
+    <a href="#"><span class="ic">≡</span> Activity Log</a>
+    <a href="#"><span class="ic">⚙</span> Settings</a>
+  </nav>
+  <div class="foot">
+    Connected to <span class="env">netbox.corp.example.com</span><br>
+    NetBox 4.7.2 · read-only token
+  </div>
+</aside>
+
+<!-- ── Main ── -->
+<main class="main">
+
+  <div class="page-head">
+    <div>
+      <h1>Sources</h1>
+      <div class="sub">Where definitions come from — fetches are scheduled, recorded, and compared from snapshots in the database</div>
+    </div>
+    <div class="actions">
+      <button class="btn ghost">⟲ Fetch all now</button>
+      <button class="btn">Test connections</button>
+      <button class="btn primary">+ Add source</button>
+    </div>
+  </div>
+
+  <!-- Tiles -->
+  <div class="tiles">
+    <div class="tile">
+      <div class="label">Configured sources</div>
+      <div class="num">3</div>
+      <div class="delta ok">2 enabled · 1 disabled</div>
+    </div>
+    <div class="tile">
+      <div class="label">Definitions available</div>
+      <div class="num">13,695</div>
+      <div class="delta">13,187 library + 412 internal + 96 staging</div>
+    </div>
+    <div class="tile">
+      <div class="label">Next scheduled fetch</div>
+      <div class="num" style="font-size:19px; padding-top:5px;">15:14 UTC</div>
+      <div class="delta warn">vendor-staging failed last attempt</div>
+    </div>
+  </div>
+
+  <!-- Source list -->
+  <div class="card">
+    <div class="card-head">
+      <h2>Configured sources</h2>
+      <input class="search" placeholder="Search sources…">
+    </div>
+    <table class="grid">
+      <thead>
+        <tr>
+          <th style="width:28px"><input type="checkbox" checked></th>
+          <th>Name</th>
+          <th>Kind</th>
+          <th>Location</th>
+          <th>Filters</th>
+          <th>Last fetch</th>
+          <th>Version</th>
+          <th>Definitions</th>
+          <th>Status</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><input type="checkbox" checked></td>
+          <td><a class="objlink" href="#">devicetype-library</a></td>
+          <td><span class="pill git">git</span></td>
+          <td class="mono dim">github.com/netbox-community/<br>devicetype-library</td>
+          <td class="mono dim">**/*.yaml<br><span style="font-size:11px;">excl: images/**</span></td>
+          <td>2026-02-18 09:14<span class="dim" style="font-size:11px;"> · every 6 h</span></td>
+          <td class="mono">a41f9c2</td>
+          <td>13,187</td>
+          <td><span class="pill sync">healthy</span></td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox" checked></td>
+          <td><a class="objlink" href="#">infra-gitlab</a></td>
+          <td><span class="pill git">git</span></td>
+          <td class="mono dim">gitlab.corp.example.com/<br>netbox/definitions</td>
+          <td class="mono dim">devices/**/*.yaml<br><span style="font-size:11px;">excl: archive/**</span></td>
+          <td>2026-02-18 08:02<span class="dim" style="font-size:11px;"> · on push</span></td>
+          <td class="mono">77b0e3d</td>
+          <td>412</td>
+          <td><span class="pill sync">healthy</span></td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td><a class="objlink" href="#">vendor-staging</a></td>
+          <td><span class="pill git">git</span></td>
+          <td class="mono dim">github.com/partner/<br>vendor-definitions</td>
+          <td class="mono dim">**/*.yaml</td>
+          <td>2026-02-15 17:41<span class="dim" style="font-size:11px;"> · manual</span></td>
+          <td class="mono">c02e88a</td>
+          <td>96</td>
+          <td><span class="pill step">2 invalid files</span></td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+        <tr class="dim">
+          <td><input type="checkbox"></td>
+          <td><a class="objlink" href="#">legacy-wiki-export</a></td>
+          <td><span class="pill git">git</span></td>
+          <td class="mono">wiki.corp.example.com/exports/nb</td>
+          <td class="mono">**/*.yaml</td>
+          <td>2026-01-04 11:26</td>
+          <td class="mono">e91d0aa</td>
+          <td>58</td>
+          <td><span class="pill off">disabled</span></td>
+          <td><a class="objlink" href="#">Edit</a></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="card-head" style="border-bottom:none; border-top:1px solid var(--border);">
+      <span class="dim" style="font-size:12px;">Disabled sources are not searched or compared against</span>
+      <span class="dim" style="font-size:12px;">Each fetch is recorded in the activity log</span>
+    </div>
+  </div>
+
+  <!-- Source detail -->
+  <div class="card">
+    <div class="card-head">
+      <h2>devicetype-library <span class="count">· details</span></h2>
+      <div style="display:flex; gap:8px;">
+        <button class="btn sm">Fetch now</button>
+        <button class="btn sm">Browse files</button>
+        <button class="btn sm">Validation errors (0)</button>
+      </div>
+    </div>
+    <div class="detail-grid">
+      <div class="detail-block">
+        <h3>Connection</h3>
+        <table class="fields">
+          <tr><td class="k">Kind</td><td class="v">git (HTTPS, TLS verified)</td></tr>
+          <tr><td class="k">URL</td><td class="v">github.com/netbox-community/devicetype-library</td></tr>
+          <tr><td class="k">Ref</td><td class="v">main (default branch)</td></tr>
+          <tr><td class="k">Authentication</td><td class="v">none (public)</td></tr>
+          <tr><td class="k">Depth</td><td class="v">shallow, single branch</td></tr>
+        </table>
+      </div>
+      <div class="detail-block">
+        <h3>Limits &amp; filters</h3>
+        <table class="fields">
+          <tr><td class="k">Include patterns</td><td class="v">**/*.yaml</td></tr>
+          <tr><td class="k">Exclude patterns</td><td class="v">images/**</td></tr>
+          <tr><td class="k">Max file size</td><td class="v">128 KiB</td></tr>
+          <tr><td class="k">Max files</td><td class="v">20,000</td></tr>
+          <tr><td class="k">Skipped last fetch</td><td class="v">8,714 (over size limit)</td></tr>
+        </table>
+      </div>
+      <div class="detail-block">
+        <h3>Snapshot a41f9c2</h3>
+        <table class="fields">
+          <tr><td class="k">Fetched</td><td class="v">2026-02-18 09:14:07 UTC</td></tr>
+          <tr><td class="k">Commit</td><td class="v">a41f9c2 — “Add Arista 7060DX5-32C”</td></tr>
+          <tr><td class="k">Files read</td><td class="v">13,187 valid · 0 invalid</td></tr>
+          <tr><td class="k">Manufacturers</td><td class="v">18</td></tr>
+          <tr><td class="k">Device types</td><td class="v">1,297</td></tr>
+        </table>
+      </div>
+    </div>
+    <div class="card-head" style="border-bottom:none; border-top:1px solid var(--border);">
+      <span class="dim" style="font-size:12px;">Comparisons read from snapshots in the database, never from the source's files</span>
+      <span class="dim" style="font-size:12px;"><a class="objlink" href="#">Earlier snapshots (214) ▸</a></span>
+    </div>
+  </div>
+
+  <div class="footer-note">
+    Mockup — Style B “Sources”: the set of sources with health, schedules and snapshot state.
+    <a href="find.html">Next: Find a Device Type ▸</a>
+  </div>
+</main>
+
+</body>
+</html>
