@@ -316,10 +316,10 @@ Steps not connected in the graph can run in parallel. Each step updates the docs
   - Security headers with a strict Content Security Policy and no inline scripts, `net/http` cross-origin protection, request size limits, rate limits, `/healthz`, a setup page and graceful shutdown.
   - The shell serves `/`, `/healthz`, `/theme` and the embedded assets; `web.base_url` supports a path prefix; the rate limiter is in-process (M6 moves it to shared state); `serve` drains HTTP for 15 seconds, stops the job worker (step 37) and closes the store. No data routes before step 30.
 
-- **29. `feat(web): support HTTPS, mTLS and trusted proxies`.**
+- **29. `feat(web): support HTTPS, mTLS and trusted proxies`.** Done in #68.
   - `web.tls.enabled` (default false, upstream reverse proxy), `web.tls.cert_file`, `web.tls.key_file`, `web.tls.client_ca_file` for mTLS, `web.tls.min_version` and `web.trusted_proxies`.
   - `X-Forwarded-For` and `X-Forwarded-Proto` are trusted only from configured trusted proxies; the client address is resolved from the rightmost untrusted address; HSTS and Secure cookies follow `web.base_url` and the resolved scheme.
-  - ADR 0050 (to be written): HTTPS, mTLS and trusted proxies.
+  - [ADR 0050](adr/0050-https-mtls-and-trusted-proxies.md): HTTPS, mTLS and trusted proxies.
 
 - **30. `feat(auth): local accounts, sessions and built-in roles`.**
   - `internal/auth` and `internal/policy`: argon2id local accounts, our own session table by default, built-in roles (Viewer, Operator, Approver, Administrator), role grants with scope "everything", and authorization checks in every handler.
