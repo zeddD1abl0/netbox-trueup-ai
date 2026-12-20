@@ -44,7 +44,7 @@ const Version = "4.7.2"
 // BranchingVersion is the release of netbox-branching that the Branching
 // profile installs: the 1.2 line, for NetBox 4.7. branching/requirements.txt
 // must pin it, which a unit test checks.
-const BranchingVersion = "1.2.4"
+const BranchingVersion = "1.2.5"
 
 // ProfileVariable is the environment variable that chooses the profile Start
 // runs: stock, the default, or branching. It isn't named TRUEUP_..., because
