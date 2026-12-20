@@ -60,7 +60,7 @@ func (s *Server) handleTheme(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := safeLocalPath(r.PostForm.Get("next"), s.basePath)
-	//nolint:gosec // G124: Secure is set when web.base_url is https; HttpOnly and SameSite are set
+	//nolint:gosec // G124: Secure is set when web.base_url or the resolved scheme is https; HttpOnly and SameSite are set
 	http.SetCookie(w, &http.Cookie{
 		Name:     themeCookie,
 		Value:    theme,
@@ -68,7 +68,7 @@ func (s *Server) handleTheme(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   themeCookieMaxAge,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   s.secureCookies(),
+		Secure:   s.secureCookies(r),
 	})
 	if s.cfg.SetUserTheme != nil {
 		if err := s.cfg.SetUserTheme(r, theme); err != nil {
@@ -87,10 +87,10 @@ func (s *Server) cookiePath() string {
 	return s.basePath
 }
 
-// secureCookies reports whether cookies should carry Secure. Step 29 also
-// considers the resolved request scheme behind a trusted proxy.
-func (s *Server) secureCookies() bool {
-	return strings.HasPrefix(strings.ToLower(s.cfg.BaseURL), "https://")
+// secureCookies reports whether cookies should carry Secure: when
+// web.base_url is https or the resolved request scheme is https.
+func (s *Server) secureCookies(r *http.Request) bool {
+	return s.isHTTPS(r)
 }
 
 // safeLocalPath returns next when it is a local path under basePath, and the

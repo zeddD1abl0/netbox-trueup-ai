@@ -8,12 +8,15 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +46,12 @@ type Config struct {
 	IdleTimeout  time.Duration
 	// MaxRequestSize is the most bytes read of a request body.
 	MaxRequestSize int64
+	// TLSConfig, if set, makes Serve listen with HTTPS using it. Nil serves
+	// plain HTTP for an upstream reverse proxy.
+	TLSConfig *tls.Config
+	// TrustedProxies are the CIDRs of reverse proxies whose
+	// X-Forwarded-For and X-Forwarded-Proto headers are trusted.
+	TrustedProxies []netip.Prefix
 	// Logger receives request and error logs. Nil means slog.Default().
 	Logger *slog.Logger
 
@@ -65,16 +74,18 @@ type Config struct {
 
 // Server is the web UI's HTTP server.
 type Server struct {
-	cfg        Config
-	logger     *slog.Logger
-	now        func() time.Time
-	basePath   string
-	baseOrigin string
-	assets     map[string]asset
-	limiter    *Limiter
-	cop        *http.CrossOriginProtection
-	handler    http.Handler
-	httpServer *http.Server
+	cfg            Config
+	logger         *slog.Logger
+	now            func() time.Time
+	basePath       string
+	baseOrigin     string
+	baseHTTPS      bool
+	trustedProxies []netip.Prefix
+	assets         map[string]asset
+	limiter        *Limiter
+	cop            *http.CrossOriginProtection
+	handler        http.Handler
+	httpServer     *http.Server
 }
 
 // New builds the web server from cfg.
@@ -104,7 +115,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.Now = time.Now
 	}
 
-	basePath, baseOrigin := "", ""
+	basePath, baseOrigin, baseHTTPS := "", "", false
 	if cfg.BaseURL != "" {
 		if problem := config.WebBaseURLProblem(cfg.BaseURL); problem != "" {
 			return nil, fmt.Errorf("web.base_url: %s", problem)
@@ -116,6 +127,7 @@ func New(cfg Config) (*Server, error) {
 		u.Scheme = strings.ToLower(u.Scheme)
 		basePath = strings.TrimRight(u.Path, "/")
 		baseOrigin = u.Scheme + "://" + u.Host
+		baseHTTPS = u.Scheme == "https"
 	}
 
 	assets, err := loadAssets()
@@ -124,13 +136,15 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:        cfg,
-		logger:     cfg.Logger,
-		now:        cfg.Now,
-		basePath:   basePath,
-		baseOrigin: baseOrigin,
-		assets:     assets,
-		limiter:    NewLimiter(cfg.Limits, cfg.Now),
+		cfg:            cfg,
+		logger:         cfg.Logger,
+		now:            cfg.Now,
+		basePath:       basePath,
+		baseOrigin:     baseOrigin,
+		baseHTTPS:      baseHTTPS,
+		trustedProxies: slices.Clone(cfg.TrustedProxies),
+		assets:         assets,
+		limiter:        NewLimiter(cfg.Limits, cfg.Now),
 	}
 	s.cop = http.NewCrossOriginProtection()
 	if baseOrigin != "" {
@@ -141,6 +155,7 @@ func New(cfg Config) (*Server, error) {
 	s.handler = s.routes()
 	s.httpServer = &http.Server{
 		Handler:           s.handler,
+		TLSConfig:         cfg.TLSConfig,
 		ReadTimeout:       cfg.ReadTimeout,
 		WriteTimeout:      cfg.WriteTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
@@ -154,8 +169,14 @@ func New(cfg Config) (*Server, error) {
 // Handler returns the middleware-wrapped handler, for tests and embedding.
 func (s *Server) Handler() http.Handler { return s.handler }
 
-// Serve serves requests on ln until Shutdown or Close is called.
-func (s *Server) Serve(ln net.Listener) error { return s.httpServer.Serve(ln) }
+// Serve serves requests on ln until Shutdown or Close is called. When
+// TLSConfig is set, it serves HTTPS, keeping HTTP/2 on.
+func (s *Server) Serve(ln net.Listener) error {
+	if s.httpServer.TLSConfig != nil {
+		return s.httpServer.ServeTLS(ln, "", "")
+	}
+	return s.httpServer.Serve(ln)
+}
 
 // Shutdown stops accepting requests and waits for active ones to finish
 // until ctx ends.
@@ -195,8 +216,15 @@ func (s *Server) routes() http.Handler {
 	h = s.recovery(h)
 	h = s.securityHeaders(h)
 	h = s.logging(h)
+	h = s.clientInfo(h)
 	h = s.requestID(h)
 	return h
+}
+
+// isHTTPS reports whether the browser reaches the UI over HTTPS: the base
+// URL is https, or the resolved request scheme is https.
+func (s *Server) isHTTPS(r *http.Request) bool {
+	return s.baseHTTPS || scheme(r) == "https"
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
