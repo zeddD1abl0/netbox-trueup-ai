@@ -86,6 +86,13 @@ func TestEveryEnvironmentVariableSetsItsSetting(t *testing.T) {
 		"netbox.branching":         "true",
 		"netbox.protect_main":      "false",
 		"netbox.manage_branches":   "true",
+		"web.listen":               "127.0.0.1:9090",
+		"web.base_url":             "https://trueup.example.com",
+		"web.read_timeout":         "20s",
+		"web.write_timeout":        "40s",
+		"web.idle_timeout":         "90s",
+		"web.max_request_size":     "2MiB",
+		"web.theme":                "dark",
 		"sources":                  `[{"name":"lib","kind":"git","url":"https://example.com/lib.git","format":"devicetype-library"}]`,
 	}
 	for _, s := range settings {
@@ -131,7 +138,7 @@ func TestRegisterFlags(t *testing.T) {
 	// pflag lists flags sorted. Secrets have only their _file flag.
 	want := "config data-dir database-url-file log-format log-level netbox-branching netbox-ca-bundle " +
 		"netbox-manage-branches netbox-max-requests netbox-max-response-size netbox-protect-main netbox-retries netbox-timeout " +
-		"netbox-token-file netbox-url"
+		"netbox-token-file netbox-url web-base-url web-idle-timeout web-listen web-max-request-size web-read-timeout web-theme web-write-timeout"
 	if got != want {
 		t.Errorf("flags = %q, want %q", got, want)
 	}

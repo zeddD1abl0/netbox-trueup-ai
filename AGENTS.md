@@ -10,7 +10,7 @@ NetBox TrueUp AI is a Go server that keeps [NetBox](https://github.com/netbox-co
 
 - **Built:** CLI, configuration and logging; SQLite and PostgreSQL store; NetBox REST client (read and write); Git sources; devicetype-library format; object model and specs; comparison engine; audit log; links; runs, plans and apply; branch following and creation; permissions export.
 - **Not supported:** inventory item templates ([ADR 0028](docs/adr/0028-no-inventory-item-templates.md)).
-- **Next:** milestone 2's last step (import parity) and milestone 3 (web UI); see [docs/roadmap.md](docs/roadmap.md).
+- **Next:** milestone 3 (web UI); see [docs/roadmap.md](docs/roadmap.md).
 - **Today's commands:** [docs/usage.md](docs/usage.md). **Design:** [docs/architecture.md](docs/architecture.md). **Decisions:** [docs/adr/](docs/adr/). **Tools:** [docs/tooling.md](docs/tooling.md).
 
 **NetBox target:** 4.7 ([ADR 0003](docs/adr/0003-initial-netbox-target.md)). Your training data about NetBox may be out of date; verify against the reference source (below) or current documentation.

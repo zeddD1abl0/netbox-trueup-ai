@@ -310,3 +310,69 @@ func TestPostgresURLProblem(t *testing.T) {
 		}
 	}
 }
+
+func TestWebListenProblem(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		addr string
+		want string
+	}{
+		{addr: "127.0.0.1:8080"},
+		{addr: ":8080"},
+		{addr: "0.0.0.0:8080"},
+		{addr: "localhost:8080"},
+		{addr: "[::1]:8080"},
+		{addr: "[fe80::1%eth0]:8080"},
+		{addr: "127.0.0.1", want: "must be a host and port, such as 127.0.0.1:8080"},
+		{addr: "127.0.0.1:0", want: "must have a port from 1 to 65535"},
+		{addr: "127.0.0.1:65536", want: "must have a port from 1 to 65535"},
+		{addr: "127.0.0.1:http", want: "must have a port from 1 to 65535"},
+		{addr: "bad host:8080", want: "must name a host, such as 127.0.0.1, localhost or 0.0.0.0"},
+		{addr: "http://127.0.0.1:8080", want: "must be a host and port, such as 127.0.0.1:8080"},
+		{addr: "127.0.0.1:8080:90", want: "must be a host and port, such as 127.0.0.1:8080"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.addr, func(t *testing.T) {
+			t.Parallel()
+			if got := WebListenProblem(tt.addr); got != tt.want {
+				t.Errorf("WebListenProblem(%q) = %q, want %q", tt.addr, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWebBaseURLProblem(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		url  string
+		want string
+	}{
+		{url: "https://trueup.example.com"},
+		{url: "http://127.0.0.1:8080"},
+		{url: "https://trueup.example.com/trueup"},
+		{url: "https://trueup.example.com/trueup/"},
+		{url: "https://trueup.example.com/"},
+		{url: "HTTPS://trueup.example.com"},
+		{url: "trueup.example.com", want: "must be an https or http URL, such as https://trueup.example.com"},
+		{url: "ftp://trueup.example.com", want: "must be an https or http URL, such as https://trueup.example.com"},
+		{url: "https:///trueup", want: "must be an https or http URL, such as https://trueup.example.com"},
+		{url: "https://user:pass@trueup.example.com", want: "must not contain a user name or password"}, //nolint:gosec // G101: a fake password in a test fixture
+		{url: "https://trueup.example.com?x=1", want: "must not have a query or fragment"},
+		{url: "https://trueup.example.com#x", want: "must not have a query or fragment"},
+		{url: "https://trueup.example.com#", want: "must not have a query or fragment"},
+		{url: "https://trueup.example.com/a b", want: "must not contain white space or control characters"},
+		{url: "https://trueup.example.com/a/../b", want: "must not contain . or .. as a path segment"},
+		{url: "https://trueup.example.com//a", want: "must not contain // in its path"},
+		{url: "https://trueup.example.com:bad", want: "must be an https or http URL, such as https://trueup.example.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.url, func(t *testing.T) {
+			t.Parallel()
+			if got := WebBaseURLProblem(tt.url); got != tt.want {
+				t.Errorf("WebBaseURLProblem(%q) = %q, want %q", tt.url, got, tt.want)
+			}
+		})
+	}
+}

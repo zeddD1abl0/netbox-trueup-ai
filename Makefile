@@ -47,6 +47,11 @@ SQLC_OUT := $(shell sed -n 's/^[[:space:]]*out:[[:space:]]*//p' sqlc.yaml)
 # into choices_gen.go.
 SPEC_PKGS := internal/model/dcim
 
+# The web UI's generated files: templ's Go beside the .templ files, and the
+# esbuild bundle under internal/web/assets/dist.
+WEB_DIR  := internal/web
+WEB_DIST := $(WEB_DIR)/assets/dist
+
 .DEFAULT_GOAL := help
 
 .PHONY: help
@@ -54,8 +59,9 @@ help: ## List available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 .PHONY: tools
-tools: ## Install the pinned toolchain with mise
+tools: ## Install the pinned toolchain with mise and the web build's npm packages
 	mise install
+	mise exec -- npm ci
 
 .PHONY: hooks
 hooks: ## Install Git hooks (format, lint, secret scan, commit message)
@@ -105,26 +111,46 @@ CHOICES_FRESH = for d in $(SPEC_PKGS); do mkdir -p "$$tmp/$$d" && \
 	go run ./internal/model/openapi/cmd/netbox-choices -schema "$$d/testdata/openapi.json" \
 		-package "$$(basename "$$d")" -out "$$tmp/$$d/choices_gen.go" || exit 1; done
 
+# TEMPL_FRESH generates the templ templates afresh into "$tmp", leaving the
+# tree alone.
+TEMPL_FRESH = mkdir -p "$$tmp/$(WEB_DIR)" && cp -R "$(WEB_DIR)/." "$$tmp/$(WEB_DIR)/" && \
+	rm -f "$$tmp/$(WEB_DIR)"/*_templ.go && templ generate -path "$$tmp/$(WEB_DIR)"
+
+# WEB_FRESH bundles the web UI's JavaScript and CSS afresh into "$tmp",
+# leaving the tree alone.
+WEB_FRESH = node scripts/build-web.mjs --outdir "$$tmp/$(WEB_DIST)"
+
 # The packages are replaced whole, so that a deleted query file leaves no
-# file behind, and only once sqlc and netbox-choices have succeeded, so that
-# a mistake in the SQL or a snapshot leaves the old code in place.
+# file behind, and only once every generator has succeeded, so that a mistake
+# in the SQL, a snapshot or a template leaves the old code in place.
 .PHONY: generate
-generate: ## Regenerate the Go code generated from SQL (sqlc) and from schema snapshots (choices)
-	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && $(SQLC_FRESH) && $(CHOICES_FRESH) && \
+generate: ## Regenerate the Go code generated from SQL (sqlc), schema snapshots (choices), templ templates and the web bundle
+	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && $(SQLC_FRESH) && $(CHOICES_FRESH) && $(TEMPL_FRESH) && $(WEB_FRESH) && \
 	for d in $(SQLC_OUT); do mkdir -p "$$d" && rm -f "$$d"/*.go && cp "$$tmp/$$d"/*.go "$$d"/; done && \
-	for d in $(SPEC_PKGS); do cp "$$tmp/$$d/choices_gen.go" "$$d/"; done
+	for d in $(SPEC_PKGS); do cp "$$tmp/$$d/choices_gen.go" "$$d/"; done && \
+	rm -f "$(WEB_DIR)"/*_templ.go && cp "$$tmp/$(WEB_DIR)"/*_templ.go "$(WEB_DIR)"/ && \
+	rm -rf "$(WEB_DIST)" && mkdir -p "$(WEB_DIST)" && cp "$$tmp/$(WEB_DIST)"/* "$(WEB_DIST)"/
 
 # Compares fresh output with the tree, so that a changed, missing or extra
 # file fails.
 .PHONY: generate-check
 generate-check: ## Check that the generated code matches its sources
-	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && $(SQLC_FRESH) && $(CHOICES_FRESH) && \
+	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && $(SQLC_FRESH) && $(CHOICES_FRESH) && $(TEMPL_FRESH) && $(WEB_FRESH) && \
 	for d in $(SQLC_OUT); do \
 		diff -r "$$d" "$$tmp/$$d" || { echo "$$d doesn't match the SQL it is generated from: run make generate and commit the result"; exit 1; }; \
 	done && \
 	for d in $(SPEC_PKGS); do \
 		diff "$$d/choices_gen.go" "$$tmp/$$d/choices_gen.go" || { echo "$$d/choices_gen.go doesn't match the schema snapshot it is generated from: run make generate and commit the result"; exit 1; }; \
-	done
+	done && \
+	for f in "$$tmp/$(WEB_DIR)"/*_templ.go; do \
+		b=$$(basename "$$f"); \
+		diff "$(WEB_DIR)/$$b" "$$f" || { echo "$(WEB_DIR)/$$b doesn't match its .templ file: run make generate and commit the result"; exit 1; }; \
+	done && \
+	for f in "$(WEB_DIR)"/*_templ.go; do \
+		b=$$(basename "$$f"); \
+		test -f "$$tmp/$(WEB_DIR)/$$b" || { echo "$(WEB_DIR)/$$b has no .templ source: run make generate and commit the result"; exit 1; }; \
+	done && \
+	diff -r "$(WEB_DIST)" "$$tmp/$(WEB_DIST)" || { echo "$(WEB_DIST) doesn't match its sources: run make generate and commit the result"; exit 1; }
 
 # Rewrites each spec package's schema snapshot from the schema of a fresh
 # disposable NetBox, of the stock profile, which takes about 4 minutes to start, regenerates the

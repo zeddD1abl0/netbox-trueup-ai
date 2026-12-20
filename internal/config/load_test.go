@@ -261,6 +261,10 @@ func TestLoadSettings(t *testing.T) {
 			Timeout: 30 * time.Second, MaxRequests: 4, Retries: 3, MaxResponseSize: 32 << 20,
 			ProtectMain: true,
 		},
+		Web: Web{
+			Listen: "127.0.0.1:8080", ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
+			IdleTimeout: 60 * time.Second, MaxRequestSize: 1 << 20, Theme: ThemeNetBox,
+		},
 		Sources: []Source{},
 	}
 	if diff := cmp.Diff(want, cfg.Settings, cmp.AllowUnexported(Secret{})); diff != "" {
@@ -323,6 +327,161 @@ func TestLoadNetBoxClientSettings(t *testing.T) {
 			want.CABundle = expand(want.CABundle, dir)
 			if diff := cmp.Diff(want, got, cmp.AllowUnexported(Secret{})); diff != "" {
 				t.Errorf("NetBox settings (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestLoadWebSettings(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		in       input
+		want     Web
+		warnings []Warning
+	}{
+		{
+			name: "defaults",
+			want: Web{
+				Listen: "127.0.0.1:8080", ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
+				IdleTimeout: 60 * time.Second, MaxRequestSize: 1 << 20, Theme: ThemeNetBox,
+			},
+		},
+		{
+			name: "values in the file",
+			in: input{files: map[string]string{"config.yaml": `
+web:
+  listen: 0.0.0.0:9090
+  base_url: https://trueup.example.com/trueup/
+  read_timeout: 20s
+  write_timeout: 40s
+  idle_timeout: 90s
+  max_request_size: 2MiB
+  theme: DARK
+`}, args: withConfig},
+			want: Web{
+				Listen: "0.0.0.0:9090", BaseURL: "https://trueup.example.com/trueup",
+				ReadTimeout: 20 * time.Second, WriteTimeout: 40 * time.Second,
+				IdleTimeout: 90 * time.Second, MaxRequestSize: 2 << 20, Theme: ThemeDark,
+			},
+		},
+		{
+			name: "values in the environment and flags",
+			in: input{
+				args: []string{"--web-listen", "127.0.0.1:9091", "--web-theme", "light"},
+				env:  []string{"TRUEUP_WEB_BASE_URL=https://trueup.example.com", "TRUEUP_WEB_READ_TIMEOUT=1m", "TRUEUP_WEB_MAX_REQUEST_SIZE=16MiB"},
+			},
+			want: Web{
+				Listen: "127.0.0.1:9091", BaseURL: "https://trueup.example.com",
+				ReadTimeout: time.Minute, WriteTimeout: 30 * time.Second,
+				IdleTimeout: 60 * time.Second, MaxRequestSize: 16 << 20, Theme: ThemeLight,
+			},
+		},
+		{
+			name: "a non-loopback listen without https warns",
+			in:   input{files: map[string]string{"config.yaml": "web:\n  listen: 0.0.0.0:8080\n"}, args: withConfig},
+			want: Web{
+				Listen: "0.0.0.0:8080", ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
+				IdleTimeout: 60 * time.Second, MaxRequestSize: 1 << 20, Theme: ThemeNetBox,
+			},
+			warnings: []Warning{{Key: "web.listen", Message: "web.listen is not loopback and web.base_url isn't https: the web UI is served over plain HTTP until TLS is configured"}},
+		},
+		{
+			name: "an http base URL on a network warns",
+			in:   input{files: map[string]string{"config.yaml": "web:\n  base_url: http://trueup.example.com\n"}, args: withConfig},
+			want: Web{
+				Listen: "127.0.0.1:8080", BaseURL: "http://trueup.example.com",
+				ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
+				IdleTimeout: 60 * time.Second, MaxRequestSize: 1 << 20, Theme: ThemeNetBox,
+			},
+			warnings: []Warning{{Key: "web.base_url", Message: "web.base_url uses http, so the web UI and its cookies cross the network to trueup.example.com unencrypted: use https"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, _, err := tt.in.load(t)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if diff := cmp.Diff(tt.want, cfg.Settings.Web); diff != "" {
+				t.Errorf("Web settings (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tt.warnings, cfg.Warnings); diff != "" {
+				t.Errorf("warnings (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestLoadWebSettingsProblems(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   input
+		want []string
+	}{
+		{
+			name: "listen, base URL and theme",
+			in: input{files: map[string]string{"config.yaml": `
+web:
+  listen: 127.0.0.1
+  base_url: ftp://trueup.example.com
+  theme: solarized
+`}, args: withConfig},
+			want: []string{
+				"web.listen (file {dir}/config.yaml): must be a host and port, such as 127.0.0.1:8080",
+				"web.base_url (file {dir}/config.yaml): must be an https or http URL, such as https://trueup.example.com",
+				`web.theme (file {dir}/config.yaml): unknown theme "solarized": use light, dark or netbox`,
+			},
+		},
+		{
+			name: "timeouts and request size out of range",
+			in: input{env: []string{
+				"TRUEUP_WEB_READ_TIMEOUT=0s", "TRUEUP_WEB_WRITE_TIMEOUT=10m",
+				"TRUEUP_WEB_IDLE_TIMEOUT=1h", "TRUEUP_WEB_MAX_REQUEST_SIZE=32MiB",
+			}},
+			want: []string{
+				"web.read_timeout (env TRUEUP_WEB_READ_TIMEOUT): 0s is out of range: use 1s to 5m",
+				"web.write_timeout (env TRUEUP_WEB_WRITE_TIMEOUT): 10m is out of range: use 1s to 5m",
+				"web.idle_timeout (env TRUEUP_WEB_IDLE_TIMEOUT): 1h is out of range: use 1s to 10m",
+				"web.max_request_size (env TRUEUP_WEB_MAX_REQUEST_SIZE): 32MiB is out of range: use 1KiB to 16MiB",
+			},
+		},
+		{
+			name: "timeouts and request size that don't parse",
+			in: input{files: map[string]string{"config.yaml": `
+web:
+  read_timeout: 15
+  write_timeout: soon
+  idle_timeout: 1.5
+  max_request_size: 1MB
+`}, args: withConfig},
+			want: []string{
+				`web.read_timeout (file {dir}/config.yaml): "15" is not a duration: use a number and a unit, such as 30s or 2m`,
+				`web.write_timeout (file {dir}/config.yaml): "soon" is not a duration: use a number and a unit, such as 30s or 2m`,
+				`web.idle_timeout (file {dir}/config.yaml): "1.5" is not a duration: use a number and a unit, such as 30s or 2m`,
+				`web.max_request_size (file {dir}/config.yaml): "1MB" is not a size: use a number of bytes, or one with KiB, MiB or GiB, such as 32MiB`,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, dir, err := tt.in.load(t)
+			var cfgErr *Error
+			if !errors.As(err, &cfgErr) {
+				t.Fatalf("Load error = %v, want *Error", err)
+			}
+			var got []string
+			for _, p := range cfgErr.Problems {
+				got = append(got, expand(p.String(), dir))
+			}
+			want := expandAll(tt.want, dir)
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("problems (-want +got):\n%s", diff)
 			}
 		})
 	}

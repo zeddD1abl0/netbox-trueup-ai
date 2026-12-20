@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -33,6 +34,12 @@ type app struct {
 	// acting, in place of the operating system user (by). Only tests set
 	// it.
 	whoami func() (audit.By, error)
+
+	// listenFn, if set, opens the web server's listener. Only tests set it.
+	listenFn func(ctx context.Context, network, addr string) (net.Listener, error)
+	// shutdownTimeout, if set, overrides the web server's drain timeout.
+	// Only tests set it.
+	shutdownTimeout time.Duration
 
 	// stopApply, if set, stands for interrupts to apply: closing it stops
 	// an apply before its next write, as the first interrupt does. Only
@@ -96,7 +103,7 @@ effective settings and where each came from.`,
 	root.SetErr(a.stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	config.RegisterFlags(root.PersistentFlags())
-	root.AddCommand(newVersionCommand(), newConfigCommand(a), newNetBoxCommand(a), newPermissionsCommand(a), newSourceCommand(a), newMigrateCommand(a), newListCommand(a), newCompareCommand(a), newImportCommand(a), newFollowCommand(a), newUnlinkCommand(a), newLinksCommand(a), newPlanCommand(a), newApplyCommand(a), newRunCommand(a), newHistoryCommand(a), newAuditCommand(a))
+	root.AddCommand(newVersionCommand(), newConfigCommand(a), newNetBoxCommand(a), newPermissionsCommand(a), newSourceCommand(a), newMigrateCommand(a), newListCommand(a), newCompareCommand(a), newImportCommand(a), newFollowCommand(a), newUnlinkCommand(a), newLinksCommand(a), newPlanCommand(a), newApplyCommand(a), newRunCommand(a), newHistoryCommand(a), newAuditCommand(a), newServeCommand(a))
 	root.SetHelpCommand(newHelpCommand())
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()

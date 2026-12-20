@@ -262,3 +262,40 @@ Learned on 2026-12-04/07 while building roadmap step 22 (PR #49, plans and runs)
   survivor equivalent. Keep review rounds' mutations in `mutate.py` too, so later rounds can rerun them.
 - Also seen in step 23: the SQLite timing guard above fails under a plain `go test -race ./...` alongside other
   work, not only in integration runs; rerun `./internal/store/sqlite/` alone.
+
+Learned on 2026-12-18 while building roadmap step 28 (PR #65, web shell):
+
+- templ treats the words `for`, `if` and `switch` in text as Go statements: write `{ "for" } NetBox 4.7` in a
+  template, not `for NetBox 4.7`. templ also auto-imports `github.com/a-h/templ`; adding the import yourself
+  duplicates it in the generated file.
+- `templ generate -f` takes one file; use `templ generate -path internal/web` for a directory. Generating in a
+  temp copy without `go.mod` prints a version-check warning but works, and `make generate-check` still passes.
+- `go get github.com/a-h/templ` adds it as `// indirect` until `go mod tidy` moves it to the direct block.
+- CodeQL's `go/bad-redirect-check` wants an explicit second-character check (`next[1] != '/' && next[1] != '\\'`),
+  not only `strings.HasPrefix(next, "//")`; the alert is fixed once the check is explicit. The old PR review
+  comment stays, but the alert's `most_recent_instance.state` becomes `fixed`.
+- `http.CrossOriginProtection` compares `Origin` with `Host`; when `web.base_url` is set, add its origin with
+  `AddTrustedOrigin` so a reverse proxy that rewrites `Host` still allows same-origin form posts.
+- gosec G124 flags `http.SetCookie` even when `Secure` is conditional, and G710 flags `http.Redirect` after a
+  helper validates the target; add targeted `//nolint` comments with the reason. `contextcheck` flags templ
+  component calls and deferred recovery closures; add targeted `//nolint:contextcheck` comments. `noctx` flags
+  `httptest.NewRequest`, `net.Listen` and `http.Get` in tests; use `NewRequestWithContext`, `net.ListenConfig`
+  and `http.NewRequestWithContext`.
+- `make tools` now runs `mise install` and `npm ci`; CI's lint job runs `npm ci` before `make generate-check`.
+  `npm install` warns about esbuild's postinstall script, but the platform binary comes from the optional
+  dependency and works.
+- `web.base_url` path prefixes work by mounting routes under the path and using a catch-all `"/"` for 404s;
+  `/trueup` redirects to `/trueup/`. `safeLocalPath` must check the decoded `u.Path` for backslashes, control
+  characters and `.`/`..` segments, not only the raw `next`.
+- `render` must write 500 when a template fails, not the original status; `serve` must close the listener with a
+  defer and exit 1 when shutdown is forced. `web.idle_timeout` uses `shortDuration` so `config show` prints `1m`,
+  not `1m0s`; `cmd/netbox-trueup-ai/main_test.go`'s `config show` expectations need the new settings.
+- `serve` tests inject a listener through `app.listenFn` (which takes `ctx` first); `internal/web` tests use the
+  unexported `Config.testHandler` at `/__test` for recovery and shutdown tests. `http.ServeContent` with an ETag
+  and zero modtime handles `If-None-Match`.
+- `gh pr view`'s GraphQL call timed out once; retry. `gh api` code-scanning alerts with `state=open` is empty
+  after the fix; the PR review comment from `github-advanced-security` remains as history.
+- The GPG pinentry timed out on the CodeQL fix commit; the maintainer unlocked it and the retry signed. Keep
+  commit messages in `.cache/commit-step28*.txt` and commit with `timeout 90 git commit ...`.
+- `plans/` is untracked working material; don't commit it. The durable step 28 decisions are in
+  `docs/handoff/decisions/step28-web-shell-decisions.md`; `docs/handoff/state/step28/decisions.md` is the draft.

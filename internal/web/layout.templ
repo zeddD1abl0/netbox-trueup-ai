@@ -1,0 +1,95 @@
+package web
+
+templ layout(data layoutData) {
+	<!DOCTYPE html>
+	<html lang="en" data-theme={ data.Theme }>
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="htmx-config" content={`{"allowEval":false,"allowScriptTags":false}`}/>
+			<title>{ data.Title } — NetBox TrueUp AI</title>
+			<link rel="stylesheet" href={ data.AssetURL("app.css") }/>
+			<script src={ data.AssetURL("app.js") } defer></script>
+		</head>
+		<body>
+			<a class="skip-link" href="#main">Skip to content</a>
+			<header class="mobile-bar">
+				<button type="button" class="nav-toggle" aria-controls="sidebar" aria-expanded="false" data-nav-toggle>
+					<span aria-hidden="true">☰</span>
+					<span class="sr-only">Menu</span>
+				</button>
+				<a class="brand" href={ data.HomeURL() }>TrueUp AI</a>
+			</header>
+			<aside class="sidebar" id="sidebar">
+				<a class="brand" href={ data.HomeURL() }>
+					TrueUp AI
+					<small>{ "for" } NetBox 4.7</small>
+				</a>
+				<nav aria-label="Main">
+					for _, section := range data.Sections {
+						<div class="nav-section">
+							<h2>{ section.Title }</h2>
+							<ul>
+								for _, item := range section.Items {
+									<li>
+										if item.Disabled {
+											<span class="nav-item disabled" aria-disabled="true" title={ item.Tooltip }>{ item.Label }</span>
+										} else {
+											<a class={ "nav-item", templ.KV("active", item.Active) } href={ item.Href } aria-current={ item.Current }>{ item.Label }</a>
+										}
+									</li>
+								}
+							</ul>
+						</div>
+					}
+				</nav>
+				<div class="sidebar-bottom">
+					<form method="post" action={ data.ThemeURL() } class="theme-form">
+						<input type="hidden" name="next" value={ data.Next }/>
+						for _, theme := range data.Themes {
+							<button type="submit" name="theme" value={ theme.Value } aria-pressed={ theme.AriaPressed } class={ templ.KV("active", theme.Pressed) }>{ theme.Label }</button>
+						}
+					</form>
+					if data.SignedIn {
+						<div class="user">
+							<div class="user-name">{ data.User.Name }</div>
+							<div class="user-method">{ data.User.AuthMethod }</div>
+						</div>
+					} else {
+						<div class="user">Not signed in</div>
+					}
+				</div>
+			</aside>
+			<div class="sidebar-backdrop" data-nav-close></div>
+			<main id="main" class="main">
+				<div class="subhead">
+					<div>
+						if len(data.Breadcrumbs) > 0 {
+							<nav class="breadcrumbs" aria-label="Breadcrumb">
+								for i, crumb := range data.Breadcrumbs {
+									if i > 0 {
+										<span class="sep" aria-hidden="true">›</span>
+									}
+									if crumb.Href != "" {
+										<a href={ crumb.Href }>{ crumb.Label }</a>
+									} else {
+										<span>{ crumb.Label }</span>
+									}
+								}
+							</nav>
+						}
+						<h1>{ data.Title }</h1>
+					</div>
+					if data.Actions != nil {
+						<div class="subhead-actions">
+							@data.Actions
+						</div>
+					}
+				</div>
+				<div class="container">
+					@data.Content
+				</div>
+			</main>
+		</body>
+	</html>
+}
