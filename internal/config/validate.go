@@ -3,12 +3,14 @@ package config
 import (
 	"bytes"
 	"cmp"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -261,7 +263,7 @@ func validListenHost(host string) bool {
 
 // webBaseURL checks the URL the web UI is reached at, and warns when the UI
 // would be served over plain HTTP on a network.
-func (ld *loader) webBaseURL(r resolved, st *Settings) string {
+func (ld *loader) webBaseURL(r resolved) string {
 	base := ""
 	if r.str != "" {
 		if problem := WebBaseURLProblem(r.str); problem != "" {
@@ -278,9 +280,6 @@ func (ld *loader) webBaseURL(r resolved, st *Settings) string {
 		if u.Scheme == "http" && !isLoopback(u.Hostname()) {
 			ld.warn(r.key, fmt.Sprintf("web.base_url uses http, so the web UI and its cookies cross the network to %s unencrypted: use https", u.Host))
 		}
-	}
-	if host, _, err := net.SplitHostPort(st.Web.Listen); err == nil && !isLoopback(host) && !strings.HasPrefix(base, "https://") {
-		ld.warn("web.listen", "web.listen is not loopback and web.base_url isn't https: the web UI is served over plain HTTP until TLS is configured")
 	}
 	return base
 }
@@ -319,6 +318,128 @@ func (ld *loader) webTheme(r resolved) string {
 	default:
 		ld.problem(r.key, r.where, fmt.Sprintf("unknown theme %q: use light, dark or netbox", r.str))
 		return defaultWebTheme
+	}
+}
+
+// tlsMinVersion checks web.tls.min_version.
+func (ld *loader) tlsMinVersion(r resolved) string {
+	switch r.str {
+	case "1.2", "1.3":
+		return r.str
+	default:
+		ld.problem(r.key, r.where, fmt.Sprintf("unknown TLS version %q: use 1.2 or 1.3", r.str))
+		return defaultWebTLSMinVersion
+	}
+}
+
+// trustedProxies parses web.trusted_proxies into masked prefixes.
+func (ld *loader) trustedProxies(r resolved) []netip.Prefix {
+	if len(r.list) == 0 {
+		return nil
+	}
+	out := make([]netip.Prefix, 0, len(r.list))
+	for i, raw := range r.list {
+		key := fmt.Sprintf("%s[%d]", r.key, i)
+		p, problem := TrustedProxyPrefix(raw)
+		if problem != "" {
+			ld.problem(key, r.where, problem)
+			continue
+		}
+		out = append(out, p)
+		if p.Bits() == 0 {
+			ld.warn(key, fmt.Sprintf("%s trusts every address as a proxy: forwarded headers can be forged by any client that can reach TrueUp", raw))
+		}
+	}
+	return out
+}
+
+// TrustedProxyPrefix parses a CIDR for web.trusted_proxies, returning the
+// masked prefix or what is wrong with the value.
+func TrustedProxyPrefix(raw string) (netip.Prefix, string) {
+	p, err := netip.ParsePrefix(raw)
+	if err != nil {
+		if _, ipErr := netip.ParseAddr(raw); ipErr == nil {
+			return netip.Prefix{}, "must be a CIDR, such as 10.0.0.0/8 or 2001:db8::/32: for a single address, use /32 or /128"
+		}
+		return netip.Prefix{}, "must be an IPv4 or IPv6 CIDR, such as 10.0.0.0/8 or 2001:db8::/32"
+	}
+	if p.Addr().Is4In6() {
+		return netip.Prefix{}, "must be an IPv4 CIDR, not an IPv4-mapped IPv6 one"
+	}
+	if p.Addr().Zone() != "" {
+		return netip.Prefix{}, "must not have a zone"
+	}
+	return p.Masked(), ""
+}
+
+// validateWebTLS checks the TLS settings together, after every setting has
+// been applied: the certificate and key pair, the client CA, and the
+// warnings that depend on more than one setting.
+func (ld *loader) validateWebTLS(st *Settings) {
+	tlsCfg := &st.Web.TLS
+	enabledTainted := ld.tainted["web.tls.enabled"]
+	certTainted := ld.tainted["web.tls.cert_file"]
+	keyTainted := ld.tainted["web.tls.key_file"]
+	caTainted := ld.tainted["web.tls.client_ca_file"]
+
+	certR := ld.resolved["web.tls.cert_file"]
+	keyR := ld.resolved["web.tls.key_file"]
+	caR := ld.resolved["web.tls.client_ca_file"]
+
+	// Validate the certificate file's PEM blocks.
+	var certPEM []byte
+	if !certTainted && certR.str != "" && certR.data != nil {
+		if certs := ld.pemCertificates(certR.key, certR.where, certR.str, "a certificate file", certR.data); certs != nil {
+			certPEM = certR.data
+		}
+	}
+	// Validate the client CA file.
+	if !caTainted && caR.str != "" && caR.data != nil {
+		tlsCfg.ClientCAs = ld.pemCertificates(caR.key, caR.where, caR.str, "a client CA file", caR.data)
+	}
+	// Check the certificate and key match.
+	if certPEM != nil && !keyTainted && keyR.str != "" && keyR.data != nil {
+		cert, err := tls.X509KeyPair(certPEM, keyR.data)
+		if err != nil {
+			ld.problem(keyR.key, keyR.where, fmt.Sprintf("key file %s doesn't match certificate file %s: %v", keyR.str, certR.str, err))
+		} else {
+			tlsCfg.Cert = &cert
+		}
+	}
+
+	// The certificate and key must be set together.
+	if !certTainted && !keyTainted {
+		switch {
+		case tlsCfg.CertFile != "" && tlsCfg.KeyFile == "":
+			ld.problem("web.tls.key_file", certR.where, "is required when web.tls.cert_file is set")
+		case tlsCfg.CertFile == "" && tlsCfg.KeyFile != "":
+			ld.problem("web.tls.cert_file", keyR.where, "is required when web.tls.key_file is set")
+		}
+	}
+	// web.tls.enabled requires both the certificate and the key.
+	if !enabledTainted && tlsCfg.Enabled && !certTainted && !keyTainted && tlsCfg.CertFile == "" && tlsCfg.KeyFile == "" {
+		where := ld.resolved["web.tls.enabled"].where
+		ld.problem("web.tls.cert_file", where, "is required when web.tls.enabled is true")
+		ld.problem("web.tls.key_file", where, "is required when web.tls.enabled is true")
+	}
+	// Setting the certificate and key while TLS is off has no effect.
+	if !enabledTainted && !tlsCfg.Enabled && tlsCfg.CertFile != "" && tlsCfg.KeyFile != "" {
+		ld.warn("web.tls.cert_file", "web.tls.cert_file and web.tls.key_file have no effect while web.tls.enabled is off")
+	}
+	// mTLS needs the HTTPS listener.
+	if !caTainted && tlsCfg.ClientCAFile != "" && !enabledTainted && !tlsCfg.Enabled {
+		ld.problem("web.tls.client_ca_file", caR.where, "requires web.tls.enabled: mTLS needs the HTTPS listener")
+	}
+	// Warnings about the base URL and the listen address.
+	if !enabledTainted {
+		if tlsCfg.Enabled && !strings.HasPrefix(strings.ToLower(st.Web.BaseURL), "https://") {
+			ld.warn("web.tls.enabled", "web.tls.enabled is on but web.base_url isn't https: redirects and callbacks won't use https")
+		}
+		if !tlsCfg.Enabled {
+			if host, _, err := net.SplitHostPort(st.Web.Listen); err == nil && !isLoopback(host) && !strings.HasPrefix(strings.ToLower(st.Web.BaseURL), "https://") {
+				ld.warn("web.listen", "web.listen is not loopback and web.base_url isn't https: the web UI is served over plain HTTP until TLS is configured")
+			}
+		}
 	}
 }
 
@@ -404,33 +525,41 @@ func NetBoxTokenProblem(token string) string {
 // without a word, so the blocks it finds are counted against the lines that
 // begin one.
 func (ld *loader) caBundle(r resolved) []*x509.Certificate {
-	if r.data == nil {
+	return ld.pemCertificates(r.key, r.where, r.str, "a CA bundle", r.data)
+}
+
+// pemCertificates reads the certificates in a PEM file, reporting problems
+// with key and where. what names the file's kind in messages, such as "a CA
+// bundle". Every block must be a certificate, at least one, and no block may
+// be truncated.
+func (ld *loader) pemCertificates(key, where, path, what string, data []byte) []*x509.Certificate {
+	if data == nil {
 		return nil
 	}
 	var certs []*x509.Certificate
-	rest := r.data
+	rest := data
 	for {
 		var block *pem.Block
 		if block, rest = pem.Decode(rest); block == nil {
 			break
 		}
 		if block.Type != "CERTIFICATE" {
-			ld.problem(r.key, r.where, fmt.Sprintf("file %s holds a %q block: a CA bundle holds only certificates", r.str, block.Type))
+			ld.problem(key, where, fmt.Sprintf("file %s holds a %q block: %s holds only certificates", path, block.Type, what))
 			return nil
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
-			ld.problem(r.key, r.where, fmt.Sprintf("certificate %d in file %s can't be read: %v", len(certs)+1, r.str, err))
+			ld.problem(key, where, fmt.Sprintf("certificate %d in file %s can't be read: %v", len(certs)+1, path, err))
 			return nil
 		}
 		certs = append(certs, cert)
 	}
 	switch {
-	case pemBegins(r.data) != len(certs):
-		ld.problem(r.key, r.where, fmt.Sprintf("file %s has a PEM block that can't be read, such as one cut short", r.str))
+	case pemBegins(data) != len(certs):
+		ld.problem(key, where, fmt.Sprintf("file %s has a PEM block that can't be read, such as one cut short", path))
 		return nil
 	case len(certs) == 0:
-		ld.problem(r.key, r.where, fmt.Sprintf("file %s holds no PEM certificates", r.str))
+		ld.problem(key, where, fmt.Sprintf("file %s holds no PEM certificates", path))
 	}
 	return certs
 }

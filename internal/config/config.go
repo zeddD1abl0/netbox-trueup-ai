@@ -5,8 +5,10 @@
 package config
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"log/slog"
+	"net/netip"
 	"time"
 )
 
@@ -91,6 +93,32 @@ type Web struct {
 	// Theme is the default theme for users without a preference: light,
 	// dark or netbox.
 	Theme string
+	// TLS configures the HTTPS listener.
+	TLS WebTLS
+	// TrustedProxies are the CIDRs of reverse proxies whose
+	// X-Forwarded-For and X-Forwarded-Proto headers are trusted.
+	TrustedProxies []netip.Prefix
+}
+
+// WebTLS configures the web UI's HTTPS listener.
+type WebTLS struct {
+	// Enabled serves HTTPS directly on web.listen. Off, the UI is served
+	// over plain HTTP for an upstream reverse proxy.
+	Enabled bool
+	// CertFile is the PEM file of the certificate chain, leaf first.
+	CertFile string
+	// KeyFile is the PEM file of the private key for CertFile.
+	KeyFile string
+	// ClientCAFile is the PEM file of CA certificates that client
+	// certificates must chain to, for mTLS, or empty.
+	ClientCAFile string
+	// MinVersion is the lowest TLS version accepted: "1.2" or "1.3".
+	MinVersion string
+	// Cert is the parsed certificate chain from CertFile and KeyFile, or
+	// nil when TLS isn't configured.
+	Cert *tls.Certificate
+	// ClientCAs are the certificates read from ClientCAFile.
+	ClientCAs []*x509.Certificate
 }
 
 // Web themes.

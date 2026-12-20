@@ -226,6 +226,12 @@ web.write_timeout          default                     30s
 web.idle_timeout           default                     1m
 web.max_request_size       default                     1MiB
 web.theme                  default                     netbox
+web.tls.enabled            default                     false
+web.tls.cert_file          default                     (not set)
+web.tls.key_file           default                     (not set)
+web.tls.client_ca_file     default                     (not set)
+web.tls.min_version        default                     1.2
+web.trusted_proxies        default                     []
 sources[0].name            file                        devicetype-library
 sources[0].kind            file                        git
 sources[0].url             file                        https://github.com/netbox-community/devicetype-library.git
@@ -282,6 +288,12 @@ func TestConfigShowJSON(t *testing.T) {
 			{Key: "web.idle_timeout", Value: "1m", Origin: "default"},
 			{Key: "web.max_request_size", Value: "1MiB", Origin: "default"},
 			{Key: "web.theme", Value: "netbox", Origin: "default"},
+			{Key: "web.tls.enabled", Value: "false", Origin: "default"},
+			{Key: "web.tls.cert_file", Value: "", Origin: "default"},
+			{Key: "web.tls.key_file", Value: "", Origin: "default"},
+			{Key: "web.tls.client_ca_file", Value: "", Origin: "default"},
+			{Key: "web.tls.min_version", Value: "1.2", Origin: "default"},
+			{Key: "web.trusted_proxies", Value: []any{}, Origin: "default"},
 			{
 				Key: "sources", Origin: "file", Name: "sources",
 				Value: []any{map[string]any{
@@ -334,6 +346,12 @@ web.write_timeout         default  30s
 web.idle_timeout          default  1m
 web.max_request_size      default  1MiB
 web.theme                 default  netbox
+web.tls.enabled           default  false
+web.tls.cert_file         default  (not set)
+web.tls.key_file          default  (not set)
+web.tls.client_ca_file    default  (not set)
+web.tls.min_version       default  1.2
+web.trusted_proxies       default  []
 sources                   default  []
 `
 	if diff := cmp.Diff(want, r.stdout); diff != "" {

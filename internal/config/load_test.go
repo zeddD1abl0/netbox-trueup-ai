@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,14 +14,16 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/spf13/pflag"
 )
 
 // input describes a Load call. In args, env and expected values, {dir}
 // stands for the directory the files are written to.
 type input struct {
-	files map[string]string // file name to content, each readable only by its owner
-	links map[string]string // symbolic link name to target
+	files map[string]string      // file name to content, each readable only by its owner
+	modes map[string]os.FileMode // file name to mode; default 0o600
+	links map[string]string      // symbolic link name to target
 	args  []string
 	env   []string
 	// defaultFile is the name of the file to use as the default config file.
@@ -38,6 +41,11 @@ func (in input) load(t *testing.T) (cfg *Config, dir string, err error) {
 		}
 		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
+		}
+		if mode, ok := in.modes[name]; ok {
+			if err := os.Chmod(p, mode); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	for name, target := range in.links {
@@ -66,6 +74,18 @@ func expandAll(ss []string, dir string) []string {
 	out := make([]string, len(ss))
 	for i, s := range ss {
 		out[i] = expand(s, dir)
+	}
+	return out
+}
+
+// mergeFiles returns a copy of a with b's files added.
+func mergeFiles(a, b map[string]string) map[string]string {
+	out := make(map[string]string, len(a)+len(b))
+	for k, v := range a {
+		out[k] = v
+	}
+	for k, v := range b {
+		out[k] = v
 	}
 	return out
 }
@@ -264,6 +284,7 @@ func TestLoadSettings(t *testing.T) {
 		Web: Web{
 			Listen: "127.0.0.1:8080", ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
 			IdleTimeout: 60 * time.Second, MaxRequestSize: 1 << 20, Theme: ThemeNetBox,
+			TLS: WebTLS{MinVersion: "1.2"},
 		},
 		Sources: []Source{},
 	}
@@ -346,6 +367,7 @@ func TestLoadWebSettings(t *testing.T) {
 			want: Web{
 				Listen: "127.0.0.1:8080", ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
 				IdleTimeout: 60 * time.Second, MaxRequestSize: 1 << 20, Theme: ThemeNetBox,
+				TLS: WebTLS{MinVersion: "1.2"},
 			},
 		},
 		{
@@ -364,6 +386,7 @@ web:
 				Listen: "0.0.0.0:9090", BaseURL: "https://trueup.example.com/trueup",
 				ReadTimeout: 20 * time.Second, WriteTimeout: 40 * time.Second,
 				IdleTimeout: 90 * time.Second, MaxRequestSize: 2 << 20, Theme: ThemeDark,
+				TLS: WebTLS{MinVersion: "1.2"},
 			},
 		},
 		{
@@ -376,6 +399,7 @@ web:
 				Listen: "127.0.0.1:9091", BaseURL: "https://trueup.example.com",
 				ReadTimeout: time.Minute, WriteTimeout: 30 * time.Second,
 				IdleTimeout: 60 * time.Second, MaxRequestSize: 16 << 20, Theme: ThemeLight,
+				TLS: WebTLS{MinVersion: "1.2"},
 			},
 		},
 		{
@@ -384,6 +408,7 @@ web:
 			want: Web{
 				Listen: "0.0.0.0:8080", ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
 				IdleTimeout: 60 * time.Second, MaxRequestSize: 1 << 20, Theme: ThemeNetBox,
+				TLS: WebTLS{MinVersion: "1.2"},
 			},
 			warnings: []Warning{{Key: "web.listen", Message: "web.listen is not loopback and web.base_url isn't https: the web UI is served over plain HTTP until TLS is configured"}},
 		},
@@ -394,6 +419,7 @@ web:
 				Listen: "127.0.0.1:8080", BaseURL: "http://trueup.example.com",
 				ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
 				IdleTimeout: 60 * time.Second, MaxRequestSize: 1 << 20, Theme: ThemeNetBox,
+				TLS: WebTLS{MinVersion: "1.2"},
 			},
 			warnings: []Warning{{Key: "web.base_url", Message: "web.base_url uses http, so the web UI and its cookies cross the network to trueup.example.com unencrypted: use https"}},
 		},
@@ -465,6 +491,424 @@ web:
 				`web.idle_timeout (file {dir}/config.yaml): "1.5" is not a duration: use a number and a unit, such as 30s or 2m`,
 				`web.max_request_size (file {dir}/config.yaml): "1MB" is not a size: use a number of bytes, or one with KiB, MiB or GiB, such as 32MiB`,
 			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, dir, err := tt.in.load(t)
+			var cfgErr *Error
+			if !errors.As(err, &cfgErr) {
+				t.Fatalf("Load error = %v, want *Error", err)
+			}
+			var got []string
+			for _, p := range cfgErr.Problems {
+				got = append(got, expand(p.String(), dir))
+			}
+			want := expandAll(tt.want, dir)
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("problems (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestLoadWebTLSSettings(t *testing.T) {
+	t.Parallel()
+
+	certPEM, keyPEM := testKeyPairPEM(t)
+	caPEM := testCertPEM(t)
+	files := map[string]string{
+		"cert.pem": string(certPEM),
+		"key.pem":  string(keyPEM),
+		"ca.pem":   string(caPEM),
+	}
+	base := Web{
+		Listen: "127.0.0.1:8080", ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
+		IdleTimeout: 60 * time.Second, MaxRequestSize: 1 << 20, Theme: ThemeNetBox,
+		TLS: WebTLS{MinVersion: "1.2"},
+	}
+	tests := []struct {
+		name          string
+		in            input
+		want          Web
+		wantCert      bool
+		wantClientCAs int
+		warnings      []Warning
+	}{
+		{
+			name: "defaults",
+			want: base,
+		},
+		{
+			name: "TLS in the file",
+			in: input{
+				files: mergeFiles(files, map[string]string{"config.yaml": `
+web:
+  base_url: https://trueup.example.com
+  tls:
+    enabled: true
+    cert_file: cert.pem
+    key_file: key.pem
+    client_ca_file: ca.pem
+    min_version: 1.3
+  trusted_proxies:
+    - 10.0.0.0/8
+    - 2001:db8::/32
+`}),
+				args: withConfig,
+			},
+			want: Web{
+				Listen: "127.0.0.1:8080", BaseURL: "https://trueup.example.com",
+				ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
+				IdleTimeout: 60 * time.Second, MaxRequestSize: 1 << 20, Theme: ThemeNetBox,
+				TLS: WebTLS{
+					Enabled: true, CertFile: "{dir}/cert.pem", KeyFile: "{dir}/key.pem",
+					ClientCAFile: "{dir}/ca.pem", MinVersion: "1.3",
+				},
+				TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("2001:db8::/32")},
+			},
+			wantCert: true, wantClientCAs: 1,
+		},
+		{
+			name: "TLS in flags and trusted proxies in the environment",
+			in: input{
+				files: files,
+				args: []string{
+					"--web-base-url", "https://trueup.example.com",
+					"--web-tls-enabled",
+					"--web-tls-cert-file", "{dir}/cert.pem",
+					"--web-tls-key-file", "{dir}/key.pem",
+					"--web-tls-client-ca-file", "{dir}/ca.pem",
+					"--web-tls-min-version", "1.3",
+				},
+				env: []string{"TRUEUP_WEB_TRUSTED_PROXIES=10.0.0.0/8, 2001:db8::/32"},
+			},
+			want: Web{
+				Listen: "127.0.0.1:8080", BaseURL: "https://trueup.example.com",
+				ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
+				IdleTimeout: 60 * time.Second, MaxRequestSize: 1 << 20, Theme: ThemeNetBox,
+				TLS: WebTLS{
+					Enabled: true, CertFile: "{dir}/cert.pem", KeyFile: "{dir}/key.pem",
+					ClientCAFile: "{dir}/ca.pem", MinVersion: "1.3",
+				},
+				TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("2001:db8::/32")},
+			},
+			wantCert: true, wantClientCAs: 1,
+		},
+		{
+			name: "TLS enabled with a non-https base URL warns",
+			in: input{
+				files: mergeFiles(files, map[string]string{"config.yaml": `
+web:
+  tls:
+    enabled: true
+    cert_file: cert.pem
+    key_file: key.pem
+`}),
+				args: withConfig,
+			},
+			want: func() Web {
+				w := base
+				w.TLS.Enabled = true
+				w.TLS.CertFile = "{dir}/cert.pem"
+				w.TLS.KeyFile = "{dir}/key.pem"
+				return w
+			}(),
+			wantCert: true,
+			warnings: []Warning{{Key: "web.tls.enabled", Message: "web.tls.enabled is on but web.base_url isn't https: redirects and callbacks won't use https"}},
+		},
+		{
+			name: "certificate and key set while TLS is off warns",
+			in: input{
+				files: mergeFiles(files, map[string]string{"config.yaml": `
+web:
+  tls:
+    cert_file: cert.pem
+    key_file: key.pem
+`}),
+				args: withConfig,
+			},
+			want: func() Web {
+				w := base
+				w.TLS.CertFile = "{dir}/cert.pem"
+				w.TLS.KeyFile = "{dir}/key.pem"
+				return w
+			}(),
+			wantCert: true,
+			warnings: []Warning{{Key: "web.tls.cert_file", Message: "web.tls.cert_file and web.tls.key_file have no effect while web.tls.enabled is off"}},
+		},
+		{
+			name: "a world-readable key file warns",
+			in: input{
+				files: mergeFiles(files, map[string]string{"config.yaml": `
+web:
+  base_url: https://trueup.example.com
+  tls:
+    enabled: true
+    cert_file: cert.pem
+    key_file: key.pem
+`}),
+				modes: map[string]os.FileMode{"key.pem": 0o644},
+				args:  withConfig,
+			},
+			want: func() Web {
+				w := base
+				w.BaseURL = "https://trueup.example.com"
+				w.TLS.Enabled = true
+				w.TLS.CertFile = "{dir}/cert.pem"
+				w.TLS.KeyFile = "{dir}/key.pem"
+				return w
+			}(),
+			wantCert: true,
+			warnings: []Warning{{Key: "web.tls.key_file", Message: "key file {dir}/key.pem can be read by every user on this host: remove read access for others, with chmod o-r or the mode of a Kubernetes or Docker secret mount"}},
+		},
+		{
+			name: "a non-loopback listen with TLS enabled doesn't warn about plain HTTP",
+			in: input{
+				files: mergeFiles(files, map[string]string{"config.yaml": `
+web:
+  listen: 0.0.0.0:8080
+  tls:
+    enabled: true
+    cert_file: cert.pem
+    key_file: key.pem
+`}),
+				args: withConfig,
+			},
+			want: func() Web {
+				w := base
+				w.Listen = "0.0.0.0:8080"
+				w.TLS.Enabled = true
+				w.TLS.CertFile = "{dir}/cert.pem"
+				w.TLS.KeyFile = "{dir}/key.pem"
+				return w
+			}(),
+			wantCert: true,
+			warnings: []Warning{{Key: "web.tls.enabled", Message: "web.tls.enabled is on but web.base_url isn't https: redirects and callbacks won't use https"}},
+		},
+		{
+			name: "a trusted proxy of every address warns",
+			in: input{
+				files: map[string]string{"config.yaml": "web:\n  trusted_proxies: [0.0.0.0/0]\n"},
+				args:  withConfig,
+			},
+			want: func() Web {
+				w := base
+				w.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
+				return w
+			}(),
+			warnings: []Warning{{Key: "web.trusted_proxies[0]", Message: "0.0.0.0/0 trusts every address as a proxy: forwarded headers can be forged by any client that can reach TrueUp"}},
+		},
+		{
+			name: "trusted proxies normalize to the masked network",
+			in: input{
+				files: map[string]string{"config.yaml": "web:\n  trusted_proxies: [10.1.2.3/8]\n"},
+				args:  withConfig,
+			},
+			want: func() Web {
+				w := base
+				w.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+				return w
+			}(),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if tt.name == "a world-readable key file warns" && runtime.GOOS == "windows" {
+				t.Skip("mode bits don't describe Windows ACLs")
+			}
+			cfg, dir, err := tt.in.load(t)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			got := cfg.Settings.Web
+			if (got.TLS.Cert != nil) != tt.wantCert {
+				t.Errorf("Cert set = %v, want %v", got.TLS.Cert != nil, tt.wantCert)
+			}
+			if len(got.TLS.ClientCAs) != tt.wantClientCAs {
+				t.Errorf("ClientCAs = %d, want %d", len(got.TLS.ClientCAs), tt.wantClientCAs)
+			}
+			got.TLS.Cert = nil
+			got.TLS.ClientCAs = nil
+			want := tt.want
+			want.TLS.CertFile = expand(want.TLS.CertFile, dir)
+			want.TLS.KeyFile = expand(want.TLS.KeyFile, dir)
+			want.TLS.ClientCAFile = expand(want.TLS.ClientCAFile, dir)
+			if diff := cmp.Diff(want, got, cmpopts.EquateComparable(netip.Prefix{})); diff != "" {
+				t.Errorf("Web settings (-want +got):\n%s", diff)
+			}
+			var wantWarnings []Warning
+			for _, w := range tt.warnings {
+				wantWarnings = append(wantWarnings, Warning{Key: w.Key, Message: expand(w.Message, dir)})
+			}
+			if diff := cmp.Diff(wantWarnings, cfg.Warnings); diff != "" {
+				t.Errorf("warnings (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestLoadWebTLSProblems(t *testing.T) {
+	t.Parallel()
+
+	certPEM, keyPEM := testKeyPairPEM(t)
+	_, otherKeyPEM := testKeyPairPEM(t)
+	caPEM := testCertPEM(t)
+	files := map[string]string{
+		"cert.pem":      string(certPEM),
+		"key.pem":       string(keyPEM),
+		"other-key.pem": string(otherKeyPEM),
+		"ca.pem":        string(caPEM),
+	}
+	tests := []struct {
+		name string
+		in   input
+		want []string
+	}{
+		{
+			name: "TLS enabled without certificate or key",
+			in: input{
+				files: map[string]string{"config.yaml": "web:\n  tls:\n    enabled: true\n"},
+				args:  withConfig,
+			},
+			want: []string{
+				"web.tls.cert_file (file {dir}/config.yaml): is required when web.tls.enabled is true",
+				"web.tls.key_file (file {dir}/config.yaml): is required when web.tls.enabled is true",
+			},
+		},
+		{
+			name: "certificate without key",
+			in: input{
+				files: mergeFiles(files, map[string]string{"config.yaml": "web:\n  tls:\n    cert_file: cert.pem\n"}),
+				args:  withConfig,
+			},
+			want: []string{"web.tls.key_file (file {dir}/config.yaml): is required when web.tls.cert_file is set"},
+		},
+		{
+			name: "key without certificate",
+			in: input{
+				files: mergeFiles(files, map[string]string{"config.yaml": "web:\n  tls:\n    key_file: key.pem\n"}),
+				args:  withConfig,
+			},
+			want: []string{"web.tls.cert_file (file {dir}/config.yaml): is required when web.tls.key_file is set"},
+		},
+		{
+			name: "certificate and key don't match",
+			in: input{
+				files: mergeFiles(files, map[string]string{"config.yaml": `
+web:
+  tls:
+    enabled: true
+    cert_file: cert.pem
+    key_file: other-key.pem
+`}),
+				args: withConfig,
+			},
+			want: []string{"web.tls.key_file (file {dir}/config.yaml): key file {dir}/other-key.pem doesn't match certificate file {dir}/cert.pem: tls: private key does not match public key"},
+		},
+		{
+			name: "client CA without TLS",
+			in: input{
+				files: mergeFiles(files, map[string]string{"config.yaml": "web:\n  tls:\n    client_ca_file: ca.pem\n"}),
+				args:  withConfig,
+			},
+			want: []string{"web.tls.client_ca_file (file {dir}/config.yaml): requires web.tls.enabled: mTLS needs the HTTPS listener"},
+		},
+		{
+			name: "unknown minimum version",
+			in: input{
+				files: map[string]string{"config.yaml": "web:\n  tls:\n    min_version: \"1.1\"\n"},
+				args:  withConfig,
+			},
+			want: []string{`web.tls.min_version (file {dir}/config.yaml): unknown TLS version "1.1": use 1.2 or 1.3`},
+		},
+		{
+			name: "invalid trusted proxy CIDRs",
+			in: input{
+				files: map[string]string{"config.yaml": "web:\n  trusted_proxies: [10.0.0.0/33, 10.0.0.1, '::ffff:10.0.0.0/104', not-a-cidr]\n"},
+				args:  withConfig,
+			},
+			want: []string{
+				"web.trusted_proxies[0] (file {dir}/config.yaml): must be an IPv4 or IPv6 CIDR, such as 10.0.0.0/8 or 2001:db8::/32",
+				"web.trusted_proxies[1] (file {dir}/config.yaml): must be a CIDR, such as 10.0.0.0/8 or 2001:db8::/32: for a single address, use /32 or /128",
+				"web.trusted_proxies[2] (file {dir}/config.yaml): must be an IPv4 CIDR, not an IPv4-mapped IPv6 one",
+				"web.trusted_proxies[3] (file {dir}/config.yaml): must be an IPv4 or IPv6 CIDR, such as 10.0.0.0/8 or 2001:db8::/32",
+			},
+		},
+		{
+			name: "trusted proxies as a string in the file",
+			in: input{
+				files: map[string]string{"config.yaml": "web:\n  trusted_proxies: 10.0.0.0/8\n"},
+				args:  withConfig,
+			},
+			want: []string{"web.trusted_proxies (file {dir}/config.yaml): must be a list of strings"},
+		},
+		{
+			name: "trusted proxies with a non-string item",
+			in: input{
+				files: map[string]string{"config.yaml": "web:\n  trusted_proxies: [10.0.0.0/8, 1]\n"},
+				args:  withConfig,
+			},
+			want: []string{"web.trusted_proxies[1] (file {dir}/config.yaml): must be a string"},
+		},
+		{
+			name: "trusted proxies with an empty item in the environment",
+			in:   input{env: []string{"TRUEUP_WEB_TRUSTED_PROXIES=10.0.0.0/8,,192.168.0.0/16"}},
+			want: []string{"web.trusted_proxies (env TRUEUP_WEB_TRUSTED_PROXIES): must be a comma-separated list with no empty items"},
+		},
+		{
+			name: "unreadable certificate file",
+			in: input{
+				files: mergeFiles(files, map[string]string{"config.yaml": `
+web:
+  tls:
+    enabled: true
+    cert_file: missing.pem
+    key_file: key.pem
+`}),
+				args: withConfig,
+			},
+			want: []string{"web.tls.cert_file (file {dir}/config.yaml): read file: open {dir}/missing.pem: no such file or directory"},
+		},
+		{
+			name: "malformed certificate file",
+			in: input{
+				files: mergeFiles(files, map[string]string{
+					"config.yaml": "web:\n  tls:\n    enabled: true\n    cert_file: bad.pem\n    key_file: key.pem\n",
+					"bad.pem":     "not a certificate\n",
+				}),
+				args: withConfig,
+			},
+			want: []string{"web.tls.cert_file (file {dir}/config.yaml): file {dir}/bad.pem holds no PEM certificates"},
+		},
+		{
+			name: "malformed client CA file",
+			in: input{
+				files: mergeFiles(files, map[string]string{
+					"config.yaml": "web:\n  tls:\n    enabled: true\n    cert_file: cert.pem\n    key_file: key.pem\n    client_ca_file: bad-ca.pem\n",
+					"bad-ca.pem":  "not a certificate\n",
+				}),
+				args: withConfig,
+			},
+			want: []string{"web.tls.client_ca_file (file {dir}/config.yaml): file {dir}/bad-ca.pem holds no PEM certificates"},
+		},
+		{
+			name: "certificate file holding a key",
+			in: input{
+				files: mergeFiles(files, map[string]string{"config.yaml": "web:\n  tls:\n    enabled: true\n    cert_file: key.pem\n    key_file: key.pem\n"}),
+				args:  withConfig,
+			},
+			want: []string{`web.tls.cert_file (file {dir}/config.yaml): file {dir}/key.pem holds a "EC PRIVATE KEY" block: a certificate file holds only certificates`},
+		},
+		{
+			name: "client CA file holding a key",
+			in: input{
+				files: mergeFiles(files, map[string]string{"config.yaml": "web:\n  tls:\n    enabled: true\n    cert_file: cert.pem\n    key_file: key.pem\n    client_ca_file: key.pem\n"}),
+				args:  withConfig,
+			},
+			want: []string{`web.tls.client_ca_file (file {dir}/config.yaml): file {dir}/key.pem holds a "EC PRIVATE KEY" block: a client CA file holds only certificates`},
 		},
 	}
 	for _, tt := range tests {

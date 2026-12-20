@@ -137,6 +137,8 @@ func writeShowText(w io.Writer, cfg *config.Config) error {
 					add(key, f[1])
 				}
 			}
+		case []string:
+			add(e.Key, list(v))
 		case string:
 			if e.File != "" {
 				v += " (read from " + e.File + ")"
