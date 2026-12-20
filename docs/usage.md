@@ -42,10 +42,37 @@ netbox-trueup-ai serve
 `serve` opens and migrates the database, listens on `web.listen` (by default `127.0.0.1:8080`), and serves the web UI's shell: the setup page, `/healthz`, the theme switcher and the embedded JavaScript and CSS. Sign-in and the data pages arrive in later steps; until then `/` explains how to create the first administrator with `netbox-trueup-ai user create --admin`.
 
 - **Themes.** The sidebar switches between the built-in `netbox` (default), `light` and `dark` themes. The choice is kept in the `trueup_theme` cookie for unauthenticated pages, and from step 30 in the signed-in user's preference. `web.theme` sets the default.
-- **Security.** The server sends a strict Content Security Policy with no inline scripts or styles, cross-origin protection on state-changing requests, a request body limit (`web.max_request_size`), rate limits and security headers. HTTPS, mTLS and trusted proxies arrive in step 29; keep the default loopback address or put the server behind a reverse proxy until then.
+- **HTTPS and mTLS.** By default `serve` listens with plain HTTP for an upstream reverse proxy. With `web.tls.enabled`, it listens with HTTPS directly, using `web.tls.cert_file` and `web.tls.key_file`; `web.tls.min_version` sets the lowest TLS version (`1.2` by default, or `1.3`). With `web.tls.client_ca_file`, clients must present a certificate signed by one of the CAs in that file (mTLS). Certificates, keys and the client CA are read and checked when settings load, so a bad file is a configuration error (exit 3); rotating them needs a restart. There is no way to turn off certificate verification.
+- **Trusted proxies.** `web.trusted_proxies` lists the CIDRs of reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted. Headers from any other address are ignored. `X-Forwarded-For` is walked from right to left, skipping trusted addresses; the first untrusted address is the client, or the leftmost if all are trusted. A malformed header is ignored and the connection's address is used. `X-Forwarded-Proto` is trusted only from a trusted proxy, and only `http` or `https` is accepted. `X-Forwarded-Host`, `Forwarded` and `X-Real-IP` are never trusted; redirects use `web.base_url` or relative paths. The resolved client address is used for logging, rate limiting and, from step 30, audit events.
+- **HSTS and cookies.** When `web.base_url` is `https` or the resolved scheme is `https`, responses carry `Strict-Transport-Security: max-age=31536000`, cookies are `Secure`, and the Content Security Policy includes `upgrade-insecure-requests`. HSTS is never sent on plain HTTP with no trusted HTTPS scheme.
+- **Security.** The server sends a strict Content Security Policy with no inline scripts or styles, cross-origin protection on state-changing requests, a request body limit (`web.max_request_size`), rate limits and security headers.
 - **Health.** `GET /healthz` returns `200` and `ok` without authentication or touching the database.
 - **Shutdown.** On SIGINT or SIGTERM, `serve` stops accepting requests, drains active ones for up to 15 seconds, stops the job worker (step 37), closes the database, and logs each step. It exits 0 on a clean shutdown, 1 on a listen, serve or close error, and 3 for a configuration problem.
-- **Settings.** `web.listen`, `web.base_url`, `web.read_timeout`, `web.write_timeout`, `web.idle_timeout`, `web.max_request_size` and `web.theme` are described in [configuration.md](configuration.md#web-ui).
+- **Settings.** `web.listen`, `web.base_url`, `web.read_timeout`, `web.write_timeout`, `web.idle_timeout`, `web.max_request_size`, `web.theme`, `web.tls.*` and `web.trusted_proxies` are described in [configuration.md](configuration.md#web-ui).
+
+### Kubernetes with a proxy and mTLS
+
+A common deployment puts an Ingress or reverse proxy in front of TrueUp. The proxy terminates TLS for users, forwards to TrueUp, and may authenticate to TrueUp with a client certificate:
+
+```yaml
+web:
+  listen: 0.0.0.0:8080
+  base_url: https://trueup.example.com
+  trusted_proxies:
+    - 10.244.0.0/16        # the proxy's pod CIDR
+  tls:
+    enabled: true
+    cert_file: /etc/trueup/tls/server.crt
+    key_file: /etc/trueup/tls/server.key
+    client_ca_file: /etc/trueup/tls/proxy-ca.crt
+    min_version: "1.2"
+```
+
+- Mount `server.crt`, `server.key` and `proxy-ca.crt` from Kubernetes Secrets, readable only by TrueUp's user (for example `defaultMode: 0440` with the pod's `fsGroup`). `server.crt` is the certificate the proxy trusts for TrueUp; `proxy-ca.crt` is the CA that signed the proxy's client certificate.
+- The proxy must strip any `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host` and identity headers a client sends, then set `X-Forwarded-For` and `X-Forwarded-Proto: https` itself. TrueUp trusts them only from `web.trusted_proxies`.
+- With `web.tls.enabled` off, the proxy connects over plain HTTP instead; keep `web.listen` on loopback or a private pod network, and still configure `web.trusted_proxies` and `web.base_url`.
+- For direct HTTPS without a proxy, set `web.tls.enabled` and the certificate and key, leave `web.trusted_proxies` empty, and point `web.base_url` at the HTTPS URL.
+- `web.tls.*` are process settings: restart TrueUp after rotating certificates, keys or the client CA. `web.trusted_proxies` becomes a runtime setting in step 36.
 
 ## Check NetBox and fetch the library
 
