@@ -33,6 +33,7 @@ const (
 	kindScalar       // a string, or in the config file a number, which is read as its decimal text
 	kindBool         // true or false, in any case; in the config file, a YAML boolean too
 	kindSources      // the list of sources
+	kindList         // a list of strings: a YAML list in the file, comma-separated elsewhere
 )
 
 // setting describes one declared setting.
@@ -79,6 +80,7 @@ const (
 	minWebMaxRequestSize     = 1 << 10 // 1 KiB
 	maxWebMaxRequestSize     = 16 << 20
 	defaultWebTheme          = ThemeNetBox
+	defaultWebTLSMinVersion  = "1.2"
 )
 
 // Defaults and bounds of each source's limits (docs/configuration.md).
@@ -216,7 +218,7 @@ var settings = []setting{
 	{
 		key: "web.base_url", kind: kindString, flag: true,
 		usage: "URL the web UI is reached at, such as https://trueup.example.com",
-		apply: func(ld *loader, st *Settings, r resolved) { st.Web.BaseURL = ld.webBaseURL(r, st) },
+		apply: func(ld *loader, st *Settings, r resolved) { st.Web.BaseURL = ld.webBaseURL(r) },
 	},
 	{
 		key: "web.read_timeout", kind: kindScalar, flag: true, def: defaultWebReadTimeout.String(),
@@ -250,6 +252,41 @@ var settings = []setting{
 		key: "web.theme", kind: kindString, flag: true, def: defaultWebTheme,
 		usage: "default web UI theme: light, dark or netbox",
 		apply: func(ld *loader, st *Settings, r resolved) { st.Web.Theme = ld.webTheme(r) },
+	},
+	{
+		key: "web.tls.enabled", kind: kindBool, flag: true, def: "false",
+		usage: "serve the web UI over HTTPS directly, instead of behind an upstream reverse proxy; given alone, true",
+		apply: func(_ *loader, st *Settings, r resolved) { st.Web.TLS.Enabled = r.str == "true" },
+	},
+	{
+		key: "web.tls.cert_file", kind: kindFile, flag: true,
+		usage: "PEM file of the HTTPS certificate chain, leaf first",
+		apply: func(_ *loader, st *Settings, r resolved) { st.Web.TLS.CertFile = r.str },
+	},
+	{
+		key: "web.tls.key_file", kind: kindFile, flag: true,
+		usage: "PEM file of the private key for web.tls.cert_file",
+		apply: func(ld *loader, st *Settings, r resolved) {
+			st.Web.TLS.KeyFile = r.str
+			if r.worldReadable {
+				ld.warn(r.key, fmt.Sprintf("key file %s can be read by every user on this host: remove read access for others, with chmod o-r or the mode of a Kubernetes or Docker secret mount", r.str))
+			}
+		},
+	},
+	{
+		key: "web.tls.client_ca_file", kind: kindFile, flag: true,
+		usage: "PEM file of CA certificates that client certificates must chain to, for mTLS",
+		apply: func(_ *loader, st *Settings, r resolved) { st.Web.TLS.ClientCAFile = r.str },
+	},
+	{
+		key: "web.tls.min_version", kind: kindScalar, flag: true, def: defaultWebTLSMinVersion,
+		usage: "lowest TLS version the HTTPS listener accepts: 1.2 or 1.3",
+		apply: func(ld *loader, st *Settings, r resolved) { st.Web.TLS.MinVersion = ld.tlsMinVersion(r) },
+	},
+	{
+		key: "web.trusted_proxies", kind: kindList, flag: true,
+		usage: "comma-separated CIDRs of reverse proxies whose X-Forwarded-For and X-Forwarded-Proto headers are trusted",
+		apply: func(ld *loader, st *Settings, r resolved) { st.Web.TrustedProxies = ld.trustedProxies(r) },
 	},
 	{
 		key: "sources", kind: kindSources,
@@ -298,6 +335,8 @@ func (r keyRef) want() string {
 		return "a string"
 	case r.setting.kind == kindSources:
 		return "a list of sources"
+	case r.setting.kind == kindList:
+		return "a list of strings"
 	case r.setting.kind == kindScalar:
 		return "a string or a number"
 	case r.setting.kind == kindBool:

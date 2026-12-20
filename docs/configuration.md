@@ -107,17 +107,43 @@ A setting's environment variable is `TRUEUP_` followed by its key in upper case,
 | `web.idle_timeout` | `TRUEUP_WEB_IDLE_TIMEOUT` | `--web-idle-timeout` | `1m` | How long an idle keep-alive connection stays open, from `1s` to `10m`. |
 | `web.max_request_size` | `TRUEUP_WEB_MAX_REQUEST_SIZE` | `--web-max-request-size` | `1MiB` | The most TrueUp reads of a web request body: a number of bytes, or one with `KiB`, `MiB` or `GiB`, from `1KiB` to `16MiB`. A larger body gets a 413. |
 | `web.theme` | `TRUEUP_WEB_THEME` | `--web-theme` | `netbox` | The default web UI theme: `light`, `dark` or `netbox`. A signed-in user's preference (step 30) and the `trueup_theme` cookie override it. |
+| `web.tls.enabled` | `TRUEUP_WEB_TLS_ENABLED` | `--web-tls-enabled` | `false` | Whether `serve` listens with HTTPS directly, instead of behind an upstream reverse proxy. Given alone, true. Requires `web.tls.cert_file` and `web.tls.key_file`. |
+| `web.tls.cert_file` | `TRUEUP_WEB_TLS_CERT_FILE` | `--web-tls-cert-file` | not set | A PEM file of the HTTPS certificate chain, leaf first. Read when settings load; relative paths in the config file are relative to the file's directory. |
+| `web.tls.key_file` | `TRUEUP_WEB_TLS_KEY_FILE` | `--web-tls-key-file` | not set | A PEM file of the unencrypted private key matching `web.tls.cert_file`. Read when settings load; a warning when every user on the host can read it. |
+| `web.tls.client_ca_file` | `TRUEUP_WEB_TLS_CLIENT_CA_FILE` | `--web-tls-client-ca-file` | not set | A PEM file of CA certificates that client certificates must chain to, for mTLS. Requires `web.tls.enabled`. |
+| `web.tls.min_version` | `TRUEUP_WEB_TLS_MIN_VERSION` | `--web-tls-min-version` | `1.2` | The lowest TLS version the HTTPS listener accepts: `1.2` or `1.3`. |
+| `web.trusted_proxies` | `TRUEUP_WEB_TRUSTED_PROXIES` | `--web-trusted-proxies` | none | IPv4 or IPv6 CIDRs of reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted. A YAML list in the config file; comma-separated in the environment and flag. A bare IP is an error; use `/32` or `/128`. Warns when `0.0.0.0/0` or `::/0` is included. |
 | `sources` | `TRUEUP_SOURCES`, as JSON | none | none | The sources to read definitions from. See below. |
 
 ### Web UI
 
-`netbox-trueup-ai serve` serves the web UI on `web.listen`. `web.listen`, the three timeouts and `web.max_request_size` are process settings: they can only be declared, and changing them needs a restart. `web.base_url` and `web.theme` are runtime settings in step 36; until then they are declared settings too.
+`netbox-trueup-ai serve` serves the web UI on `web.listen`. `web.listen`, the three timeouts, `web.max_request_size` and `web.tls.*` are process settings: they can only be declared, and changing them needs a restart. `web.base_url`, `web.theme` and `web.trusted_proxies` are runtime settings in step 36; until then they are declared settings too.
 
-- **`web.base_url`** is the URL people reach the UI at. Redirects use it, never the `Host` header; cookies are `Secure` when it is `https`; and OIDC and SAML callbacks will be built from it. It is required when OIDC or SAML is configured. An optional path prefix, such as `https://example.com/trueup`, mounts every route under that path. When it isn't set, redirects are relative and cookies aren't `Secure` until step 29 resolves the request scheme.
+- **`web.base_url`** is the URL people reach the UI at. Redirects use it, never the `Host` header; HSTS, `Secure` cookies and the Content Security Policy's `upgrade-insecure-requests` follow it and the resolved request scheme; and OIDC and SAML callbacks will be built from it. It is required when OIDC or SAML is configured. An optional path prefix, such as `https://example.com/trueup`, mounts every route under that path. When it isn't set, redirects are relative, and HSTS and `Secure` cookies follow the resolved scheme: `https` when the connection is TLS or a trusted proxy sends `X-Forwarded-Proto: https`.
 - **`web.theme`** is the default theme for people without a preference. The three built-in themes are `netbox` (the default, Style A's light content with a dark sidebar), `light` and `dark`. A signed-in user's preference (step 30) and the `trueup_theme` cookie override it; the sidebar's theme switcher sets the cookie.
-- **Security.** The server sends a strict Content Security Policy with no inline scripts or styles, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `Permissions-Policy`, `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy`. State-changing requests are protected by `net/http`'s cross-origin protection, bodies are capped at `web.max_request_size`, and `/theme` is rate limited. HTTPS, mTLS and trusted proxies arrive in step 29.
+- **HTTPS and mTLS.** By default `serve` listens with plain HTTP on `web.listen` for an upstream reverse proxy. With `web.tls.enabled`, it listens with HTTPS directly, using `web.tls.cert_file` and `web.tls.key_file`; `web.tls.min_version` sets the lowest TLS version (`1.2` by default, or `1.3`). With `web.tls.client_ca_file`, clients must present a certificate signed by one of the CAs in that file (mTLS), which suits a proxy authenticating to TrueUp. Certificates, keys and the client CA are read and checked when settings load, so a bad file is a configuration error (exit 3); rotating them needs a restart. There is no way to turn off certificate verification.
+- **Trusted proxies.** `web.trusted_proxies` lists the CIDRs of reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted. Headers from any other address are ignored. `X-Forwarded-For` is walked from right to left, skipping trusted addresses; the first untrusted address is the client, or the leftmost if all are trusted. A malformed header is ignored and the connection's address is used. `X-Forwarded-Proto` is trusted only from a trusted proxy, and only `http` or `https` is accepted. `X-Forwarded-Host`, `Forwarded` and `X-Real-IP` are never trusted; redirects use `web.base_url` or relative paths. The resolved client address is used for logging, rate limiting and, from step 30, audit events.
+- **Security.** The server sends a strict Content Security Policy with no inline scripts or styles, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `Permissions-Policy`, `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy`. When `web.base_url` is `https` or the resolved scheme is `https`, responses also carry `Strict-Transport-Security: max-age=31536000`, cookies are `Secure`, and the Content Security Policy includes `upgrade-insecure-requests`. State-changing requests are protected by `net/http`'s cross-origin protection, bodies are capped at `web.max_request_size`, and `/theme` is rate limited.
 - **`/healthz`** answers `GET` with `200` and `ok`, without authentication or touching the database. It is a liveness probe.
 - **Shutdown.** On SIGINT or SIGTERM, `serve` stops accepting requests, drains active ones for up to 15 seconds, stops the job worker (step 37), closes the database, and logs each step. It exits 0 on a clean shutdown, 1 on a listen, serve or close error, and 3 for a configuration problem.
+
+For example, behind a reverse proxy that terminates TLS and forwards to TrueUp over mTLS:
+
+```yaml
+web:
+  listen: 127.0.0.1:8080
+  base_url: https://trueup.example.com
+  trusted_proxies:
+    - 10.0.0.0/8
+  tls:
+    enabled: true
+    cert_file: /etc/netbox-trueup-ai/tls/server.crt
+    key_file: /etc/netbox-trueup-ai/tls/server.key
+    client_ca_file: /etc/netbox-trueup-ai/tls/proxy-ca.crt
+    min_version: "1.2"
+```
+
+With `web.tls.enabled` off, omit the `tls` section and let the proxy connect over plain HTTP on loopback.
 
 ### Sources
 

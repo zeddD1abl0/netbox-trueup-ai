@@ -51,7 +51,7 @@ func Load(ctx context.Context, in Input) (*Config, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	ld := &loader{tainted: map[string]bool{}}
+	ld := &loader{tainted: map[string]bool{}, resolved: map[string]resolved{}}
 	file := ld.configFile(ctx, in)
 	// Lowest precedence first. Runtime settings stored in the database will
 	// be read as a layer between the defaults and the file (ADR 0012). The
@@ -82,6 +82,9 @@ type loader struct {
 	// tainted holds the settings that already have a problem in some layer.
 	// They aren't validated, so that one mistake isn't reported twice.
 	tainted map[string]bool
+	// resolved holds each setting's winning value, for checks that need
+	// more than one setting.
+	resolved map[string]resolved
 }
 
 func (ld *loader) problem(key, where, msg string) {
@@ -511,6 +514,16 @@ func (ld *loader) set(l *layer, key string, raw any, name, base string) {
 			return
 		}
 		v = str
+	case kindList:
+		if str, ok := raw.(string); ok && str == "" {
+			return // an empty string counts as unset
+		}
+		list, ok := ld.decodeList(key, raw, l.where(name), l.origin == OriginFile)
+		if !ok {
+			ld.tainted[s.key] = true
+			return
+		}
+		v = list
 	case kindSources:
 		list, ok := ld.decodeSources(raw, l.where(name))
 		if !ok {
@@ -578,6 +591,44 @@ func absPath(p, base string) (string, error) {
 		return "", fmt.Errorf("resolve relative path %s: %w", p, err)
 	}
 	return abs, nil
+}
+
+// decodeList reads a list of strings: a YAML list in the config file, or a
+// comma-separated string from the environment or a flag.
+func (ld *loader) decodeList(key string, raw any, where string, fromFile bool) ([]string, bool) {
+	if fromFile {
+		items, ok := raw.([]any)
+		if !ok {
+			ld.problem(key, where, "must be a list of strings")
+			return nil, false
+		}
+		out := make([]string, 0, len(items))
+		for i, item := range items {
+			s, ok := item.(string)
+			if !ok {
+				ld.problem(fmt.Sprintf("%s[%d]", key, i), where, "must be a string")
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	}
+	str, ok := raw.(string)
+	if !ok {
+		ld.problem(key, where, "must be a list of strings")
+		return nil, false
+	}
+	parts := strings.Split(str, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			ld.problem(key, where, "must be a comma-separated list with no empty items")
+			return nil, false
+		}
+		out = append(out, p)
+	}
+	return out, true
 }
 
 // decodeSources decodes the sources list from a file or the environment.
@@ -687,12 +738,14 @@ type resolved struct {
 	key    string
 	where  string // where the value came from, for messages
 	origin Origin // the layer the value came from
-	str    string // for every kind but sources
+	str    string // for every kind but sources and lists
 	// data is the content of a kindFile setting's file. It is nil if the
 	// setting isn't set, or if the file couldn't be read, which has been
 	// reported.
-	data    []byte
-	sources []Source // for sources
+	data          []byte
+	worldReadable bool     // for kindFile: every user on the host can read it
+	list          []string // for kindList
+	sources       []Source // for sources
 }
 
 // build resolves every setting to the highest layer that sets it, reads
@@ -719,8 +772,14 @@ func (ld *loader) build(ctx context.Context, layers []*layer) *Config {
 				e.Value = NewSecret(r.str).String()
 			}
 			if s.kind == kindFile && r.str != "" {
-				r.data = ld.readSettingFile(ctx, s.key, r.where, r.str)
+				r.data, r.worldReadable = ld.readSettingFile(ctx, s.key, r.where, r.str)
 			}
+		case kindList:
+			r.list, _ = v.v.([]string)
+			if r.list == nil {
+				r.list = []string{}
+			}
+			e.Value = slices.Clone(r.list)
 		case kindSources:
 			r.sources, _ = v.v.([]Source)
 			if r.sources == nil {
@@ -728,9 +787,11 @@ func (ld *loader) build(ctx context.Context, layers []*layer) *Config {
 			}
 			e.Value = cloneSources(r.sources)
 		}
+		ld.resolved[s.key] = r
 		s.apply(ld, &cfg.Settings, r)
 		cfg.entries = append(cfg.entries, e)
 	}
+	ld.validateWebTLS(&cfg.Settings)
 	return cfg
 }
 
@@ -765,14 +826,15 @@ func (ld *loader) readSecret(ctx context.Context, key, where, path string) strin
 }
 
 // readSettingFile reads the file a kindFile setting names, or returns nil if
-// it can't, having reported why.
-func (ld *loader) readSettingFile(ctx context.Context, key, where, path string) []byte {
-	data, _, err := readFile(ctx, path, maxSettingFileSize)
+// it can't, having reported why. It also reports whether every user on the
+// host can read it.
+func (ld *loader) readSettingFile(ctx context.Context, key, where, path string) ([]byte, bool) {
+	data, worldReadable, err := readFile(ctx, path, maxSettingFileSize)
 	if err != nil {
 		ld.problem(key, where, "read file: "+err.Error())
-		return nil
+		return nil, false
 	}
-	return data
+	return data, worldReadable
 }
 
 // readFile reads at most limit bytes from the file at path, and reports

@@ -70,56 +70,91 @@ func TestEveryEnvironmentVariableSetsItsSetting(t *testing.T) {
 	t.Parallel()
 
 	// A valid value for each setting. Adding a setting without one fails
-	// the test.
-	samples := map[string]string{
-		"log.level":                "debug",
-		"log.format":               "json",
-		"data_dir":                 "/srv/trueup",
-		"database.url":             "postgres://trueup@db.example.com/trueup",
-		"netbox.url":               "https://netbox.example.com",
-		"netbox.token":             exampleToken,
-		"netbox.ca_bundle":         "", // set below, to a file the test writes
-		"netbox.timeout":           "1m",
-		"netbox.max_requests":      "8",
-		"netbox.retries":           "0",
-		"netbox.max_response_size": "64MiB",
-		"netbox.branching":         "true",
-		"netbox.protect_main":      "false",
-		"netbox.manage_branches":   "true",
-		"web.listen":               "127.0.0.1:9090",
-		"web.base_url":             "https://trueup.example.com",
-		"web.read_timeout":         "20s",
-		"web.write_timeout":        "40s",
-		"web.idle_timeout":         "90s",
-		"web.max_request_size":     "2MiB",
-		"web.theme":                "dark",
-		"sources":                  `[{"name":"lib","kind":"git","url":"https://example.com/lib.git","format":"devicetype-library"}]`,
+	// the test. Some settings need another setting to be valid, such as
+	// web.tls.cert_file needing web.tls.key_file; those samples set both,
+	// and also names the other settings they set.
+	type sample struct {
+		env  []string
+		also []string
+	}
+	samples := map[string]sample{
+		"log.level":                {env: []string{"TRUEUP_LOG_LEVEL=debug"}},
+		"log.format":               {env: []string{"TRUEUP_LOG_FORMAT=json"}},
+		"data_dir":                 {env: []string{"TRUEUP_DATA_DIR=/srv/trueup"}},
+		"database.url":             {env: []string{"TRUEUP_DATABASE_URL=postgres://trueup@db.example.com/trueup"}},
+		"netbox.url":               {env: []string{"TRUEUP_NETBOX_URL=https://netbox.example.com"}},
+		"netbox.token":             {env: []string{"TRUEUP_NETBOX_TOKEN=" + exampleToken}},
+		"netbox.ca_bundle":         {}, // set below, to a file the test writes
+		"netbox.timeout":           {env: []string{"TRUEUP_NETBOX_TIMEOUT=1m"}},
+		"netbox.max_requests":      {env: []string{"TRUEUP_NETBOX_MAX_REQUESTS=8"}},
+		"netbox.retries":           {env: []string{"TRUEUP_NETBOX_RETRIES=0"}},
+		"netbox.max_response_size": {env: []string{"TRUEUP_NETBOX_MAX_RESPONSE_SIZE=64MiB"}},
+		"netbox.branching":         {env: []string{"TRUEUP_NETBOX_BRANCHING=true"}},
+		"netbox.protect_main":      {env: []string{"TRUEUP_NETBOX_PROTECT_MAIN=false"}},
+		"netbox.manage_branches":   {env: []string{"TRUEUP_NETBOX_MANAGE_BRANCHES=true"}},
+		"web.listen":               {env: []string{"TRUEUP_WEB_LISTEN=127.0.0.1:9090"}},
+		"web.base_url":             {env: []string{"TRUEUP_WEB_BASE_URL=https://trueup.example.com"}},
+		"web.read_timeout":         {env: []string{"TRUEUP_WEB_READ_TIMEOUT=20s"}},
+		"web.write_timeout":        {env: []string{"TRUEUP_WEB_WRITE_TIMEOUT=40s"}},
+		"web.idle_timeout":         {env: []string{"TRUEUP_WEB_IDLE_TIMEOUT=90s"}},
+		"web.max_request_size":     {env: []string{"TRUEUP_WEB_MAX_REQUEST_SIZE=2MiB"}},
+		"web.theme":                {env: []string{"TRUEUP_WEB_THEME=dark"}},
+		"web.tls.enabled":          {env: []string{"TRUEUP_WEB_TLS_ENABLED=false"}},
+		"web.tls.cert_file":        {}, // set below, with the key
+		"web.tls.key_file":         {}, // set below, with the certificate
+		"web.tls.client_ca_file":   {}, // set below, with TLS enabled
+		"web.tls.min_version":      {env: []string{"TRUEUP_WEB_TLS_MIN_VERSION=1.3"}},
+		"web.trusted_proxies":      {env: []string{"TRUEUP_WEB_TRUSTED_PROXIES=10.0.0.0/8,2001:db8::/32"}},
+		"sources":                  {env: []string{`TRUEUP_SOURCES=[{"name":"lib","kind":"git","url":"https://example.com/lib.git","format":"devicetype-library"}]`}},
 	}
 	for _, s := range settings {
 		t.Run(s.key, func(t *testing.T) {
 			t.Parallel()
-			sample, ok := samples[s.key]
+			smp, ok := samples[s.key]
 			if !ok {
 				t.Fatalf("no sample value for %s", s.key)
 			}
-			if s.key == "netbox.ca_bundle" {
-				sample = filepath.Join(t.TempDir(), "ca.pem")
-				if err := os.WriteFile(sample, testCertPEM(t), 0o600); err != nil {
+			dir := t.TempDir()
+			certPath, keyPath, caPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem")
+			certPEM, keyPEM := testKeyPairPEM(t)
+			for path, data := range map[string][]byte{certPath: certPEM, keyPath: keyPEM, caPath: testCertPEM(t)} {
+				if err := os.WriteFile(path, data, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			name := envName(s.key)
-			cfg, err := Load(t.Context(), Input{Environ: []string{name + "=" + sample}})
+			switch s.key {
+			case "netbox.ca_bundle":
+				smp.env = []string{"TRUEUP_NETBOX_CA_BUNDLE=" + caPath}
+			case "web.tls.cert_file":
+				smp.env = []string{"TRUEUP_WEB_TLS_CERT_FILE=" + certPath, "TRUEUP_WEB_TLS_KEY_FILE=" + keyPath}
+				smp.also = []string{"web.tls.key_file"}
+			case "web.tls.key_file":
+				smp.env = []string{"TRUEUP_WEB_TLS_KEY_FILE=" + keyPath, "TRUEUP_WEB_TLS_CERT_FILE=" + certPath}
+				smp.also = []string{"web.tls.cert_file"}
+			case "web.tls.client_ca_file":
+				smp.env = []string{
+					"TRUEUP_WEB_TLS_CLIENT_CA_FILE=" + caPath,
+					"TRUEUP_WEB_TLS_ENABLED=true",
+					"TRUEUP_WEB_TLS_CERT_FILE=" + certPath,
+					"TRUEUP_WEB_TLS_KEY_FILE=" + keyPath,
+				}
+				smp.also = []string{"web.tls.enabled", "web.tls.cert_file", "web.tls.key_file"}
+			}
+			cfg, err := Load(t.Context(), Input{Environ: smp.env})
 			if err != nil {
-				t.Fatalf("Load with %s: %v", name, err)
+				t.Fatalf("Load with %s: %v", s.key, err)
+			}
+			also := map[string]bool{}
+			for _, k := range smp.also {
+				also[k] = true
 			}
 			for _, e := range cfg.Entries() {
 				wantOrigin := OriginDefault
-				if e.Key == s.key {
+				if e.Key == s.key || also[e.Key] {
 					wantOrigin = OriginEnv
 				}
 				if e.Origin != wantOrigin {
-					t.Errorf("with %s set, %s comes from %v, want %v", name, e.Key, e.Origin, wantOrigin)
+					t.Errorf("with %s set, %s comes from %v, want %v", s.key, e.Key, e.Origin, wantOrigin)
 				}
 			}
 		})
@@ -138,7 +173,8 @@ func TestRegisterFlags(t *testing.T) {
 	// pflag lists flags sorted. Secrets have only their _file flag.
 	want := "config data-dir database-url-file log-format log-level netbox-branching netbox-ca-bundle " +
 		"netbox-manage-branches netbox-max-requests netbox-max-response-size netbox-protect-main netbox-retries netbox-timeout " +
-		"netbox-token-file netbox-url web-base-url web-idle-timeout web-listen web-max-request-size web-read-timeout web-theme web-write-timeout"
+		"netbox-token-file netbox-url web-base-url web-idle-timeout web-listen web-max-request-size web-read-timeout web-theme " +
+		"web-tls-cert-file web-tls-client-ca-file web-tls-enabled web-tls-key-file web-tls-min-version web-trusted-proxies web-write-timeout"
 	if got != want {
 		t.Errorf("flags = %q, want %q", got, want)
 	}

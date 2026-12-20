@@ -35,3 +35,4 @@ These notes record the maintainer's answers and the working rules settled while 
 | [`step25-export-permissions-decisions.md`](step25-export-permissions-decisions.md) | Export the permissions TrueUp's token needs (ADR 0043) |
 | [`step26-import-parity-decisions.md`](step26-import-parity-decisions.md) | Create device types as NetBox's own import does: uniqueness matching, allowlist, two NetBoxes |
 | [`step28-web-shell-decisions.md`](step28-web-shell-decisions.md) | Web shell: `web.*` settings, templ + esbuild, themes, CSP, sidebar, setup page, rate limits, shutdown |
+| [`step29-https-proxies-decisions.md`](step29-https-proxies-decisions.md) | HTTPS, mTLS and trusted proxies: `web.tls.*`, `web.trusted_proxies`, forwarded headers, HSTS, Secure cookies, ADR 0050 |

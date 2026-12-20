@@ -8,6 +8,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net/netip"
 	"runtime"
 	"testing"
 	"time"
@@ -34,6 +35,70 @@ func testCertPEM(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// testKeyPairPEM returns a self-signed server certificate and its private
+// key, made afresh, in PEM form.
+func testKeyPairPEM(t *testing.T) (certPEM, keyPEM []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "TrueUp test server"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"localhost"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	return certPEM, keyPEM
+}
+
+func TestTrustedProxyPrefix(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in      string
+		want    netip.Prefix
+		problem string
+	}{
+		{in: "10.0.0.0/8", want: netip.MustParsePrefix("10.0.0.0/8")},
+		{in: "10.1.2.3/8", want: netip.MustParsePrefix("10.0.0.0/8")},
+		{in: "192.168.1.1/32", want: netip.MustParsePrefix("192.168.1.1/32")},
+		{in: "2001:db8::/32", want: netip.MustParsePrefix("2001:db8::/32")},
+		{in: "2001:db8::1/128", want: netip.MustParsePrefix("2001:db8::1/128")},
+		{in: "10.0.0.1", problem: "must be a CIDR, such as 10.0.0.0/8 or 2001:db8::/32: for a single address, use /32 or /128"},
+		{in: "2001:db8::1", problem: "must be a CIDR, such as 10.0.0.0/8 or 2001:db8::/32: for a single address, use /32 or /128"},
+		{in: "::ffff:10.0.0.0/104", problem: "must be an IPv4 CIDR, not an IPv4-mapped IPv6 one"},
+		{in: "10.0.0.0/33", problem: "must be an IPv4 or IPv6 CIDR, such as 10.0.0.0/8 or 2001:db8::/32"},
+		{in: "not-a-cidr", problem: "must be an IPv4 or IPv6 CIDR, such as 10.0.0.0/8 or 2001:db8::/32"},
+		{in: "", problem: "must be an IPv4 or IPv6 CIDR, such as 10.0.0.0/8 or 2001:db8::/32"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			t.Parallel()
+			got, problem := TrustedProxyPrefix(tt.in)
+			if problem != tt.problem {
+				t.Errorf("TrustedProxyPrefix(%q) problem = %q, want %q", tt.in, problem, tt.problem)
+			}
+			if problem == "" && got != tt.want {
+				t.Errorf("TrustedProxyPrefix(%q) = %v, want %v", tt.in, got, tt.want)
+			}
+		})
+	}
 }
 
 func TestSize(t *testing.T) {

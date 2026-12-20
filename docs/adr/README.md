@@ -52,6 +52,7 @@ An architecture decision record (ADR) captures one significant decision: the pro
 | [0044](0044-keep-agent-instructions-harness-neutral.md) | Keep agent instructions harness-neutral, with thin adapters | Accepted |
 | [0045](0045-web-ui-side-navigation-and-themes.md) | Serve a NetBox-native web UI with a side navigation and built-in themes | Accepted |
 | [0046](0046-sign-in-methods-and-proxy-authentication.md) | Sign in with local accounts, OpenID Connect, SAML, trusted proxy headers or SCIM | Accepted |
+| [0050](0050-https-mtls-and-trusted-proxies.md) | Serve HTTPS directly or behind a trusted proxy, with mTLS and forwarded headers | Accepted |
 
 ## When to write one
 
