@@ -202,6 +202,72 @@ type Store interface {
 	// chooses, each with its plan and run, the latest first: by when each was
 	// started, or for one never started, when its result was recorded.
 	Writes(ctx context.Context, f WriteFilter) ([]Write, error)
+	// Users returns every account, sorted by username, each with its roles,
+	// and no password hash.
+	Users(ctx context.Context) ([]User, error)
+	// UserByName returns an account with its roles and its password hash,
+	// for verifying a sign-in. No other method returns the hash. It
+	// returns an error wrapping ErrNotFound if there is no such account.
+	UserByName(ctx context.Context, username string) (User, error)
+	// CountUsers returns how many accounts TrueUp holds, which decides
+	// whether the web UI shows its setup page.
+	CountUsers(ctx context.Context) (int, error)
+	// CreateUser records a local account with its password hash, its
+	// administrator role when asked, and the events of both
+	// (CreatedEvents), in one transaction. It fails with an error
+	// wrapping ErrInvalidUsername if the name isn't one, or an error
+	// saying so if an account of that name is recorded.
+	CreateUser(ctx context.Context, by audit.By, c UserCreate) (User, error)
+	// SetPassword gives a user a new password hash, revokes all of their
+	// sessions, and records what it revoked (PasswordChangedEvent), in one
+	// transaction. It returns how many sessions went and fails with an
+	// error wrapping ErrNotFound if there is no such account.
+	SetPassword(ctx context.Context, by audit.By, username, passwordHash string) (int, error)
+	// DisableUser disables an account, revokes all of its sessions, and
+	// records what it revoked (DisabledEvent), in one transaction; an
+	// account already disabled succeeds with nothing recorded and none
+	// revoked. It returns how many sessions went, fails with an error
+	// wrapping ErrNotFound if there is no such account, and fails with an
+	// error wrapping ErrLastAdmin, changing nothing, if it is TrueUp's
+	// only enabled administrator and allowLastAdmin is false.
+	DisableUser(ctx context.Context, by audit.By, username string, allowLastAdmin bool) (int, error)
+	// DeleteUser deletes an account, its sessions and its role grants,
+	// and records what went with them (DeletedEvent), in one transaction.
+	// It fails with an error wrapping ErrNotFound if there is no such
+	// account, and with an error wrapping ErrLastAdmin, changing nothing,
+	// if it is TrueUp's only enabled administrator and allowLastAdmin is
+	// false.
+	DeleteUser(ctx context.Context, by audit.By, username string, allowLastAdmin bool) error
+	// SignIn records a successful sign-in in one transaction: it reads the
+	// user, who must exist and not be disabled, replaces their hash when
+	// the sign-in rehashed the password, revokes the session named to
+	// rotate (RotateTokenHash), records the new session within its idle
+	// and absolute timeouts, updates when the user last signed in, and
+	// records the sign-in (an auth.signed_in event for the user, through
+	// the web, by in.AuthMethod, from in.ClientAddress). It returns the
+	// new session with its user's name, theme and roles, and fails with
+	// an error wrapping ErrNotFound if the user is gone or disabled.
+	SignIn(ctx context.Context, in SignIn) (Session, error)
+	// UseSession returns the session a cookie's token hash names, with
+	// its user's name, theme and roles, or an error wrapping ErrNotFound
+	// if there is none, it is revoked or past either expiry, or its user
+	// is disabled. When the session is live and was last seen a minute
+	// ago or longer, it records the use: its last-seen time and its idle
+	// expiry, as far as the absolute expiry allows.
+	UseSession(ctx context.Context, tokenHash string, now time.Time, idleTimeout time.Duration) (Session, error)
+	// SignOut revokes the session a cookie's token hash names, if it is
+	// live, and records it (an auth.signed_out event for its user,
+	// through the web, from clientAddress), in one transaction. A hash
+	// that names no live session revokes and records nothing.
+	SignOut(ctx context.Context, tokenHash, clientAddress string) error
+	// DeleteExpiredSessions deletes every session that is revoked or past
+	// either expiry and returns how many went; serve runs it at startup
+	// and hourly.
+	DeleteExpiredSessions(ctx context.Context, now time.Time) (int, error)
+	// SetUserTheme sets an account's theme preference, or clears it with
+	// "", so that the web UI can keep it per user. It returns an error
+	// wrapping ErrNotFound if there is no such account.
+	SetUserTheme(ctx context.Context, userID int64, theme string) error
 	// RecordEvents records audit events, all of them or none, for actions
 	// that change nothing else TrueUp records, such as a write to NetBox.
 	// It returns an error, recording nothing, if an event isn't as
