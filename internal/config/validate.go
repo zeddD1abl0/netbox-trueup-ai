@@ -321,6 +321,44 @@ func (ld *loader) webTheme(r resolved) string {
 	}
 }
 
+// cookieName checks auth.session.cookie_name.
+func (ld *loader) cookieName(r resolved) string {
+	if problem := CookieNameProblem(r.str); problem != "" {
+		ld.problem(r.key, r.where, problem)
+		return defaultAuthSessionCookieName
+	}
+	return r.str
+}
+
+// CookieNameProblem returns what is wrong with a cookie name, or "" if
+// nothing is. A cookie name must be an RFC 6265 token, short, and not the
+// name of another cookie TrueUp sets.
+func CookieNameProblem(raw string) string {
+	switch {
+	case raw == "":
+		return "must not be empty"
+	case len(raw) > 64:
+		return "must be at most 64 characters"
+	case raw == "trueup_theme":
+		return "must not be trueup_theme, which the theme uses"
+	}
+	for i := 0; i < len(raw); i++ {
+		if !isCookieTokenByte(raw[i]) {
+			return fmt.Sprintf("must be a cookie name: only letters, digits and the characters !#$%%&'*+-.^_`|~ (RFC 6265), and %q is not one", raw[i])
+		}
+	}
+	return ""
+}
+
+// isCookieTokenByte reports whether c is a token byte in RFC 6265.
+func isCookieTokenByte(c byte) bool {
+	switch {
+	case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		return true
+	}
+	return strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
+}
+
 // tlsMinVersion checks web.tls.min_version.
 func (ld *loader) tlsMinVersion(r resolved) string {
 	switch r.str {
@@ -440,6 +478,21 @@ func (ld *loader) validateWebTLS(st *Settings) {
 				ld.warn("web.listen", "web.listen is not loopback and web.base_url isn't https: the web UI is served over plain HTTP until TLS is configured")
 			}
 		}
+	}
+}
+
+// validateAuth checks the auth settings together, after every setting has
+// been applied: a session that expires when idle before its absolute limit
+// could never reach it, so the idle timeout must not exceed the absolute one.
+func (ld *loader) validateAuth(st *Settings) {
+	idleTainted := ld.tainted["auth.session.idle_timeout"]
+	absTainted := ld.tainted["auth.session.absolute_timeout"]
+	if idleTainted || absTainted {
+		return
+	}
+	if st.Auth.Session.IdleTimeout > st.Auth.Session.AbsoluteTimeout {
+		r := ld.resolved["auth.session.idle_timeout"]
+		ld.problem("auth.session.idle_timeout", r.where, fmt.Sprintf("must not exceed auth.session.absolute_timeout (%s): an idle session would expire before the session's absolute limit", shortDuration(st.Auth.Session.AbsoluteTimeout)))
 	}
 }
 

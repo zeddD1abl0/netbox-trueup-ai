@@ -78,34 +78,39 @@ func TestEveryEnvironmentVariableSetsItsSetting(t *testing.T) {
 		also []string
 	}
 	samples := map[string]sample{
-		"log.level":                {env: []string{"TRUEUP_LOG_LEVEL=debug"}},
-		"log.format":               {env: []string{"TRUEUP_LOG_FORMAT=json"}},
-		"data_dir":                 {env: []string{"TRUEUP_DATA_DIR=/srv/trueup"}},
-		"database.url":             {env: []string{"TRUEUP_DATABASE_URL=postgres://trueup@db.example.com/trueup"}},
-		"netbox.url":               {env: []string{"TRUEUP_NETBOX_URL=https://netbox.example.com"}},
-		"netbox.token":             {env: []string{"TRUEUP_NETBOX_TOKEN=" + exampleToken}},
-		"netbox.ca_bundle":         {}, // set below, to a file the test writes
-		"netbox.timeout":           {env: []string{"TRUEUP_NETBOX_TIMEOUT=1m"}},
-		"netbox.max_requests":      {env: []string{"TRUEUP_NETBOX_MAX_REQUESTS=8"}},
-		"netbox.retries":           {env: []string{"TRUEUP_NETBOX_RETRIES=0"}},
-		"netbox.max_response_size": {env: []string{"TRUEUP_NETBOX_MAX_RESPONSE_SIZE=64MiB"}},
-		"netbox.branching":         {env: []string{"TRUEUP_NETBOX_BRANCHING=true"}},
-		"netbox.protect_main":      {env: []string{"TRUEUP_NETBOX_PROTECT_MAIN=false"}},
-		"netbox.manage_branches":   {env: []string{"TRUEUP_NETBOX_MANAGE_BRANCHES=true"}},
-		"web.listen":               {env: []string{"TRUEUP_WEB_LISTEN=127.0.0.1:9090"}},
-		"web.base_url":             {env: []string{"TRUEUP_WEB_BASE_URL=https://trueup.example.com"}},
-		"web.read_timeout":         {env: []string{"TRUEUP_WEB_READ_TIMEOUT=20s"}},
-		"web.write_timeout":        {env: []string{"TRUEUP_WEB_WRITE_TIMEOUT=40s"}},
-		"web.idle_timeout":         {env: []string{"TRUEUP_WEB_IDLE_TIMEOUT=90s"}},
-		"web.max_request_size":     {env: []string{"TRUEUP_WEB_MAX_REQUEST_SIZE=2MiB"}},
-		"web.theme":                {env: []string{"TRUEUP_WEB_THEME=dark"}},
-		"web.tls.enabled":          {env: []string{"TRUEUP_WEB_TLS_ENABLED=false"}},
-		"web.tls.cert_file":        {}, // set below, with the key
-		"web.tls.key_file":         {}, // set below, with the certificate
-		"web.tls.client_ca_file":   {}, // set below, with TLS enabled
-		"web.tls.min_version":      {env: []string{"TRUEUP_WEB_TLS_MIN_VERSION=1.3"}},
-		"web.trusted_proxies":      {env: []string{"TRUEUP_WEB_TRUSTED_PROXIES=10.0.0.0/8,2001:db8::/32"}},
-		"sources":                  {env: []string{`TRUEUP_SOURCES=[{"name":"lib","kind":"git","url":"https://example.com/lib.git","format":"devicetype-library"}]`}},
+		"log.level":                     {env: []string{"TRUEUP_LOG_LEVEL=debug"}},
+		"log.format":                    {env: []string{"TRUEUP_LOG_FORMAT=json"}},
+		"data_dir":                      {env: []string{"TRUEUP_DATA_DIR=/srv/trueup"}},
+		"database.url":                  {env: []string{"TRUEUP_DATABASE_URL=postgres://trueup@db.example.com/trueup"}},
+		"netbox.url":                    {env: []string{"TRUEUP_NETBOX_URL=https://netbox.example.com"}},
+		"netbox.token":                  {env: []string{"TRUEUP_NETBOX_TOKEN=" + exampleToken}},
+		"netbox.ca_bundle":              {}, // set below, to a file the test writes
+		"netbox.timeout":                {env: []string{"TRUEUP_NETBOX_TIMEOUT=1m"}},
+		"netbox.max_requests":           {env: []string{"TRUEUP_NETBOX_MAX_REQUESTS=8"}},
+		"netbox.retries":                {env: []string{"TRUEUP_NETBOX_RETRIES=0"}},
+		"netbox.max_response_size":      {env: []string{"TRUEUP_NETBOX_MAX_RESPONSE_SIZE=64MiB"}},
+		"netbox.branching":              {env: []string{"TRUEUP_NETBOX_BRANCHING=true"}},
+		"netbox.protect_main":           {env: []string{"TRUEUP_NETBOX_PROTECT_MAIN=false"}},
+		"netbox.manage_branches":        {env: []string{"TRUEUP_NETBOX_MANAGE_BRANCHES=true"}},
+		"web.listen":                    {env: []string{"TRUEUP_WEB_LISTEN=127.0.0.1:9090"}},
+		"web.base_url":                  {env: []string{"TRUEUP_WEB_BASE_URL=https://trueup.example.com"}},
+		"web.read_timeout":              {env: []string{"TRUEUP_WEB_READ_TIMEOUT=20s"}},
+		"web.write_timeout":             {env: []string{"TRUEUP_WEB_WRITE_TIMEOUT=40s"}},
+		"web.idle_timeout":              {env: []string{"TRUEUP_WEB_IDLE_TIMEOUT=90s"}},
+		"web.max_request_size":          {env: []string{"TRUEUP_WEB_MAX_REQUEST_SIZE=2MiB"}},
+		"web.theme":                     {env: []string{"TRUEUP_WEB_THEME=dark"}},
+		"web.tls.enabled":               {env: []string{"TRUEUP_WEB_TLS_ENABLED=false"}},
+		"web.tls.cert_file":             {}, // set below, with the key
+		"web.tls.key_file":              {}, // set below, with the certificate
+		"web.tls.client_ca_file":        {}, // set below, with TLS enabled
+		"web.tls.min_version":           {env: []string{"TRUEUP_WEB_TLS_MIN_VERSION=1.3"}},
+		"web.trusted_proxies":           {env: []string{"TRUEUP_WEB_TRUSTED_PROXIES=10.0.0.0/8,2001:db8::/32"}},
+		"auth.local.enabled":            {env: []string{"TRUEUP_AUTH_LOCAL_ENABLED=false"}},
+		"auth.session.idle_timeout":     {env: []string{"TRUEUP_AUTH_SESSION_IDLE_TIMEOUT=6h"}},
+		"auth.session.absolute_timeout": {env: []string{"TRUEUP_AUTH_SESSION_ABSOLUTE_TIMEOUT=24h"}},
+		"auth.session.cookie_name":      {env: []string{"TRUEUP_AUTH_SESSION_COOKIE_NAME=trueup_session"}},
+		"auth.password.min_length":      {env: []string{"TRUEUP_AUTH_PASSWORD_MIN_LENGTH=16"}},
+		"sources":                       {env: []string{`TRUEUP_SOURCES=[{"name":"lib","kind":"git","url":"https://example.com/lib.git","format":"devicetype-library"}]`}},
 	}
 	for _, s := range settings {
 		t.Run(s.key, func(t *testing.T) {
@@ -171,7 +176,8 @@ func TestRegisterFlags(t *testing.T) {
 	fs.VisitAll(func(f *pflag.Flag) { names = append(names, f.Name) })
 	got := strings.Join(names, " ")
 	// pflag lists flags sorted. Secrets have only their _file flag.
-	want := "config data-dir database-url-file log-format log-level netbox-branching netbox-ca-bundle " +
+	want := "auth-local-enabled auth-password-min-length auth-session-absolute-timeout auth-session-cookie-name " +
+		"auth-session-idle-timeout config data-dir database-url-file log-format log-level netbox-branching netbox-ca-bundle " +
 		"netbox-manage-branches netbox-max-requests netbox-max-response-size netbox-protect-main netbox-retries netbox-timeout " +
 		"netbox-token-file netbox-url web-base-url web-idle-timeout web-listen web-max-request-size web-read-timeout web-theme " +
 		"web-tls-cert-file web-tls-client-ca-file web-tls-enabled web-tls-key-file web-tls-min-version web-trusted-proxies web-write-timeout"

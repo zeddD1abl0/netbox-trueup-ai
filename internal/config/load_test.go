@@ -286,6 +286,14 @@ func TestLoadSettings(t *testing.T) {
 			IdleTimeout: 60 * time.Second, MaxRequestSize: 1 << 20, Theme: ThemeNetBox,
 			TLS: WebTLS{MinVersion: "1.2"},
 		},
+		Auth: Auth{
+			Local: AuthLocal{Enabled: true},
+			Session: AuthSession{
+				IdleTimeout: 12 * time.Hour, AbsoluteTimeout: 7 * 24 * time.Hour,
+				CookieName: "trueup_session",
+			},
+			Password: AuthPassword{MinLength: 12},
+		},
 		Sources: []Source{},
 	}
 	if diff := cmp.Diff(want, cfg.Settings, cmp.AllowUnexported(Secret{})); diff != "" {
@@ -928,6 +936,78 @@ web:
 				t.Errorf("problems (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestLoadAuthSettings(t *testing.T) {
+	t.Parallel()
+
+	loadErr := func(t *testing.T, env ...string) []string {
+		t.Helper()
+		_, _, err := input{env: env}.load(t)
+		var cfgErr *Error
+		if !errors.As(err, &cfgErr) {
+			t.Fatalf("Load with %v: error = %v, want *Error", env, err)
+		}
+		var got []string
+		for _, p := range cfgErr.Problems {
+			got = append(got, p.String())
+		}
+		return got
+	}
+
+	tests := []struct {
+		name string
+		env  []string
+		want []string
+	}{
+		{
+			name: "idle timeout above absolute timeout",
+			env:  []string{"TRUEUP_AUTH_SESSION_IDLE_TIMEOUT=24h", "TRUEUP_AUTH_SESSION_ABSOLUTE_TIMEOUT=12h"},
+			want: []string{"auth.session.idle_timeout (env TRUEUP_AUTH_SESSION_IDLE_TIMEOUT): must not exceed auth.session.absolute_timeout (12h): an idle session would expire before the session's absolute limit"},
+		},
+		{
+			name: "idle timeout below its bound",
+			env:  []string{"TRUEUP_AUTH_SESSION_IDLE_TIMEOUT=1m"},
+			want: []string{"auth.session.idle_timeout (env TRUEUP_AUTH_SESSION_IDLE_TIMEOUT): 1m is out of range: use 5m to 168h"},
+		},
+		{
+			name: "cookie name with a space",
+			env:  []string{"TRUEUP_AUTH_SESSION_COOKIE_NAME=bad name"},
+			want: []string{`auth.session.cookie_name (env TRUEUP_AUTH_SESSION_COOKIE_NAME): must be a cookie name: only letters, digits and the characters !#$%&'*+-.^_` + "`" + `|~ (RFC 6265), and ' ' is not one`},
+		},
+		{
+			name: "cookie name taken by the theme",
+			env:  []string{"TRUEUP_AUTH_SESSION_COOKIE_NAME=trueup_theme"},
+			want: []string{"auth.session.cookie_name (env TRUEUP_AUTH_SESSION_COOKIE_NAME): must not be trueup_theme, which the theme uses"},
+		},
+		{
+			name: "password minimum length above its bound",
+			env:  []string{"TRUEUP_AUTH_PASSWORD_MIN_LENGTH=200"},
+			want: []string{"auth.password.min_length (env TRUEUP_AUTH_PASSWORD_MIN_LENGTH): 200 is out of range: use 8 to 128"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(tt.want, loadErr(t, tt.env...)); diff != "" {
+				t.Errorf("problems (-want +got):\n%s", diff)
+			}
+		})
+	}
+
+	// An idle timeout equal to the absolute one is fine, as is a shorter one.
+	cfg, _, err := input{env: []string{
+		"TRUEUP_AUTH_SESSION_IDLE_TIMEOUT=24h",
+		"TRUEUP_AUTH_SESSION_ABSOLUTE_TIMEOUT=24h",
+		"TRUEUP_AUTH_SESSION_COOKIE_NAME=trueup.sid",
+	}}.load(t)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Settings.Auth.Session.IdleTimeout != 24*time.Hour ||
+		cfg.Settings.Auth.Session.CookieName != "trueup.sid" {
+		t.Errorf("Auth.Session = %+v, want 24h/24h with cookie trueup.sid", cfg.Settings.Auth.Session)
 	}
 }
 

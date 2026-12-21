@@ -204,45 +204,50 @@ func TestConfigShowText(t *testing.T) {
 	}
 	want := strings.ReplaceAll(`Config file: {dir}/config.yaml (from --config)
 
-SETTING                    FROM                        VALUE
-log.level                  env TRUEUP_LOG_LEVEL        error
-log.format                 default                     text
-data_dir                   flag --data-dir             /srv/trueup
-database.url               env TRUEUP_DATABASE_URL     [redacted]
-netbox.url                 file                        https://netbox.example.com
-netbox.token               file, as netbox.token_file  [redacted] (read from {dir}/token)
-netbox.ca_bundle           default                     (not set)
-netbox.timeout             default                     30s
-netbox.max_requests        default                     4
-netbox.retries             default                     3
-netbox.max_response_size   default                     32MiB
-netbox.branching           default                     false
-netbox.protect_main        default                     true
-netbox.manage_branches     default                     false
-web.listen                 default                     127.0.0.1:8080
-web.base_url               default                     (not set)
-web.read_timeout           default                     15s
-web.write_timeout          default                     30s
-web.idle_timeout           default                     1m
-web.max_request_size       default                     1MiB
-web.theme                  default                     netbox
-web.tls.enabled            default                     false
-web.tls.cert_file          default                     (not set)
-web.tls.key_file           default                     (not set)
-web.tls.client_ca_file     default                     (not set)
-web.tls.min_version        default                     1.2
-web.trusted_proxies        default                     []
-sources[0].name            file                        devicetype-library
-sources[0].kind            file                        git
-sources[0].url             file                        https://github.com/netbox-community/devicetype-library.git
-sources[0].ref             file                        master
-sources[0].format          file                        devicetype-library
-sources[0].include         file                        ["device-types/Juniper/**"]
-sources[0].exclude         file                        []
-sources[0].max_file_size   file                        64KiB
-sources[0].max_files       default                     50000
-sources[0].fetch_timeout   default                     15m
-sources[0].max_fetch_size  default                     2GiB
+SETTING                        FROM                        VALUE
+log.level                      env TRUEUP_LOG_LEVEL        error
+log.format                     default                     text
+data_dir                       flag --data-dir             /srv/trueup
+database.url                   env TRUEUP_DATABASE_URL     [redacted]
+netbox.url                     file                        https://netbox.example.com
+netbox.token                   file, as netbox.token_file  [redacted] (read from {dir}/token)
+netbox.ca_bundle               default                     (not set)
+netbox.timeout                 default                     30s
+netbox.max_requests            default                     4
+netbox.retries                 default                     3
+netbox.max_response_size       default                     32MiB
+netbox.branching               default                     false
+netbox.protect_main            default                     true
+netbox.manage_branches         default                     false
+web.listen                     default                     127.0.0.1:8080
+web.base_url                   default                     (not set)
+web.read_timeout               default                     15s
+web.write_timeout              default                     30s
+web.idle_timeout               default                     1m
+web.max_request_size           default                     1MiB
+web.theme                      default                     netbox
+web.tls.enabled                default                     false
+web.tls.cert_file              default                     (not set)
+web.tls.key_file               default                     (not set)
+web.tls.client_ca_file         default                     (not set)
+web.tls.min_version            default                     1.2
+web.trusted_proxies            default                     []
+auth.local.enabled             default                     true
+auth.session.idle_timeout      default                     12h
+auth.session.absolute_timeout  default                     168h
+auth.session.cookie_name       default                     trueup_session
+auth.password.min_length       default                     12
+sources[0].name                file                        devicetype-library
+sources[0].kind                file                        git
+sources[0].url                 file                        https://github.com/netbox-community/devicetype-library.git
+sources[0].ref                 file                        master
+sources[0].format              file                        devicetype-library
+sources[0].include             file                        ["device-types/Juniper/**"]
+sources[0].exclude             file                        []
+sources[0].max_file_size       file                        64KiB
+sources[0].max_files           default                     50000
+sources[0].fetch_timeout       default                     15m
+sources[0].max_fetch_size      default                     2GiB
 `, "{dir}", dir)
 	if diff := cmp.Diff(want, r.stdout); diff != "" {
 		t.Errorf("config show (-want +got):\n%s", diff)
@@ -294,6 +299,11 @@ func TestConfigShowJSON(t *testing.T) {
 			{Key: "web.tls.client_ca_file", Value: "", Origin: "default"},
 			{Key: "web.tls.min_version", Value: "1.2", Origin: "default"},
 			{Key: "web.trusted_proxies", Value: []any{}, Origin: "default"},
+			{Key: "auth.local.enabled", Value: "true", Origin: "default"},
+			{Key: "auth.session.idle_timeout", Value: "12h", Origin: "default"},
+			{Key: "auth.session.absolute_timeout", Value: "168h", Origin: "default"},
+			{Key: "auth.session.cookie_name", Value: "trueup_session", Origin: "default"},
+			{Key: "auth.password.min_length", Value: "12", Origin: "default"},
 			{
 				Key: "sources", Origin: "file", Name: "sources",
 				Value: []any{map[string]any{
@@ -324,35 +334,40 @@ func TestConfigShowWithNoFile(t *testing.T) {
 	r := runCLI(t, nil, nil, "config", "show")
 	want := `Config file: none
 
-SETTING                   FROM     VALUE
-log.level                 default  info
-log.format                default  text
-data_dir                  default  ` + config.DefaultDataDir() + `
-database.url              default  (not set)
-netbox.url                default  (not set)
-netbox.token              default  (not set)
-netbox.ca_bundle          default  (not set)
-netbox.timeout            default  30s
-netbox.max_requests       default  4
-netbox.retries            default  3
-netbox.max_response_size  default  32MiB
-netbox.branching          default  false
-netbox.protect_main       default  true
-netbox.manage_branches    default  false
-web.listen                default  127.0.0.1:8080
-web.base_url              default  (not set)
-web.read_timeout          default  15s
-web.write_timeout         default  30s
-web.idle_timeout          default  1m
-web.max_request_size      default  1MiB
-web.theme                 default  netbox
-web.tls.enabled           default  false
-web.tls.cert_file         default  (not set)
-web.tls.key_file          default  (not set)
-web.tls.client_ca_file    default  (not set)
-web.tls.min_version       default  1.2
-web.trusted_proxies       default  []
-sources                   default  []
+SETTING                        FROM     VALUE
+log.level                      default  info
+log.format                     default  text
+data_dir                       default  ` + config.DefaultDataDir() + `
+database.url                   default  (not set)
+netbox.url                     default  (not set)
+netbox.token                   default  (not set)
+netbox.ca_bundle               default  (not set)
+netbox.timeout                 default  30s
+netbox.max_requests            default  4
+netbox.retries                 default  3
+netbox.max_response_size       default  32MiB
+netbox.branching               default  false
+netbox.protect_main            default  true
+netbox.manage_branches         default  false
+web.listen                     default  127.0.0.1:8080
+web.base_url                   default  (not set)
+web.read_timeout               default  15s
+web.write_timeout              default  30s
+web.idle_timeout               default  1m
+web.max_request_size           default  1MiB
+web.theme                      default  netbox
+web.tls.enabled                default  false
+web.tls.cert_file              default  (not set)
+web.tls.key_file               default  (not set)
+web.tls.client_ca_file         default  (not set)
+web.tls.min_version            default  1.2
+web.trusted_proxies            default  []
+auth.local.enabled             default  true
+auth.session.idle_timeout      default  12h
+auth.session.absolute_timeout  default  168h
+auth.session.cookie_name       default  trueup_session
+auth.password.min_length       default  12
+sources                        default  []
 `
 	if diff := cmp.Diff(want, r.stdout); diff != "" {
 		t.Errorf("config show (-want +got):\n%s", diff)

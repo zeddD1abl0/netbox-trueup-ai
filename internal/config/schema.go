@@ -83,6 +83,20 @@ const (
 	defaultWebTLSMinVersion  = "1.2"
 )
 
+// Auth defaults and bounds (docs/adr/0047-sessions-and-openid-connect-library.md).
+const (
+	defaultAuthSessionIdleTimeout     = 12 * time.Hour
+	minAuthSessionIdleTimeout         = 5 * time.Minute
+	maxAuthSessionIdleTimeout         = 7 * 24 * time.Hour
+	defaultAuthSessionAbsoluteTimeout = 7 * 24 * time.Hour
+	minAuthSessionAbsoluteTimeout     = time.Hour
+	maxAuthSessionAbsoluteTimeout     = 30 * 24 * time.Hour
+	defaultAuthSessionCookieName      = "trueup_session"
+	defaultAuthPasswordMinLength      = 12
+	minAuthPasswordMinLength          = 8
+	maxAuthPasswordMinLength          = 128
+)
+
 // Defaults and bounds of each source's limits (docs/configuration.md).
 // devicetype-library's largest YAML file is 19 KB, and the library has
 // about 17,600 files.
@@ -287,6 +301,37 @@ var settings = []setting{
 		key: "web.trusted_proxies", kind: kindList, flag: true,
 		usage: "comma-separated CIDRs of reverse proxies whose X-Forwarded-For and X-Forwarded-Proto headers are trusted",
 		apply: func(ld *loader, st *Settings, r resolved) { st.Web.TrustedProxies = ld.trustedProxies(r) },
+	},
+	{
+		key: "auth.local.enabled", kind: kindBool, flag: true, def: "true",
+		usage: "let local accounts sign in to the web UI; turn it off only when another sign-in method is configured",
+		apply: func(_ *loader, st *Settings, r resolved) { st.Auth.Local.Enabled = r.str == "true" },
+	},
+	{
+		key: "auth.session.idle_timeout", kind: kindScalar, flag: true, def: shortDuration(defaultAuthSessionIdleTimeout),
+		usage: "how long a web session may go unused before it expires",
+		apply: func(ld *loader, st *Settings, r resolved) {
+			st.Auth.Session.IdleTimeout = ld.duration(r, minAuthSessionIdleTimeout, maxAuthSessionIdleTimeout, defaultAuthSessionIdleTimeout)
+		},
+	},
+	{
+		key: "auth.session.absolute_timeout", kind: kindScalar, flag: true, def: shortDuration(defaultAuthSessionAbsoluteTimeout),
+		usage: "how long a web session lives however active it is; signing in again starts a new one",
+		apply: func(ld *loader, st *Settings, r resolved) {
+			st.Auth.Session.AbsoluteTimeout = ld.duration(r, minAuthSessionAbsoluteTimeout, maxAuthSessionAbsoluteTimeout, defaultAuthSessionAbsoluteTimeout)
+		},
+	},
+	{
+		key: "auth.session.cookie_name", kind: kindString, flag: true, def: defaultAuthSessionCookieName,
+		usage: "name of the web session cookie",
+		apply: func(ld *loader, st *Settings, r resolved) { st.Auth.Session.CookieName = ld.cookieName(r) },
+	},
+	{
+		key: "auth.password.min_length", kind: kindScalar, flag: true, def: strconv.Itoa(defaultAuthPasswordMinLength),
+		usage: "fewest characters a local account's password may have",
+		apply: func(ld *loader, st *Settings, r resolved) {
+			st.Auth.Password.MinLength = ld.integer(r, minAuthPasswordMinLength, maxAuthPasswordMinLength, defaultAuthPasswordMinLength)
+		},
 	},
 	{
 		key: "sources", kind: kindSources,
