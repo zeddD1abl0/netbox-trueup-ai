@@ -29,6 +29,7 @@ func main() {
 	a := &app{
 		stdout:            os.Stdout,
 		stderr:            os.Stderr,
+		stdin:             os.Stdin,
 		environ:           os.Environ(),
 		defaultConfigFile: config.DefaultConfigFile(),
 	}

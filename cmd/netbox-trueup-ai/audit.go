@@ -69,6 +69,20 @@ Actions recorded so far:
   plan.recovered        an interrupted apply completed by reading NetBox
   link.reverted         a link to an object only a branch held, requested
                         again as its run was abandoned
+  auth.signed_in        a person signed in to the web UI
+  auth.sign_in_failed   a sign-in that didn't succeed, with the username
+                        attempted, if any
+  auth.signed_out       a person signed out of the web UI
+  user.created          a local account created, by user create
+  role.granted          a role granted to a local account, as user create
+                        --admin grants administrator
+  user.password_changed a local account's password changed, by user passwd
+  user.disabled         a local account disabled, by user disable
+  user.deleted          a local account deleted, by user delete
+
+Events from the web UI name the signed-in user rather than the operating
+system user, and say how they signed in, such as "local", and the address
+the request came from.
 
 Source events are recorded by source fetch, and by list and compare with
 --fetch, which fetch the same way. Fetches that find the version TrueUp
@@ -251,6 +265,7 @@ type eventJSON struct {
 	OccurredAt    time.Time       `json:"occurred_at"`
 	Actor         actorJSON       `json:"actor"`
 	Through       string          `json:"through"`
+	AuthMethod    *string         `json:"auth_method"`
 	ClientAddress *string         `json:"client_address"`
 	Action        string          `json:"action"`
 	Result        string          `json:"result"`
@@ -300,6 +315,7 @@ func auditResult(page audit.Page) auditJSON {
 				Host: text(e.Actor.Host), SudoUser: text(e.Actor.SudoUser), SudoUserID: text(e.Actor.SudoUserID),
 			},
 			Through:       string(e.Through),
+			AuthMethod:    text(e.AuthMethod),
 			ClientAddress: text(e.ClientAddress),
 			Action:        string(e.Action),
 			Result:        string(e.Result),
@@ -371,9 +387,9 @@ func writeAuditText(w io.Writer, page audit.Page, limit int) error {
 // describeBy says who acted, and how the action reached TrueUp.
 func describeBy(by audit.By) string {
 	var b strings.Builder
-	b.WriteString(describeUser(by.Actor.Name, by.Actor.ID))
+	b.WriteString(describeUser(by.Actor.Kind, by.Actor.Name, by.Actor.ID))
 	if by.Actor.SudoUser != "" || by.Actor.SudoUserID != "" {
-		fmt.Fprintf(&b, ", through sudo from %s", describeUser(by.Actor.SudoUser, by.Actor.SudoUserID))
+		fmt.Fprintf(&b, ", through sudo from %s", describeUser(audit.OSUser, by.Actor.SudoUser, by.Actor.SudoUserID))
 	}
 	if by.Actor.Host != "" {
 		fmt.Fprintf(&b, ", on %s", cell(by.Actor.Host))
@@ -383,6 +399,9 @@ func describeBy(by audit.By) string {
 		b.WriteString(", at the command line")
 	default:
 		fmt.Fprintf(&b, ", through %s", cell(string(by.Through)))
+		if by.AuthMethod != "" {
+			fmt.Fprintf(&b, " (%s)", cell(by.AuthMethod))
+		}
 	}
 	if by.ClientAddress != "" {
 		fmt.Fprintf(&b, " from %s", cell(by.ClientAddress))
@@ -392,22 +411,24 @@ func describeBy(by audit.By) string {
 
 // describeUser writes a user's name with its ID, or either alone where the
 // other isn't known.
-func describeUser(name, id string) string {
+func describeUser(kind audit.ActorKind, name, id string) string {
 	switch {
 	case name != "" && id != "":
-		return fmt.Sprintf("%s (%s)", nameCell(name), describeID(id))
+		return fmt.Sprintf("%s (%s)", nameCell(name), describeID(kind, id))
 	case name != "":
 		return nameCell(name)
 	default:
-		return describeID(id)
+		return describeID(kind, id)
 	}
 }
 
-// describeID writes a Unix user ID as one, and any other ID, such as a
-// Windows security identifier, as it is.
-func describeID(id string) string {
-	if _, err := strconv.ParseUint(id, 10, 32); err == nil {
-		return "uid " + id
+// describeID writes an operating system user's ID as one, and any other ID,
+// such as a Windows security identifier or a web user's row ID, as it is.
+func describeID(kind audit.ActorKind, id string) string {
+	if kind == audit.OSUser {
+		if _, err := strconv.ParseUint(id, 10, 32); err == nil {
+			return "uid " + id
+		}
 	}
 	return nameCell(id)
 }

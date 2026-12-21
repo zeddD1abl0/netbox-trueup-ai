@@ -38,7 +38,7 @@ Exit codes:
 		1  The server couldn't listen, serve or shut down cleanly, or the database
 		   couldn't be opened or closed.
 		3  The configuration is invalid, including a certificate, key or CA file
-		   that can't be read or used.`,
+		   that can't be read or used, or no sign-in method is enabled.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.serve(cmd)
@@ -51,6 +51,12 @@ func (a *app) serve(cmd *cobra.Command) error {
 	cfg, err := a.loadConfig(cmd)
 	if err != nil {
 		return err
+	}
+	// serve needs a way for people to sign in. Only local accounts exist
+	// so far; OpenID Connect, SAML and proxy authentication arrive in
+	// later steps (docs/adr/0046-sign-in-methods-and-proxy-authentication.md).
+	if !cfg.Settings.Auth.Local.Enabled {
+		return configError{errors.New("no sign-in method is enabled: set auth.local.enabled to true; OpenID Connect, SAML and proxy authentication arrive in later steps")}
 	}
 	s, _, err := a.openStore(ctx, cfg)
 	if err != nil {
@@ -67,6 +73,34 @@ func (a *app) serve(cmd *cobra.Command) error {
 	defer func() {
 		if err := closeStore(); err != nil {
 			a.logger.Error("close the database", "error", err)
+		}
+	}()
+
+	// Expired sessions go away at startup and hourly, so that the store
+	// doesn't keep hashes of sessions nobody can use any more.
+	if n, err := s.DeleteExpiredSessions(ctx, time.Now()); err != nil {
+		a.logger.Warn("delete expired sessions", "error", err)
+	} else if n > 0 {
+		a.logger.Info("deleted expired sessions", "count", n)
+	}
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				n, err := s.DeleteExpiredSessions(ctx, now)
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					a.logger.Warn("delete expired sessions", "error", err)
+				} else if n > 0 {
+					a.logger.Info("deleted expired sessions", "count", n)
+				}
+			}
 		}
 	}()
 

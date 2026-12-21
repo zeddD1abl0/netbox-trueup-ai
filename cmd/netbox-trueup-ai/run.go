@@ -101,7 +101,7 @@ func whoActed(a audit.Actor) string {
 	if a.Name != "" {
 		return a.Name
 	}
-	return describeID(a.ID)
+	return describeID(a.Kind, a.ID)
 }
 
 // runListJSON is what run list gives.
