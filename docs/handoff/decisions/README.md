@@ -36,3 +36,4 @@ These notes record the maintainer's answers and the working rules settled while 
 | [`step26-import-parity-decisions.md`](step26-import-parity-decisions.md) | Create device types as NetBox's own import does: uniqueness matching, allowlist, two NetBoxes |
 | [`step28-web-shell-decisions.md`](step28-web-shell-decisions.md) | Web shell: `web.*` settings, templ + esbuild, themes, CSP, sidebar, setup page, rate limits, shutdown |
 | [`step29-https-proxies-decisions.md`](step29-https-proxies-decisions.md) | HTTPS, mTLS and trusted proxies: `web.tls.*`, `web.trusted_proxies`, forwarded headers, HSTS, Secure cookies, ADR 0050 |
+| [`step30-auth-decisions.md`](step30-auth-decisions.md) | Local accounts, sessions and roles: `auth.*` settings, argon2id, sessions table, built-in roles, `user` commands, audit `web_user`, ADR 0047 |
