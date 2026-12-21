@@ -460,6 +460,35 @@ textarea:focus {
   border-color: var(--focus);
 }
 
+/* ── Sign-in and simple forms ── */
+
+.signin-panel {
+  max-width: 420px;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+}
+
+.form-field label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--muted);
+}
+
+.form-field input {
+  width: 100%;
+}
+
+.form-error {
+  color: var(--button-danger-bg);
+  font-weight: 600;
+}
+
 .filter-chip {
   display: inline-flex;
   align-items: center;

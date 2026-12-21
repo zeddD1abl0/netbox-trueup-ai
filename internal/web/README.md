@@ -4,22 +4,32 @@ The web UI's HTTP server, middleware, templates, themes and embedded assets
 ([ADR 0045](../../docs/adr/0045-web-ui-side-navigation-and-themes.md)).
 
 Step 28 serves the shell: the setup page, `/healthz`, the theme switcher and
-the bundled JavaScript and CSS. Data routes arrive from step 30.
+the bundled JavaScript and CSS. Step 30 adds local sign-in, sessions and the
+deny-by-default route guard. Data routes arrive from step 38.
 
 ## Routes
 
 All routes are mounted under the path of `web.base_url`, if it has one (for
 example `/trueup`). With no base URL they are at the root.
 
-| Route | Methods | What it does |
-| --- | --- | --- |
-| `/` | `GET`, `HEAD` | The setup page, explaining `netbox-trueup-ai user create --admin` until step 30 adds sign-in. |
-| `/healthz` | `GET`, `HEAD` | Liveness probe: `200` with `ok\n`, no authentication, no store access, `Cache-Control: no-store`. |
-| `/theme` | `POST` | Stores the chosen theme in the `trueup_theme` cookie (and the user's preference from step 30) and redirects 303 to a validated local `next` path. |
-| `/assets/<name>` | `GET`, `HEAD` | One file from the embedded bundle (`app.js`, `app.css`), with an ETag and `Cache-Control: no-cache`. Only top-level files are served. |
+Routes live in one table, `routeSpecs` in `auth.go`: each names its pattern,
+its access level (`publicRoute`, `signedInOnly`, or a `policy.Action`) and its
+handler. Every handler is wrapped in the guard before it reaches the mux, so a
+route that forgets its access level is denied, not open.
+
+| Route | Methods | Access | What it does |
+| --- | --- | --- | --- |
+| `/` | `GET`, `HEAD` | anyone | The setup page while no account exists, the home page for a signed-in person, otherwise a 303 to `/signin`. |
+| `/healthz` | `GET`, `HEAD` | public | Liveness probe: `200` with `ok\n`, no authentication, no store access, `Cache-Control: no-store`. |
+| `/signin` | `GET`, `HEAD`, `POST` | public | The sign-in form and its handler. POSTs check both sign-in rate limits, verify the password (argon2id, constant-time), rotate any session the cookie still carries, and 303 to a validated local `next`. Failures share one message and a 401. A signed-in GET goes home. |
+| `/signout` | `POST` | signed in | Revokes the session the cookie names, clears the cookie, 303 to `/signin`. No GET sign-out: changes come by POST. |
+| `/theme` | `POST` | public | Stores the chosen theme — the signed-in user's preference in the store, or the `trueup_theme` cookie — and redirects 303 to a validated local `next` path. |
+| `/assets/<name>` | `GET`, `HEAD` | public | One file from the embedded bundle (`app.js`, `app.css`), with an ETag and `Cache-Control: no-cache`. Only top-level files are served. |
 
 Everything else is a 404 rendered in the shell layout. Wrong methods get a 405
-with an `Allow` header.
+with an `Allow` header. An anonymous request to a guarded route 303s to
+`/signin?next=...` (GETs only); a signed-in user without the route's action
+gets a 403 page with the request ID.
 
 ## Middleware
 
@@ -53,13 +63,24 @@ The chain, outermost first:
    same-origin form posts.
 7. **Body limit** — `http.MaxBytesReader` caps every request body at
    `web.max_request_size`; an oversized body gets a 413.
-8. **Rate limit** — per-route token buckets, keyed by the resolved client
-   address (IPv6 normalized to /64) or session. `/theme` allows 10 a minute per
-   address; sign-in (step 30) and live edit (step 41) add their own limits. A
-   refused request gets a 429 with `Retry-After`.
+8. **Sessions** — turns the session cookie into a request identity by asking
+   the store (`UseSession`), which checks expiry and revocation and extends the
+   idle timeout. A cookie that names no live session is cleared on the response.
+   `/healthz` and `/assets/` carry no session. With no `Auth` configured the
+   middleware passes requests through.
 
-The limiter is in-process and single-node in M3. M6 moves rate limits to
-shared state so they apply across replicas.
+Then the mux, with each route wrapped in its guard. Rate limits are not a
+chain level but per route, keyed by the resolved client address (IPv6
+normalized to /64) or session: `/theme` allows 10 a minute per address;
+`/signin` allows 10 a minute per address (`signin_ip`) and 5 per fifteen
+minutes per address and username (`signin_user`); live edit (step 41) adds
+its own. A refused request gets a 429 with `Retry-After`. The limiter is
+in-process and single-node in M3. M6 moves rate limits to shared state so
+they apply across replicas.
+
+Sign-in is audited by the store in its own transaction (`auth.signed_in`,
+`auth.signed_out`); the web layer records only `auth.sign_in_failed`, because
+a refused sign-in changes nothing the store owns.
 
 ## TLS and trusted proxies
 
@@ -96,15 +117,27 @@ is the parsed `web.trusted_proxies` list. See
 - Cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` when `web.base_url` is
   `https` or the resolved scheme is `https`. Redirects use `web.base_url` and
   validated local paths, never the `Host` or `X-Forwarded-Host` header.
+- The session cookie holds a 256-bit token from `crypto/rand`; only its
+  SHA-256 hash reaches the store, and signing in rotates it (the old session
+  is revoked in the same transaction the new one is made). Idle and absolute
+  timeouts come from `auth.session.*`.
+- Sign-in answers never reveal whether a username exists: unknown users,
+  wrong passwords and disabled users all get the same 401 and message, and
+  an unknown user still costs a dummy argon2id verification.
+- `next` is only ever followed when it is a local path under the base path,
+  and never to `/signin` or `/signout`, so the sign-in page cannot be turned
+  into an open redirect.
+- Forms need no CSRF token because `http.CrossOriginProtection` refuses
+  cross-origin state-changing requests before any handler runs.
 
 ## Themes
 
 Three built-in themes are CSS custom properties in `assets/src/theme.css`:
 `netbox` (default; Style A's light content with a dark sidebar), `light`
 (light content and sidebar) and `dark`. The server sets `data-theme` on
-`<html>` from the signed-in user's preference (step 30+), the `trueup_theme`
-cookie, then `web.theme`. The sidebar's form POSTs to `/theme`; it works
-without JavaScript.
+`<html>` from the signed-in user's preference (the store's `users.theme`),
+then the `trueup_theme` cookie, then `web.theme`. The sidebar's form POSTs to
+`/theme`; it works without JavaScript.
 
 ## Assets and build
 
@@ -134,3 +167,9 @@ the switcher, cross-origin protection, body limits, rate limits, `/healthz`,
 TLS and mTLS with generated certificates, TLS minimum versions, HTTP/2,
 trusted and untrusted forwarded headers, client address resolution, HSTS,
 Secure cookies, CSP upgrade and redirects with hostile host headers.
+`auth_test.go` covers sign-in and its failures with one generic message, the
+session cookie's flags, rotation of a dead session, sign-out revoking and
+clearing, the sign-in rate limits, local sign-in disabled, the failed sign-in
+audit event, `next` validation, and the theme preference of a signed-in user.
+The store contract (`internal/store/storetest`) covers what the engines do
+inside sign-in and sign-out.

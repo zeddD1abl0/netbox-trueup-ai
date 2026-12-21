@@ -23,6 +23,7 @@ const (
 	requestIDKey contextKey = iota
 	clientIPKey
 	schemeKey
+	identityKey
 )
 
 // requestIDFrom returns the request ID stored in ctx, or "".

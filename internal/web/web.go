@@ -64,6 +64,17 @@ type Config struct {
 	// CurrentUser, if set, returns the signed-in user. Step 30 sets it.
 	CurrentUser func(*http.Request) (User, bool)
 
+	// Auth, if set, is what the server needs of the store for sign-in and
+	// sessions: local accounts and session cookies exist only when it is
+	// set (docs/adr/0047-sessions-and-openid-connect-library.md).
+	Auth Auth
+	// Session are the session settings (auth.session.*): the idle and
+	// absolute timeouts and the cookie name.
+	Session config.AuthSession
+	// LocalEnabled says local accounts may sign in (auth.local.enabled).
+	// Off, the sign-in form says so rather than verifying anything.
+	LocalEnabled bool
+
 	// Now, if set, returns the current time. Only tests set it.
 	Now func() time.Time
 	// Limits, if set, overrides the default rate limits. Only tests set it.
@@ -146,6 +157,39 @@ func New(cfg Config) (*Server, error) {
 		assets:         assets,
 		limiter:        NewLimiter(cfg.Limits, cfg.Now),
 	}
+	// With local accounts, the signed-in identity answers who the user
+	// is and where their theme preference lives, unless a test has
+	// already set these.
+	if s.cfg.Auth != nil {
+		if s.cfg.CurrentUser == nil {
+			s.cfg.CurrentUser = func(r *http.Request) (User, bool) {
+				id, ok := identityFrom(r.Context())
+				if !ok {
+					return User{}, false
+				}
+				return User{Name: id.session.Username, AuthMethod: id.session.AuthMethod}, true
+			}
+		}
+		if s.cfg.UserTheme == nil {
+			s.cfg.UserTheme = func(r *http.Request) string {
+				id, ok := identityFrom(r.Context())
+				if !ok {
+					return ""
+				}
+				return id.session.Theme
+			}
+		}
+		if s.cfg.SetUserTheme == nil {
+			s.cfg.SetUserTheme = func(r *http.Request, theme string) error {
+				id, ok := identityFrom(r.Context())
+				if !ok {
+					return nil
+				}
+				return s.cfg.Auth.SetUserTheme(r.Context(), id.session.UserID, theme)
+			}
+		}
+	}
+
 	s.cop = http.NewCrossOriginProtection()
 	if baseOrigin != "" {
 		if err := s.cop.AddTrustedOrigin(baseOrigin); err != nil {
@@ -187,16 +231,14 @@ func (s *Server) Close() error { return s.httpServer.Close() }
 
 // routes builds the mux and the middleware chain: request ID, structured
 // logging, security headers, recovery, cross-origin protection, body limit,
-// per-route rate limits, then the handlers.
+// the session middleware, then the handlers. Every route comes from the
+// route table with its access level, so a route that isn't in it is not
+// reachable and none is reachable without its access checked (guard).
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	root := s.basePath
-	mux.HandleFunc(root+"/{$}", s.handleSetup)
-	mux.HandleFunc(root+"/healthz", s.handleHealth)
-	mux.Handle(root+"/theme", s.rateLimit("theme", func(r *http.Request) string {
-		return rateLimitSubject(clientIP(r))
-	}, http.HandlerFunc(s.handleTheme)))
-	mux.HandleFunc(root+"/assets/", s.handleAsset)
+	for _, spec := range s.routeSpecs() {
+		mux.Handle(spec.pattern, s.guard(spec.access, spec.handler))
+	}
 	if s.basePath != "" {
 		mux.HandleFunc(s.basePath, func(w http.ResponseWriter, r *http.Request) {
 			if !s.allowMethods(w, r, http.MethodGet, http.MethodHead) {
@@ -211,6 +253,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/", s.handleNotFound)
 
 	var h http.Handler = mux
+	h = s.sessions(h)
 	h = s.bodyLimit(h)
 	h = s.crossOrigin(h)
 	h = s.recovery(h)
@@ -271,6 +314,7 @@ type layoutData struct {
 
 func (d layoutData) HomeURL() string             { return d.BasePath + "/" }
 func (d layoutData) ThemeURL() string            { return d.BasePath + "/theme" }
+func (d layoutData) SignoutURL() string          { return d.BasePath + "/signout" }
 func (d layoutData) AssetURL(name string) string { return d.BasePath + "/assets/" + name }
 
 type navSection struct {

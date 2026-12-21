@@ -118,6 +118,9 @@ func (a *app) serve(cmd *cobra.Command) error {
 		TLSConfig:      tlsConfig,
 		TrustedProxies: cfg.Settings.Web.TrustedProxies,
 		Logger:         a.logger,
+		Auth:           s,
+		Session:        cfg.Settings.Auth.Session,
+		LocalEnabled:   cfg.Settings.Auth.Local.Enabled,
 	})
 	if err != nil {
 		return fmt.Errorf("create web server: %w", err)

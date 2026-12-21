@@ -54,6 +54,9 @@ templ layout(data layoutData) {
 						<div class="user">
 							<div class="user-name">{ data.User.Name }</div>
 							<div class="user-method">{ data.User.AuthMethod }</div>
+							<form method="post" action={ data.SignoutURL() }>
+								<button type="submit" class="btn sm">Sign out</button>
+							</form>
 						</div>
 					} else {
 						<div class="user">Not signed in</div>
