@@ -52,9 +52,9 @@ INSERT INTO audit_events (
     occurred_at, actor_kind, actor, actor_id, host, sudo_user, sudo_user_id,
     through, client_address, action, result, completes, error, source,
     object_type, object, netbox_url, netbox_branch, netbox_id, details,
-    run_id, plan_id, change_ref
+    run_id, plan_id, change_ref, auth_method
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 )
 RETURNING id
 `
@@ -83,6 +83,7 @@ type InsertAuditEventParams struct {
 	RunID         sql.NullInt64
 	PlanID        sql.NullInt64
 	ChangeRef     sql.NullString
+	AuthMethod    sql.NullString
 }
 
 func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) (int64, error) {
@@ -110,6 +111,7 @@ func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventPara
 		arg.RunID,
 		arg.PlanID,
 		arg.ChangeRef,
+		arg.AuthMethod,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -121,7 +123,7 @@ SELECT
     id, occurred_at, actor_kind, actor, actor_id, host, sudo_user,
     sudo_user_id, through, client_address, action, result, completes, error,
     source, object_type, object, netbox_url, netbox_branch, netbox_id, details,
-    run_id, plan_id, change_ref
+    run_id, plan_id, change_ref, auth_method
 FROM audit_events
 WHERE
     (?1 IS NULL OR occurred_at >= ?1)
@@ -207,6 +209,7 @@ func (q *Queries) ListAuditEvents(ctx context.Context, arg ListAuditEventsParams
 			&i.RunID,
 			&i.PlanID,
 			&i.ChangeRef,
+			&i.AuthMethod,
 		); err != nil {
 			return nil, err
 		}

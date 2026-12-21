@@ -9,9 +9,9 @@ INSERT INTO audit_events (
     occurred_at, actor_kind, actor, actor_id, host, sudo_user, sudo_user_id,
     through, client_address, action, result, completes, error, source,
     object_type, object, netbox_url, netbox_branch, netbox_id, details,
-    run_id, plan_id, change_ref
+    run_id, plan_id, change_ref, auth_method
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 )
 RETURNING id;
 
@@ -26,7 +26,7 @@ SELECT
     id, occurred_at, actor_kind, actor, actor_id, host, sudo_user,
     sudo_user_id, through, client_address, action, result, completes, error,
     source, object_type, object, netbox_url, netbox_branch, netbox_id, details,
-    run_id, plan_id, change_ref
+    run_id, plan_id, change_ref, auth_method
 FROM audit_events
 WHERE
     (sqlc.narg(since) IS NULL OR occurred_at >= sqlc.narg(since))

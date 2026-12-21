@@ -21,9 +21,12 @@ type ActorKind string
 
 const (
 	// OSUser is a person at the command line, identified as the operating
-	// system user running it. The web UI's signed-in users (M3) and the
-	// system actors of schedules (M6) and webhooks (M7) join it later.
+	// system user running it. The system actors of schedules (M6) and
+	// webhooks (M7) join these later.
 	OSUser ActorKind = "os_user"
+	// WebUser is a person signed in to the web UI, identified by their
+	// TrueUp user (docs/adr/0015-sign-in-and-provisioning.md).
+	WebUser ActorKind = "web_user"
 )
 
 // Actor is who acted.
@@ -51,9 +54,10 @@ type Actor struct {
 type Through string
 
 const (
-	// CommandLine is a command run on the host. The web UI, schedules and
-	// webhooks join it later.
+	// CommandLine is a command run on the host.
 	CommandLine Through = "cli"
+	// Web is a request to the web UI. Schedules and webhooks join later.
+	Web Through = "web"
 )
 
 // Action is what was done, as the object acted on and a verb, such as
@@ -132,6 +136,21 @@ const (
 	// NetBox again, ready, and recorded open: NetBox answers alike for a
 	// branch deleted and one the token can't see.
 	BranchRestored Action = "branch.restored"
+
+	// AuthSignedIn is a person signing in to the web UI, AuthSignInFailed
+	// a sign-in refused for an unknown user, a wrong password or a disabled
+	// user, and AuthSignedOut a signed-in session ended (docs/adr/0047-sessions-and-openid-connect-library.md).
+	AuthSignedIn     Action = "auth.signed_in"
+	AuthSignInFailed Action = "auth.sign_in_failed"
+	AuthSignedOut    Action = "auth.signed_out"
+	// UserCreated, UserPasswordChanged, UserDisabled and UserDeleted are
+	// local accounts the `user` commands change, and RoleGranted a role a
+	// command grants (docs/adr/0016-permissions-and-approval-policies.md).
+	UserCreated         Action = "user.created"
+	UserPasswordChanged Action = "user.password_changed"
+	UserDisabled        Action = "user.disabled"
+	UserDeleted         Action = "user.deleted"
+	RoleGranted         Action = "role.granted"
 )
 
 // Result is how an action ended. Its values are part of the CLI's JSON
@@ -152,6 +171,9 @@ const (
 type By struct {
 	Actor   Actor
 	Through Through
+	// AuthMethod is, for a web user, how they signed in: "local" now, and
+	// "oidc", "saml" or "proxy" later, or "". It is "" for other actors.
+	AuthMethod string
 	// ClientAddress is the address a request came from, for actions
 	// through the web UI or a webhook, or "".
 	ClientAddress string
@@ -246,10 +268,10 @@ type Page struct {
 }
 
 // Known reports whether k is a kind of actor this release records.
-func (k ActorKind) Known() bool { return k == OSUser }
+func (k ActorKind) Known() bool { return k == OSUser || k == WebUser }
 
 // Known reports whether t is a channel this release records.
-func (t Through) Known() bool { return t == CommandLine }
+func (t Through) Known() bool { return t == CommandLine || t == Web }
 
 // Known reports whether r is a result.
 func (r Result) Known() bool { return r == Succeeded || r == Failed || r == Started }
@@ -257,9 +279,10 @@ func (r Result) Known() bool { return r == Succeeded || r == Failed || r == Star
 // Actions returns the actions this release records, sorted.
 func Actions() []Action {
 	return []Action{
-		BranchCreated, BranchDeleted, BranchMerged, BranchRestored, BranchReverted, LinkAdded, LinkPrimaryChanged, LinkPromoted, LinkRemoved,
-		LinkReverted, ObjectCreated, ObjectUpdated, PlanApplied, PlanBuilt, PlanRecovered, RequestAdded, RequestWithdrawn,
-		RunAbandoned, RunFinished, RunStarted, SourceAdded, SourceNewVersion, SourceReconfigured, SourceRemoved,
+		AuthSignInFailed, AuthSignedIn, AuthSignedOut, BranchCreated, BranchDeleted, BranchMerged, BranchRestored, BranchReverted,
+		LinkAdded, LinkPrimaryChanged, LinkPromoted, LinkRemoved, LinkReverted, ObjectCreated, ObjectUpdated, PlanApplied,
+		PlanBuilt, PlanRecovered, RequestAdded, RequestWithdrawn, RoleGranted, RunAbandoned, RunFinished, RunStarted,
+		SourceAdded, SourceNewVersion, SourceReconfigured, SourceRemoved, UserCreated, UserDeleted, UserDisabled, UserPasswordChanged,
 	}
 }
 

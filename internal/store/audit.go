@@ -195,8 +195,12 @@ func PrepareBy(by audit.By) (audit.By, error) {
 		return audit.By{}, errors.New("an audit event's actor has neither a name nor an ID")
 	case !by.Through.Known():
 		return audit.By{}, fmt.Errorf("an audit event came through no known channel, %q", by.Through)
+	case by.Actor.Kind == audit.WebUser && by.AuthMethod == "":
+		return audit.By{}, errors.New("a web user's audit event must say how they signed in")
+	case by.Actor.Kind != audit.WebUser && by.AuthMethod != "":
+		return audit.By{}, fmt.Errorf("only a web user's audit event names a sign-in method")
 	}
-	for _, s := range []*string{&by.Actor.Name, &by.Actor.ID, &by.Actor.Host, &by.Actor.SudoUser, &by.Actor.SudoUserID, &by.ClientAddress} {
+	for _, s := range []*string{&by.Actor.Name, &by.Actor.ID, &by.Actor.Host, &by.Actor.SudoUser, &by.Actor.SudoUserID, &by.AuthMethod, &by.ClientAddress} {
 		*s = cleanText(*s)
 	}
 	return by, nil
