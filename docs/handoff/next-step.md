@@ -1,95 +1,85 @@
-# Handoff: roadmap step 30
+# Handoff: roadmap step 31
 
-**Status:** 2026-12-20. Step 29 is in PR #68 (`feat/web-tls`); step 29's decisions are recorded and all gates pass. PR #67 (`test(deps): bump netbox-branching to 1.2.5`) replaces Dependabot PR #63. Milestone 2 closed with step 26 in #59.
-**Next step:** roadmap step 30, `feat(auth): local accounts, sessions and built-in roles`, the third step of milestone 3.
+**Status:** 2026-12-22. Step 30 is in PR #69 (`feat/auth-local`); step 30's decisions are recorded and all gates pass, including the mutation pass (52 killed, 2 documented equivalent mutants). Milestone 2 closed with step 26 in #59; steps 27–29 are merged (#64, #65, #68).
+**Next step:** roadmap step 31, `feat(auth): add custom roles and user and role management`, the fourth step of milestone 3.
 
 ## State
 
-- Repository state: `main` is at `f0f57a8` (the step 29 handoff, #66). Step 29 is in PR #68 on branch `feat/web-tls`; wait for #68 to merge, then create the step 30 branch from `main`. PR #67 (netbox-branching 1.2.5) is also open; it may merge before or after #68.
-- Environment: a disposable NetBox may still be running from earlier work (`make netbox-up NETBOX_PROFILE=branching`). It is disposable and goes with `make netbox-down`; `make netbox-up` writes a new superuser token to `.cache/netbox/token`. Step 30 doesn't need NetBox, but CI runs the integration tests.
+- Repository state: `main` is at the step 29 merge (`454caa7`). Step 30 is in PR #69 on branch `feat/auth-local`; wait for #69 to merge, then create the step 31 branch from `main`.
+- Environment: step 31 doesn't need NetBox, but CI runs the integration tests; a disposable NetBox may still be running from earlier work (`make netbox-down` removes it).
 - Dependabot's routine updates merge themselves ([ADR 0031](../adr/0031-merge-routine-dependabot-updates-automatically.md)), so `main` can move under the branch. Rebase if it conflicts, and never push to a Dependabot branch.
-- First, check that #68 and #67 are merged and CI is green. If a check failed, read the failing job's log and fix it before branching.
+- First, check that #69 is merged and CI is green. If a check failed, read the failing job's log and fix it before branching.
 
 ## Decisions already made
 
-- The milestone 3 plan is in [`decisions/m3-plan-decisions.md`](decisions/m3-plan-decisions.md), with the maintainer's answers of 2026-12-18. The working plan is `plans/m3-web-ui.md`.
-- [ADR 0045](../adr/0045-web-ui-side-navigation-and-themes.md): Style A with a dark left side navigation, built-in light, dark and NetBox themes, templ + htmx + CodeMirror 6, no single-page app, embedded assets, strict CSP.
-- [ADR 0046](../adr/0046-sign-in-methods-and-proxy-authentication.md): local accounts, OpenID Connect, SAML, opt-in proxy authentication from trusted proxies, and SCIM; amends ADR 0015 for proxy authentication. Proxy authentication uses `web.tls.client_ca_file` or `web.trusted_proxies`; if neither is configured, `serve` refuses to enable it (step 34).
-- [ADR 0050](../adr/0050-https-mtls-and-trusted-proxies.md): direct HTTPS or an upstream reverse proxy, TLS 1.2 minimum, mTLS client CA, trusted proxy CIDRs, forwarded header handling, HSTS/Secure cookies, no `InsecureSkipVerify`, no trust in `X-Forwarded-Host`.
-- Step 28's decisions are in [`decisions/step28-web-shell-decisions.md`](decisions/step28-web-shell-decisions.md): `web.*` settings, templ + esbuild, themes, strict CSP with htmx `allowEval = false`, in-process token-bucket rate limits, graceful shutdown with a fixed 15-second HTTP drain.
-- Step 29's decisions are in [`decisions/step29-https-proxies-decisions.md`](decisions/step29-https-proxies-decisions.md): `web.tls.*` and `web.trusted_proxies`, TLS/mTLS listener, right-to-left `X-Forwarded-For`, rightmost `X-Forwarded-Proto`, resolved client address and scheme in the request context, HSTS/Secure cookies/CSP upgrade.
-- Step 28's declined items are in [`state/step28/declined.md`](state/step28/declined.md); step 29's are in [`state/step29/declined.md`](state/step29/declined.md) (none yet).
-- The project is designed against open-source NetBox but must work on NetBox Cloud and Enterprise too ([`decisions/design-against-open-source-netbox.md`](decisions/design-against-open-source-netbox.md)).
-- The maintainer settles each step's design before code. Put the decisions below to the maintainer, each with a recommendation, and record the answers in `decisions/step30-auth-decisions.md`.
+- The milestone 3 plan is in [`decisions/m3-plan-decisions.md`](decisions/m3-plan-decisions.md), with the maintainer's answers of 2026-12-18. The working plan is `plans/m3-web-ui.md`, now tracked in the repository.
+- [ADR 0045](../adr/0045-web-ui-side-navigation-and-themes.md): Style A with a dark left side navigation, built-in themes, templ + htmx, embedded assets, strict CSP.
+- [ADR 0046](../adr/0046-sign-in-methods-and-proxy-authentication.md): local accounts, OpenID Connect, SAML, opt-in proxy authentication, and SCIM.
+- [ADR 0047](../adr/0047-sessions-and-openid-connect-library.md): our own sessions table (scs evaluated and rejected), hashed tokens, rotation, expiry, revocation, cookie flags; `go-oidc` plus `golang.org/x/oauth2` for step 32.
+- [ADR 0050](../adr/0050-https-mtls-and-trusted-proxies.md): HTTPS, mTLS and trusted proxies.
+- Step 30's decisions are in [`decisions/step30-auth-decisions.md`](decisions/step30-auth-decisions.md): the five `auth.*` settings, argon2id passwords with strict PHC parsing, the `users`/`sessions`/`role_grants` tables, the eight actions and four built-in roles in `internal/policy`, deny-by-default authorization, the `user` CLI commands with the last-administrator guard, audit actor `web_user` through `web` with the `auth_method` column.
+- `internal/policy` was deliberately shaped for step 31: `ActionsForRoles` resolves built-in names from a map today, and step 31 replaces the map lookup with a store lookup for custom roles while keeping the same interface; `role_grants.role` stores the role name, so custom roles need no change to that table.
+- Step 30's declined items are in [`state/step30/declined.md`](state/step30/declined.md): rate-limited sign-ins and 403s aren't audited (ADR 0034); sidebar action-filtering of real pages is step 31's; Approver equals Operator plus `approve` until milestone 4 gives approval policies meaning.
+- The maintainer settles each step's design before code. Put the decisions below to the maintainer, each with a recommendation, and record the answers in `decisions/step31-roles-admin-decisions.md`.
 
 ## What is done
 
-- Milestone 1 (list and compare manufacturers and device types) is complete.
-- Milestone 2 (import and sync manufacturers and device types) is complete, including step 26's creation parity test.
-- Step 27 (M3 plan, ADRs 0045 and 0046) is merged in #64.
-- Step 28 is merged in #65:
-  - `serve` command in [`cmd/netbox-trueup-ai/serve.go`](../../cmd/netbox-trueup-ai/serve.go): loads configuration, opens and migrates the store, listens, logs the address, drains HTTP for 15 seconds on SIGINT/SIGTERM, stops the job worker (step 37 hook), closes the store, and logs each step. Exit 0 on clean shutdown, 1 on listen/serve/forced-close/store-close error, 3 on configuration error.
-  - [`internal/web`](../../internal/web/README.md): templ layout with the dark left sidebar, subhead and container, setup page, `/healthz`, `/theme`, 404/500 pages, embedded assets, and the middleware chain (request ID, client address and scheme resolution, structured logging, security headers with strict CSP, recovery, `http.CrossOriginProtection`, `http.MaxBytesReader`, per-route token-bucket rate limits).
-  - Themes: `netbox` (default), `light` and `dark` as CSS custom properties; `data-theme` set server-side from the user preference (step 30+), the `trueup_theme` cookie or `web.theme`; the sidebar form POSTs to `/theme` and works without JavaScript.
-  - Build: templ and esbuild pinned in `mise.toml`; `package.json`/`package-lock.json` pin esbuild and htmx; `make generate` runs templ and esbuild; `make generate-check` regenerates into a temp directory and diffs; generated `*_templ.go` and `internal/web/assets/dist/*` are committed and embedded with `//go:embed`; `make tools` runs `mise install` and `npm ci`; CI's lint job runs `npm ci` before `make generate-check`.
-  - `web.base_url` path prefixes are supported: routes mount under the path, links and cookies include it, and `/trueup` redirects to `/trueup/`.
-- Step 29 is in PR #68:
-  - Settings in [`internal/config`](../../internal/config): `web.tls.enabled` (default false), `web.tls.cert_file`, `web.tls.key_file`, `web.tls.client_ca_file`, `web.tls.min_version` (default `1.2`, values `1.2` or `1.3`) and `web.trusted_proxies` (IPv4/IPv6 CIDRs). `web.tls.*` are process settings; `web.trusted_proxies` is a runtime setting in step 36. Certificate, key and CA files are read and validated at load; bad files are configuration errors (exit 3). Warnings for TLS enabled with a non-https `web.base_url`, a world-readable key file, and `0.0.0.0/0` or `::/0` trusted proxies.
-  - `serve` builds the `tls.Config` (TLS 1.2 or 1.3, certificate chain, `RequireAndVerifyClientCert` with a client CA pool for mTLS, HTTP/2 on, no `InsecureSkipVerify`); `web.Server.Serve` uses `ServeTLS` when `TLSConfig` is set and plain HTTP otherwise; certificates reload on restart.
-  - Trusted proxy resolution: `X-Forwarded-For` and `X-Forwarded-Proto` are trusted only when `RemoteAddr` is in `web.trusted_proxies`; `X-Forwarded-For` is walked right to left, skipping trusted addresses; malformed headers are ignored; `X-Forwarded-Proto` takes the rightmost value and accepts only `http` or `https`; `X-Forwarded-Host`, `Forwarded` and `X-Real-IP` are never trusted. The resolved client address and scheme are stored in the request context and used for logging, rate limiting, security headers, cookies and later audit events.
-  - HSTS `max-age=31536000`, `Secure` cookies and CSP `upgrade-insecure-requests` when `web.base_url` is `https` or the resolved scheme is `https`.
-  - Tests: `internal/config` covers settings, validation, warnings, list syntax and `config show`; `internal/web` covers TLS and mTLS with generated certificates, TLS minimum versions, HTTP/2, trusted and untrusted forwarded headers, client address resolution, HSTS, Secure cookies, CSP upgrade, redirects with hostile host headers and rate limits keyed by the resolved client; `cmd` covers `serve` TLS and mTLS listeners, bad certificate/key exit 3, `webTLSConfig` and help text.
-  - Gates: `make check`, `make lint-repo` and `make generate-check` pass; 31/31 mutations killed in `.cache/step29/mutate.py`; review checklists applied; no declined items yet.
-  - Docs updated: `docs/configuration.md`, `docs/usage.md` (Kubernetes with a proxy and mTLS), `docs/architecture.md`, `internal/web/README.md`, `docs/adr/0050-https-mtls-and-trusted-proxies.md`, `docs/adr/README.md`, `docs/roadmap.md` (step 29 done in #68), and the handoff decisions.
+- Milestones 1 and 2 are complete. Steps 27 (#64), 28 (#65) and 29 (#68) are merged.
+- Step 30 is in PR #69 (`feat/auth-local`):
+  - `internal/auth`: argon2id hashing (t=1, m=64 MiB, p=4, key 32, salt 16) as PHC strings with strict bounded parsing, constant-time verify with rehash detection, a dummy hash to equalize timing, the password policy, and 32-byte session tokens with SHA-256 hashes.
+  - `internal/policy`: eight actions and the built-in roles Viewer, Operator, Approver, Administrator; scope `everything`; union of grants; nothing granted by default.
+  - `internal/config`: `auth.local.enabled`, `auth.session.idle_timeout`, `auth.session.absolute_timeout`, `auth.session.cookie_name`, `auth.password.min_length`, with the idle-over-absolute check and the shared `CookieNameProblem` helper.
+  - Store on both engines (migration 00012): `users`, `sessions`, `role_grants`, the nullable `auth_method` column on `audit_events`; sign-in/out, session use with idle and absolute expiry, revocation, `DeleteExpiredSessions`, the last-administrator guard checked under a lock, all with audit events in the same transaction.
+  - `internal/web`: sign-in and sign-out pages in the shell, deny-by-default route table with a per-route action and a completeness test, session middleware, 403 page, navigation filtered by action, cookie flags, CSRF, safe local `next`, sign-in rate limits, per-user theme preference.
+  - `cmd`: `user create [--admin]`, `user passwd`, `user list`, `user disable`, `user delete`, each audited as a CLI actor; `serve` refuses to start (exit 3) when no sign-in method is enabled.
+  - Gates: `make check`, `make lint-repo`, `make generate-check`; 54 mutations in `.cache/step30/mutate.py` — 52 killed, 2 equivalent mutants documented; review checklists applied; declined items recorded.
+  - Docs: configuration, usage, architecture, `internal/auth/README.md`, `internal/policy/README.md`, `internal/web/README.md`, ADR 0047, `docs/tooling.md`, roadmap.
 
 ## What is next
 
-Step 30 as the roadmap has it ([docs/roadmap.md](../roadmap.md), milestone 3):
+Step 31 as the roadmap has it ([docs/roadmap.md](../roadmap.md), milestone 3):
 
-- `internal/auth` and `internal/policy`: argon2id local accounts, our own session table by default, built-in roles (Viewer, Operator, Approver, Administrator), role grants with scope "everything", and authorization checks in every handler.
-- Sign-in and sign-out pages, session rotation, idle and absolute expiry, revocation, `Secure`, `HttpOnly` and `SameSite=Lax` cookies, and safe local redirects.
-- CLI `user create --admin`, `user passwd`, `user list`, `user disable` and `user delete`; `auth.local.enabled` (default true); `serve` refuses to start if no authentication method is enabled; deleting the last enabled administrator is refused unless another authentication method is enabled.
-- Audit actor kind `web_user`, through `web`, the authentication method and the client address; sign-ins, failed sign-ins, sign-outs, user changes and role changes are audited.
-- ADR 0047 (to be written): sessions and the OpenID Connect library, closing the scs spike.
-- Store migrations on both engines: `users`, `sessions`, `role_grants`; store methods and shared tests.
-- Tests: password hashing, session lifecycle, cookie flags, CSRF, role checks, sign-in rate limit, audit events, store tests on both engines.
-- Docs: `docs/configuration.md`, `docs/usage.md`, `docs/architecture.md`.
+- `roles`, `role_grants` extension and `group_role_mappings` tables on both engines; built-in roles seeded; custom roles with any subset of actions; role grants to users and groups; group mappings to any role.
+- Users and Roles page: users (local and external), status, roles and last sign-in; create a local user when local sign-in is enabled; disable and delete users; roles list and editor; group mappings; SCIM providers and tokens (placeholders until step 35).
+- `internal/policy` switches from the built-in map to store-backed custom roles, keeping its interface.
+- The web UI must use the policy engine for everything: real pages appear in the sidebar, filtered by the signed-in user's actions, replacing step 30's placeholders as data pages arrive from step 38 on.
+- ADR 0049 (to be written): custom roles and permissions.
+- Tests: role CRUD, grants to users and groups, mapping precedence, policy resolution through the store, the pages and their authorization; mutations in `.cache/step31/mutate.py`.
+- Docs: `docs/configuration.md` (if any settings), `docs/usage.md`, `docs/architecture.md`, `internal/policy/README.md`, `internal/web/README.md`, `docs/adr/0049-*.md`, roadmap with the PR number after the PR opens.
 
 ### Read before proposing anything
 
-- **ADRs:** 0012 (layered configuration), 0014 (audit every action), 0015 (sign-in and provisioning, amended by 0046), 0016 (permissions and approval policies), 0018 (CLI conventions), 0034 (audit what changes what TrueUp manages), 0045 (web UI side navigation and themes), 0046 (sign-in methods and proxy authentication), 0050 (HTTPS, mTLS and trusted proxies), and step 28's and step 29's decisions.
-- **`docs/architecture.md`:** "Configuration", "Identity, access and audit", "Web UI (M3)", "Trust boundaries" (B4, B5, B8), "Package layout".
-- **`docs/tooling.md`:** §3.5 Web UI (`golang.org/x/crypto/argon2`, `scs` spike), §3.6 Configuration, CLI and service integration, §4 Code quality and testing.
-- **Code:** `internal/web` (`web.go`, `middleware.go`, `theme.go`, `ratelimit.go`, `tls_test.go`), `cmd/netbox-trueup-ai/serve.go`, `internal/config` (settings schema, loader, flags, validation), `internal/audit` (actors, through, actions, `By.ClientAddress`), `internal/store` (interface, sqlite, postgres, storetest), `internal/telemetry` (logging).
-- **Mockups:** `mockups/shared-a.css` and `mockups/style-a/` for the Style A look; the sign-in page should match the shell.
+- **ADRs:** 0014 (audit every action), 0016 (permissions and approval policies), 0018 (CLI conventions), 0034 (audit what changes what TrueUp manages), 0045, 0046, 0047, and step 30's decisions.
+- **`docs/architecture.md`:** "Identity, access and audit", "Web UI (M3)", "Trust boundaries" (B4), "Package layout".
+- **Code:** `internal/policy` (the interface step 31 must keep), `internal/store` (`auth.go`, `sqlite/auth.go`, `postgres/auth.go`, `storetest/auth.go` — `role_grants` lives there), `internal/web` (`web.go` route table, `auth.go`, `handlers*.templ`), `cmd/netbox-trueup-ai/user.go`, `internal/audit`.
+- **Mockups:** `mockups/shared-a.css` and `mockups/style-a/` for the Style A look; the admin pages should match the shell.
 
 ### Questions the design has to answer
 
-- **Settings names, defaults and bounds.** Exact keys for `auth.local.enabled` (default true), session idle and absolute timeouts, the session cookie name, and the password policy. Which are process settings (declared only) versus runtime settings (step 36)? How are they validated?
-- **Password hashing.** Argon2id parameters (time, memory, threads, key length, salt length), the PHC string format, constant-time verification, and rehashing when parameters change. How is the password read by the CLI without putting it on the command line?
-- **Sessions.** The `sessions` table schema, token generation and hashing, cookie flags and `Path`, rotation on sign-in, idle and absolute expiry, how often `last_seen` is updated, revocation on sign-out, disable, delete and password change, and cleanup of expired sessions. Does `scs` fit, or is our own table better (ADR 0047)?
-- **Roles and actions.** The action list and the built-in role matrix (Viewer, Operator, Approver, Administrator), role grants with scope "everything" in M3, and how custom roles (step 31) will extend it. With approval policies off in M3, applying is approving.
-- **Authorization middleware.** How every handler declares the action it needs, deny by default, the 403 page, hiding unavailable navigation items, and tests for each role.
-- **CLI user commands.** `user create --admin`, `user passwd`, `user list`, `user disable`, `user delete`; how passwords are prompted for; audit as CLI actors; the first-administrator bootstrap; the last-administrator guard; `serve` refusing to start when no authentication method is enabled.
-- **Sign-in and sign-out.** Routes, generic error messages, rate limits (10/minute per IP and 5/15 minutes per IP and username), CSRF, safe local `next` redirects, the setup page when no users exist, and audit events for sign-in, failed sign-in and sign-out.
-- **Audit.** `audit.ActorKind` `WebUser`, `audit.Through` `Web`, the authentication method and the client address from step 29; which actions are audited and what details they carry.
-- **ADR 0047.** What it records: our own session table (or `scs`), token hashing, rotation, expiry, revocation, cookie flags, and the OpenID Connect library (`go-oidc` plus `golang.org/x/oauth2`, used in step 32).
-- **Tests and mutations.** Password hashing, session lifecycle, cookie flags, CSRF, role checks, sign-in rate limit, audit events, store tests on both engines; mutations for password verification, session expiry, revocation, role checks, the last-administrator guard, rate limits and cookie flags.
-- **Docs.** `docs/configuration.md`, `docs/usage.md`, `docs/architecture.md`, `internal/auth/README.md` (if a new package), `docs/adr/0047-*.md`, and `docs/roadmap.md` with the PR number after the PR opens.
+- **`roles` table.** Columns (name, description, built-in flag or `is_system`, timestamps), name rules, and how built-in roles are seeded (migration or code) and protected from editing or deletion. Can a built-in role's action set be changed, or only custom roles' action sets?
+- **Custom role actions.** Store the action subset as rows (`role_actions`) or a JSON/text column? How is an unknown or removed action handled? M3 actions come from `policy.AllActions()`.
+- **Groups.** TrueUp has no groups table today. Where do groups come from before OIDC/SAML/SCIM (steps 32–35) — a minimal `groups` table managed here, or does `group_role_mappings` only gain meaning in step 32? What does the UI do about group mappings in the meantime?
+- **Grants to groups.** A user's effective actions become the union of their direct grants and the grants of their groups; how is that resolved per request (join, cached on the session)? Does a role grant to a group revoke anything when changed (step 30 decided grants need no revocation because authorization reads grants each request)?
+- **`policy` interface change.** How `ActionsForRoles` gains a store-backed variant without giving `policy` I/O (keep it pure; the store resolves custom roles and hands `policy` action sets?).
+- **Users and Roles page.** Routes and their required actions (`admin`?), pagination, the user detail and edit flow, the role editor (checkbox matrix of actions), safety rails (last-administrator guard applies to the web UI too), and whether the CLI gains `role` commands (`role list/create/edit/delete`, `user grant/revoke`).
+- **Audit.** New actions for role changes (`role.created`, `role.updated`, `role.deleted`, `role.granted` exists, `role.revoked`, `user.role_granted`, `user.role_revoked`?) and what details they carry; the same-transaction rule holds.
+- **SCIM placeholders.** The roadmap lists "SCIM providers and tokens" on the page; show nothing until step 35, or a disabled section?
+- **Tests and mutations.** Policy resolution through the store on both engines; the pages' authorization per role; mutations for role resolution, grant union, built-in protection, the last-administrator guard from the web, route actions.
+- **ADR 0049.** What it records: custom roles as named action subsets, grants to users and groups, group mappings from external providers, built-in roles seeded and immutable (or what is mutable), and the interface between store-backed roles and `internal/policy`.
 
 ### Decisions to put to the maintainer, each with a recommendation
 
-1. **Settings names and defaults.** Add `auth.local.enabled` (bool, default true), `auth.session.idle_timeout` (default `12h`, bounds `5m`–`7d`), `auth.session.absolute_timeout` (default `7d`, bounds `1h`–`30d`), `auth.session.cookie_name` (default `trueup_session`) and `auth.password.min_length` (default `12`, bounds `8`–`128`). `auth.local.enabled` and the session timeouts are runtime settings in step 36, declared only in step 30; `auth.session.cookie_name` and `auth.password.min_length` are process settings. `auth.local.enabled` false disables local sign-in and allows local users to be deleted; `serve` refuses to start if no authentication method is enabled.
-2. **Password hashing.** Argon2id with time 1, memory 64 MiB, threads 4, key length 32 and salt length 16, stored in PHC string format (`$argon2id$v=19$m=65536,t=1,p=4$...`), verified in constant time, and rehashed on sign-in when the parameters change. Passwords are read from a terminal prompt (or stdin when not a terminal), never from a flag or environment variable.
-3. **Sessions.** Our own `sessions` table: ID, user ID, SHA-256 hash of a 32-byte random token, created, last seen, idle expiry, absolute expiry, revoked time, client address and user agent. The cookie is `HttpOnly`, `SameSite=Lax`, `Secure` when HTTPS, `Path` = base path or `/`, and `Max-Age` = the absolute timeout. Rotate the token on sign-in; update `last_seen` at most once a minute; revoke on sign-out, disable, delete and password change; delete expired sessions periodically. ADR 0047 records the choice and evaluates `scs`.
-4. **Roles and actions.** Actions: view; import and choose primaries; override and edit; build plans; approve plans; apply plans; create branches; administer sources, settings, policies, users and webhooks. Built-in roles: Viewer (view), Operator (view, import and choose primaries, override and edit, build plans, apply plans), Approver (view, approve plans, apply plans), Administrator (all actions). With approval policies off in M3, applying is approving. Role grants have scope "everything" in M3; custom roles arrive in step 31.
-5. **Authorization middleware.** Every handler declares the action it needs; deny by default; a 403 page in the shell layout; navigation hides items the user can't use; tests for each role and each route.
-6. **CLI user commands.** `user create --admin`, `user passwd`, `user list`, `user disable`, `user delete`; passwords prompted for, never on the command line; audited as CLI actors; `--admin` grants the Administrator role; the first administrator is created with `user create --admin`; deleting the last enabled administrator is refused unless another authentication method is enabled; `user disable` and `user delete` revoke sessions.
-7. **Sign-in and sign-out.** `/signin` GET and POST, `/signout` POST; generic error messages; rate limits 10/minute per IP and 5/15 minutes per IP and username; CSRF via `http.CrossOriginProtection`; safe local `next` redirects; `/` shows the setup page when no users exist and no external authentication method is configured, otherwise redirects to `/signin` or the home page; audit sign-in, failed sign-in and sign-out with the authentication method and client address.
-8. **Audit.** Add `audit.ActorKind` `WebUser`, `audit.Through` `Web`, the authentication method and the client address from step 29; record sign-in, failed sign-in, sign-out, user changes and role changes; keep the audit log append-only and in the same transaction as the change.
-9. **ADR 0047.** Write `docs/adr/0047-sessions-and-openid-connect-library.md` recording our own session table (or `scs` if the spike shows it is clearly better), token hashing, rotation, expiry, revocation, cookie flags, and the OpenID Connect library (`go-oidc` plus `golang.org/x/oauth2`, used in step 32).
-10. **Tests and mutations.** Add tests for password hashing, session lifecycle, cookie flags, CSRF, role checks, sign-in rate limits, audit events and store tests on both engines; add mutations for password verification, session expiry, revocation, role checks, the last-administrator guard, rate limits and cookie flags to `.cache/step30/mutate.py`.
-11. **Docs.** Update `docs/configuration.md`, `docs/usage.md`, `docs/architecture.md`, `internal/auth/README.md` (if a new package), `docs/adr/0047-*.md`, and `docs/roadmap.md` with the PR number after the PR opens.
+Recommendations are drafts for the maintainer; refine them with the findings above before asking.
+
+1. **`roles` table.** `roles(id, name unique, description, is_system bool, created_at, updated_at)`; action subsets as `role_actions(role_id, action)` rows so grants and checks are joins; built-in roles seeded by migration and protected: `is_system` roles can't be deleted and their names are fixed, but their action sets may be edited except for Administrator (keep Administrator every action, checked in code).
+2. **`group_role_mappings` and groups.** Add a minimal `groups(id, name unique, source, created_at)` table with `source` `local` for now, and `group_role_mappings(group_id, role, scope)` mirroring `role_grants`; steps 32–35 populate groups from OIDC/SAML/SCIM with their own `source`. Group membership lives with the providers' users (`user_groups` join added in step 32); in step 31 mappings can only reference local groups, so the UI shows the section with an explanation and no providers yet — or defer the section to step 32 if the maintainer prefers.
+3. **Policy resolution.** Keep `internal/policy` I/O-free; add a store method that returns a user's effective role names (direct grants plus group grants), and resolve custom roles' action sets through the store into the existing `policy.ActionsForRoles`-shaped API. Recompute per request; no caching in M3.
+4. **Web admin pages.** `/admin/users` and `/admin/roles` requiring the `admin` action: user list with status, roles and last sign-in; create local user (when `auth.local.enabled`), disable, delete, grant and revoke roles; role list and editor with the action matrix, custom roles creatable, built-in roles read-only or action-editable per decision 1. Reuse the last-administrator guard, exposed in the UI as a refusal message.
+5. **CLI role commands.** Add `role list/create/update/delete` and `user grant`/`user revoke` so everything the web page does is reachable headless; same store methods and audit events. Alternatively defer to step 36's settings story if the maintainer wants the PR smaller.
+6. **Audit actions.** `role.created`, `role.updated`, `role.deleted`, `role.revoked`, and `user.role_granted`/`user.role_revoked` for grants (keeping step 30's `role.granted` semantics or renaming it consistently); details carry the role name and changed actions; events in the same transaction as the change.
+7. **ADR 0049.** Write `docs/adr/0049-custom-roles-and-permissions.md` with the chosen shape above, and a row in `docs/adr/README.md`.
+8. **Tests and mutations.** Store tests on both engines for roles, grants and the effective-actions query; `internal/policy` tests unchanged plus new store-backed resolution tests; web tests per role per admin route; mutations in `.cache/step31/mutate.py` for grant union, built-in protections, the guard from the web, route actions, audit skips.
+9. **Docs.** `docs/usage.md` (new commands), `docs/architecture.md`, `internal/policy/README.md`, `internal/web/README.md`, ADR 0049, roadmap with the PR number after the PR opens.
 
 ## Gates
 
@@ -97,9 +87,9 @@ Step 30 as the roadmap has it ([docs/roadmap.md](../roadmap.md), milestone 3):
 - `make lint-repo`
 - `make generate-check`
 - The review checklists: [`code-review`](../skills/code-review/SKILL.md), [`security-review`](../skills/security-review/SKILL.md) and [`silent-failure-review`](../skills/silent-failure-review/SKILL.md)
-- Mutations: break password verification, session expiry, revocation, role checks, the last-administrator guard, rate limits and cookie flags in a copy of the tree under `.cache/mut`, and see the tests fail. Keep every mutation in `.cache/step30/mutate.py` so it can be rerun.
-- Declined review items: list each one in the PR with its reason, and keep a running list in `docs/handoff/state/step30/declined.md`.
-- Docs to update: `docs/configuration.md`, `docs/usage.md`, `docs/architecture.md`, `internal/auth/README.md` (if a new package), `docs/adr/0047-*.md`, and `docs/roadmap.md` with the real PR number in a commit after the PR opens.
+- Mutations: break role resolution, the grant union, built-in role protection, the last-administrator guard from the web, route actions and audit recording in a copy of the tree under `.cache/mut`, and see the tests fail. Keep every mutation in `.cache/step31/mutate.py` so it can be rerun.
+- Declined review items: list each one in the PR with its reason, and keep a running list in `docs/handoff/state/step31/declined.md`.
+- Docs to update: as listed, and `docs/roadmap.md` with the real PR number in a commit after the PR opens.
 
 ## Gotchas
 
@@ -107,16 +97,14 @@ Step 30 as the roadmap has it ([docs/roadmap.md](../roadmap.md), milestone 3):
 
 - Never `cd` into `.cache/`, fetched trees or the integration copies; use absolute paths, or `make -C`, `go -C`.
 - TrueUp reads every `TRUEUP_` environment variable as a setting, so name a profiling or test variable otherwise.
-- A measurement's config points `netbox.token_file` at `.cache/netbox/token`; never put the token in a config, since an error can print it.
-- A tool call's JSON can turn `\uXXXX` escapes into literal characters: build Go escapes with `chr(92)` in a Python script, and check the result.
-- go-cmp panics on unexported fields, so keep JSON result types that tests compare free of them; use `cmpopts.EquateComparable` for `netip.Prefix` and similar types.
-- A test helper that does I/O takes `ctx` first.
-- `tail` on a full test run's output can hide a failing package: grep for `FAIL` too.
-- A background command's output file is its whole transcript: don't read it; wait for its completion notification.
-- The GPG cache lasts about 10 minutes, shorter than a review round. Keep each commit message in `.cache/commit-step30*.txt` and stage beforehand. Commit with `timeout 90 git commit ...`: a timed-out pinentry otherwise hangs. If signing times out, stop and ask the maintainer to unlock it (`echo test | gpg --clearsign > /dev/null`), then retry. Ask once for several commits where you can. Check with `git log --show-signature -1`. Lefthook's lint reads the working tree, so stash unstaged changes that don't build before committing.
-- This machine runs other projects' containers. Filter `docker ps`, and never touch them.
-- Step 28/29 traps: templ treats `for`/`if`/`switch` in text as statements (write `{ "for" }`); templ auto-imports `github.com/a-h/templ`; `templ generate -f` is one file, use `-path`; `go get` adds templ as indirect until `go mod tidy`; CodeQL's `go/bad-redirect-check` wants an explicit second-character check; `http.CrossOriginProtection` needs `AddTrustedOrigin` for `web.base_url` behind a proxy that rewrites `Host`; gosec G124/G710/G402/G705 and `contextcheck` need targeted `//nolint` comments; `noctx` wants `NewRequestWithContext`, `net.ListenConfig` and `http.NewRequestWithContext` in tests; `make tools` runs `npm ci`; `serve` tests inject a listener through `app.listenFn` (ctx first); `internal/web` tests use `Config.testHandler` at `/__test`; `safeLocalPath` must check decoded `u.Path`; `render` must write 500 on template errors; `serve` must close the listener and exit 1 on forced shutdown; `web.idle_timeout` uses `shortDuration` so `config show` prints `1m`; `plans/` is untracked and shouldn't be committed; `apply_diff` can turn leading spaces in raw YAML strings into tabs, so check test fixtures with Python and use spaces; `web.tls.min_version` is `kindScalar` so YAML `1.3` works unquoted; `web.trusted_proxies` is a YAML list in the file and comma-separated in the environment and flag; `web.tls.*` files are read at load, so a bad file is exit 3; `web.trusted_proxies` is runtime in step 36, declared only in step 29.
+- The GPG cache lasts about 10 minutes, shorter than a review round. Keep each commit message in `.cache/commit-step31*.txt` and stage beforehand. Commit with `timeout 90 git commit ...`. If signing times out, stop and ask the maintainer to unlock it, then retry. Check with `git log --show-signature -1`. Lefthook's lint reads the working tree, so stash unstaged changes that don't build before committing.
+- `plans/` is now tracked (step 30's `docs: track the milestone 3 plan`), so plan edits are committed, not ignored.
+- `TestWriteTimeoutOverHTTP2` in `internal/netbox` is timing-sensitive (100 ms timeout) and fails occasionally under parallel load; it passes standalone. Re-run `make check` before assuming a step-31 regression.
+- Mutation harness traps from step 30: replacements must keep every symbol they orphan referenced (an unused import or local breaks the build and the harness reports ERROR, not SURVIVED); `storetest` subtests run as `-run 'TestStore/<name_with_underscores>'`; give slow mutants (serve, argon2-heavy) a per-mutation `timeout`.
+- Step 30 traps: argon2 hashing is slow by design, so cap test logins; the session cookie `Path` is the base path, so cookie assertions in tests must match it; `UseSession` rejects disabled users as defence in depth even though disabling revokes sessions in the same transaction; the last-administrator guard counts only enabled administrators (the SQL excludes `disabled_at IS NOT NULL`); the store refuses `user create`/`passwd` CLI paths when `auth.local.enabled` is false, but `user list`/`disable`/`delete` still work; `serve` checks the sign-in method itself, not configuration validation.
+- templ treats `for`/`if`/`switch` in text as statements (write `{ "for" }`); templ auto-imports `github.com/a-h/templ`; `make generate` runs templ and esbuild, and generated files are committed.
+- gosec and `contextcheck` need targeted `//nolint` comments only with a reason; never weaken a lint rule.
 
 ## Open questions
 
-- None yet. Put step 30's design decisions to the maintainer before writing code.
+- None yet. Put step 31's design decisions to the maintainer before writing code.
