@@ -293,6 +293,9 @@ func testSessionExpiry(t *testing.T, s store.Store) {
 	if !a.IdleExpires.Equal(at.Add(10 * time.Minute)) {
 		t.Errorf("session a: idle expires %v, want %v", a.IdleExpires, at.Add(10*time.Minute))
 	}
+	if _, err := s.UseSession(t.Context(), tokenHash("a"), at.Add(11*time.Minute), time.Hour); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("UseSession a past its idle expiry = %v; want an error wrapping ErrNotFound", err)
+	}
 	use, err := s.UseSession(t.Context(), tokenHash("a"), at.Add(5*time.Minute), 24*time.Hour)
 	if err != nil {
 		t.Fatalf("UseSession a: %v", err)

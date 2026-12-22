@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/auth"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/policy"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 )
 
@@ -208,8 +210,14 @@ func TestSigninGoodCredentialsSetCookieAndRedirect(t *testing.T) {
 	if cookie.SameSite != http.SameSiteLaxMode {
 		t.Errorf("SameSite = %v, want Lax", cookie.SameSite)
 	}
-	if cookie.MaxAge <= 0 {
-		t.Errorf("MaxAge = %d, want positive", cookie.MaxAge)
+	if want := int(12 * time.Hour / time.Second); cookie.MaxAge != want {
+		t.Errorf("MaxAge = %d, want %d", cookie.MaxAge, want)
+	}
+	if cookie.Secure {
+		t.Error("session cookie over plain HTTP is Secure")
+	}
+	if cookie.Path != "/" {
+		t.Errorf("Path = %q, want /", cookie.Path)
 	}
 	if len(f.sessions) != 1 {
 		t.Errorf("store holds %d sessions, want 1", len(f.sessions))
@@ -382,22 +390,60 @@ func TestSignoutRevokesAndClears(t *testing.T) {
 func TestSigninRateLimits(t *testing.T) {
 	t.Parallel()
 
-	s, _ := testAuthServer(t)
 	// The signin_user limit is five attempts per fifteen minutes per
-	// (address, username): the sixth attempt is refused before the
-	// password is looked at.
-	lastCode := 0
-	for range 11 {
-		rec := signin(t, s, "admin", "wrong")
-		if rec.Code == http.StatusTooManyRequests {
-			if rec.Header().Get("Retry-After") == "" {
-				t.Error("429 without Retry-After")
+	// (address, username): the sixth attempt at one account is refused
+	// before the password is looked at.
+	t.Run("per account", func(t *testing.T) {
+		s, _ := testAuthServer(t)
+		for n := 1; n <= 5; n++ {
+			if rec := signin(t, s, "admin", "wrong"); rec.Code != http.StatusUnauthorized {
+				t.Fatalf("attempt %d: status = %d, want 401", n, rec.Code)
 			}
-			return
 		}
-		lastCode = rec.Code
-	}
-	t.Errorf("11 attempts all passed the limit; last status = %d", lastCode)
+		rec := signin(t, s, "admin", "wrong")
+		if rec.Code != http.StatusTooManyRequests {
+			t.Errorf("sixth attempt: status = %d, want 429", rec.Code)
+		}
+		if rec.Header().Get("Retry-After") == "" {
+			t.Error("429 without Retry-After")
+		}
+	})
+
+	// The signin_ip limit is ten attempts a minute per address, over
+	// any mix of usernames.
+	t.Run("per address", func(t *testing.T) {
+		s, _ := testAuthServer(t)
+		for n := range 10 {
+			rec := signin(t, s, fmt.Sprintf("user%d", n), "wrong")
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("attempt %d: status = %d, want 401", n+1, rec.Code)
+			}
+		}
+		if rec := signin(t, s, "user10", "wrong"); rec.Code != http.StatusTooManyRequests {
+			t.Errorf("eleventh attempt: status = %d, want 429", rec.Code)
+		}
+	})
+
+	// The buckets are keyed by the address and the username together:
+	// the same account tried from two addresses doesn't fill one
+	// bucket.
+	t.Run("per address and account", func(t *testing.T) {
+		s, _ := testAuthServer(t)
+		for _, ip := range []string{"192.0.2.1:1", "198.51.100.7:1"} {
+			for range 3 {
+				form := url.Values{"username": {"admin"}, "password": {"wrong"}}
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://example.com/signin",
+					strings.NewReader(form.Encode()))
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				req.RemoteAddr = ip
+				rec := httptest.NewRecorder()
+				s.Handler().ServeHTTP(rec, req)
+				if rec.Code != http.StatusUnauthorized {
+					t.Fatalf("from %s: status = %d, want 401", ip, rec.Code)
+				}
+			}
+		}
+	})
 }
 
 func TestSigninLocalDisabledSaysSo(t *testing.T) {
@@ -446,6 +492,23 @@ func TestFailedSigninIsAudited(t *testing.T) {
 	}
 	if e.AuthMethod != authMethodLocal {
 		t.Errorf("auth method = %q, want %q", e.AuthMethod, authMethodLocal)
+	}
+
+	// A failed sign-in naming no known user is recorded too, with the
+	// name probed and no ID, so name-probing shows up in the log.
+	signin(t, s, "nobody", testPassword)
+	if len(f.events) != 2 {
+		t.Fatalf("events after a failed sign-in for nobody = %d, want 2", len(f.events))
+	}
+	e = f.events[1]
+	if e.Action != audit.AuthSignInFailed || e.Result != audit.Failed {
+		t.Errorf("event = %s/%s, want %s/%s", e.Action, e.Result, audit.AuthSignInFailed, audit.Failed)
+	}
+	if e.Actor.Kind != audit.WebUser || e.Actor.Name != "nobody" || e.Actor.ID != "" {
+		t.Errorf("actor = %+v, want web_user nobody with no ID", e.Actor)
+	}
+	if e.Through != audit.Web {
+		t.Errorf("through = %q, want %q", e.Through, audit.Web)
 	}
 }
 
@@ -535,5 +598,78 @@ func TestThemePreferenceSavedForSignedInUser(t *testing.T) {
 		map[string]string{"Cookie": cookieHeader(cookie)})
 	if !strings.Contains(rec.Body.String(), `data-theme="dark"`) {
 		t.Error("the page did not render in the saved theme")
+	}
+}
+
+func TestSessionCookieSecureAndScopedToTheBasePath(t *testing.T) {
+	t.Parallel()
+
+	hash, err := auth.HashPassword(testPassword)
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	f := newFakeAuth(store.User{ID: 1, Username: "admin", Kind: "local", PasswordHash: hash, Roles: []string{"administrator"}})
+	s, _ := testServer(t, func(c *Config) {
+		c.Auth = f
+		c.LocalEnabled = true
+		c.BaseURL = "https://trueup.example.com/trueup"
+		c.Session = config.AuthSession{IdleTimeout: 30 * time.Minute, AbsoluteTimeout: 12 * time.Hour}
+	})
+	form := url.Values{"username": {"admin"}, "password": {testPassword}}
+	rec := do(t, s, http.MethodPost, "https://trueup.example.com/trueup/signin",
+		strings.NewReader(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("sign-in status = %d, want 303 (body: %s)", rec.Code, rec.Body.String())
+	}
+	cookie := sessionCookie(t, rec)
+	if cookie == nil {
+		t.Fatal("no session cookie set")
+	}
+	if !cookie.Secure {
+		t.Error("session cookie over HTTPS is not Secure")
+	}
+	if cookie.Path != "/trueup" {
+		t.Errorf("Path = %q, want the base path /trueup", cookie.Path)
+	}
+}
+
+func TestGuardRequiresTheRoutesAction(t *testing.T) {
+	t.Parallel()
+
+	s, _ := testAuthServer(t)
+	teapot := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	})
+	guarded := s.guard(policy.ActionAdmin, teapot)
+
+	// An anonymous request goes to the sign-in page...
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/admin", nil)
+	rec := httptest.NewRecorder()
+	guarded.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Errorf("anonymous: status = %d, want 303 to sign-in", rec.Code)
+	}
+
+	// ...a Viewer who is signed in gets a 403, and an administrator
+	// reaches the handler.
+	for _, tc := range []struct {
+		role string
+		want int
+	}{
+		{"viewer", http.StatusForbidden},
+		{"administrator", http.StatusTeapot},
+	} {
+		id := identity{
+			session: store.Session{Username: tc.role, Roles: []string{tc.role}},
+			actions: policy.ActionsForRoles([]string{tc.role}),
+		}
+		req := httptest.NewRequestWithContext(
+			context.WithValue(t.Context(), identityKey, id),
+			http.MethodGet, "http://example.com/admin", nil)
+		rec := httptest.NewRecorder()
+		guarded.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s: status = %d, want %d", tc.role, rec.Code, tc.want)
+		}
 	}
 }
