@@ -54,6 +54,9 @@ type app struct {
 	// wrapStore, if set, wraps the store openStore opens, so that a test
 	// can make what it records fail. Only tests set it.
 	wrapStore func(store.Store) store.Store
+	// stdin, if set, is where commands that need a password read it from.
+	// main sets it to os.Stdin; tests supply their own.
+	stdin io.Reader
 
 	// Set by loadConfig.
 	logger    *slog.Logger
@@ -103,7 +106,7 @@ effective settings and where each came from.`,
 	root.SetErr(a.stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	config.RegisterFlags(root.PersistentFlags())
-	root.AddCommand(newVersionCommand(), newConfigCommand(a), newNetBoxCommand(a), newPermissionsCommand(a), newSourceCommand(a), newMigrateCommand(a), newListCommand(a), newCompareCommand(a), newImportCommand(a), newFollowCommand(a), newUnlinkCommand(a), newLinksCommand(a), newPlanCommand(a), newApplyCommand(a), newRunCommand(a), newHistoryCommand(a), newAuditCommand(a), newServeCommand(a))
+	root.AddCommand(newVersionCommand(), newConfigCommand(a), newNetBoxCommand(a), newPermissionsCommand(a), newSourceCommand(a), newMigrateCommand(a), newListCommand(a), newCompareCommand(a), newImportCommand(a), newFollowCommand(a), newUnlinkCommand(a), newLinksCommand(a), newPlanCommand(a), newApplyCommand(a), newRunCommand(a), newHistoryCommand(a), newAuditCommand(a), newUserCommand(a), newServeCommand(a))
 	root.SetHelpCommand(newHelpCommand())
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()

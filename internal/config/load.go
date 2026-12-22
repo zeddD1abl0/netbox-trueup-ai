@@ -792,6 +792,7 @@ func (ld *loader) build(ctx context.Context, layers []*layer) *Config {
 		cfg.entries = append(cfg.entries, e)
 	}
 	ld.validateWebTLS(&cfg.Settings)
+	ld.validateAuth(&cfg.Settings)
 	return cfg
 }
 

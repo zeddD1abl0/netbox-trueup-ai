@@ -1,0 +1,57 @@
+package web
+
+templ signinPage(action string, next string, username string, disabled bool, message string) {
+	<div class="panel signin-panel">
+		<div class="panel-header">
+			<h2>Sign in</h2>
+		</div>
+		<div class="panel-body">
+			if message != "" {
+				<p class="form-error" role="alert">{ message }</p>
+			}
+			if disabled {
+				<p class="muted">Local sign-in is disabled.</p>
+			} else {
+				<form method="post" action={ action }>
+					<input type="hidden" name="next" value={ next }/>
+					<div class="form-field">
+						<label for="signin-username">Username</label>
+						<input id="signin-username" type="text" name="username" autocomplete="username" required autofocus value={ username }/>
+					</div>
+					<div class="form-field">
+						<label for="signin-password">Password</label>
+						<input id="signin-password" type="password" name="password" autocomplete="current-password" required/>
+					</div>
+					<button type="submit" class="btn primary">Sign in</button>
+				</form>
+			}
+		</div>
+	</div>
+}
+
+templ homePage(username string, authMethod string) {
+	<div class="panel">
+		<div class="panel-header">
+			<h2>Welcome</h2>
+		</div>
+		<div class="panel-body">
+			<p>Signed in as <span class="mono">{ username }</span> ({ authMethod }).</p>
+			<p class="muted">Sources, objects and plans arrive in later steps. Use the sidebar to get around, and sign out from the bottom of it.</p>
+		</div>
+	</div>
+}
+
+templ forbiddenPage(requestID string, homeURL string) {
+	<div class="panel">
+		<div class="panel-header">
+			<h2>Permission denied</h2>
+		</div>
+		<div class="panel-body">
+			<p>You don't have permission to do that.</p>
+			if requestID != "" {
+				<p class="muted">Request ID: <span class="mono">{ requestID }</span></p>
+			}
+			<p><a href={ homeURL }>Go to the home page</a></p>
+		</div>
+	</div>
+}

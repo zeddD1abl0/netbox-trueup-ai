@@ -19,7 +19,44 @@ type Settings struct {
 	Database Database
 	NetBox   NetBox
 	Web      Web
+	Auth     Auth
 	Sources  []Source
+}
+
+// Auth configures how people sign in to the web UI (ADR 0047).
+type Auth struct {
+	// Local is the built-in account store in TrueUp's database.
+	Local AuthLocal
+	// Session configures web sessions.
+	Session AuthSession
+	// Password configures what a local account's password must satisfy.
+	Password AuthPassword
+}
+
+// AuthLocal configures TrueUp's built-in accounts.
+type AuthLocal struct {
+	// Enabled lets `user create` and `user passwd` manage accounts and lets
+	// people sign in to the web UI with a username and password. Off, `serve`
+	// refuses to start with no other sign-in method.
+	Enabled bool
+}
+
+// AuthSession configures web sessions.
+type AuthSession struct {
+	// IdleTimeout is how long a session may go unused before it expires. An
+	// active session is extended up to AbsoluteTimeout.
+	IdleTimeout time.Duration
+	// AbsoluteTimeout is how long a session lives however active it is;
+	// signing in again starts a new session.
+	AbsoluteTimeout time.Duration
+	// CookieName is the name of the session cookie.
+	CookieName string
+}
+
+// AuthPassword configures local account passwords.
+type AuthPassword struct {
+	// MinLength is the fewest characters a password may have.
+	MinLength int
 }
 
 // Log configures logging.

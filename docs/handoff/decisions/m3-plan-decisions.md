@@ -2,7 +2,7 @@
 
 > Milestone 3 plan accepted 2026-12-18: steps 27-45, Style A with a dark left side menu, built-in light/dark/NetBox themes, local accounts, OIDC, SAML, opt-in proxy authentication from trusted proxies, SCIM, custom roles, settings from the database or the environment with the environment overriding the database, encrypted secrets in the database, HTTPS/mTLS/trusted proxies, the disabled Overrides placeholder, and Playwright tests.
 
-Milestone 3 ("web UI") planned and accepted 2026-12-18, after milestone 2 closed with step 26 in #59. The working plan is `plans/m3-web-ui.md`; the durable record is this note. Rules on NetBox editions: [[design-against-open-source-netbox]].
+Milestone 3 ("web UI") planned and accepted 2026-12-18, after milestone 2 closed with step 26 in #59. The working plan is [`plans/m3-web-ui.md`](../../plans/m3-web-ui.md); the durable record is this note. Rules on NetBox editions: [[design-against-open-source-netbox]].
 
 **Steps (accepted):** 27 plan M3 (roadmap, architecture, tooling, ADR 0045, ADR 0046); 28 web shell with side navigation and built-in themes; 29 HTTPS, mTLS and trusted proxies; 30 local accounts, sessions and built-in roles; 31 custom roles and user and role management; 32 OpenID Connect sign-in; 33 SAML sign-in; 34 proxy authentication; 35 SCIM provisioning; 36 runtime settings and secrets in the database; 37 jobs; 38 sources page; 39 search and object lists; 40 object page with the Overrides placeholder; 41 live edit; 42 import, primary and unlink; 43 runs, plans, apply and history; 44 audit log page; 45 end-to-end and performance tests and docs. Steps 28 and 30 can start after 27; 29 and 30 can run in parallel; 32, 33, 34, 35 and 36 can run in parallel after 30 and 31.
 

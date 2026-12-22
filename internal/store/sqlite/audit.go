@@ -86,6 +86,7 @@ func insertEventIDs(ctx context.Context, q *sqlitedb.Queries, events []audit.Eve
 			RunID:         nullInt(e.RunID),
 			PlanID:        nullInt(e.PlanID),
 			ChangeRef:     nullString(e.ChangeRef),
+			AuthMethod:    nullString(e.AuthMethod),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("record audit event %s: %w", e.Action, err)
@@ -172,6 +173,7 @@ func (s *Store) Events(ctx context.Context, f audit.Filter) (audit.Page, error) 
 				},
 				Through:       audit.Through(r.Through),
 				ClientAddress: r.ClientAddress.String,
+				AuthMethod:    r.AuthMethod.String,
 			},
 			Action:       audit.Action(r.Action),
 			Result:       audit.Result(r.Result),

@@ -321,7 +321,7 @@ Steps not connected in the graph can run in parallel. Each step updates the docs
   - `X-Forwarded-For` and `X-Forwarded-Proto` are trusted only from configured trusted proxies; the client address is resolved from the rightmost untrusted address; HSTS and Secure cookies follow `web.base_url` and the resolved scheme.
   - [ADR 0050](adr/0050-https-mtls-and-trusted-proxies.md): HTTPS, mTLS and trusted proxies.
 
-- **30. `feat(auth): local accounts, sessions and built-in roles`.**
+- **30. `feat(auth): local accounts, sessions and built-in roles`.** Done in #69.
   - `internal/auth` and `internal/policy`: argon2id local accounts, our own session table by default, built-in roles (Viewer, Operator, Approver, Administrator), role grants with scope "everything", and authorization checks in every handler.
   - Sign-in and sign-out pages, session rotation, idle and absolute expiry, revocation, `Secure`, `HttpOnly` and `SameSite=Lax` cookies, and safe local redirects.
   - CLI `user create --admin`, `user passwd`, `user list`, `user disable` and `user delete`; `auth.local.enabled` (default true); `serve` refuses to start if no authentication method is enabled; deleting the last enabled administrator is refused unless another authentication method is enabled.

@@ -112,6 +112,12 @@ func Run(t *testing.T, open Open) {
 		{"following refused, and what it refuses", testFollowRefusals},
 		{"concurrent follows take turns", testConcurrentFollows},
 		{"creating a branch", testBranchCreate},
+		{"users and role grants", testUsers},
+		{"signing in and sessions", testSignInSessions},
+		{"sessions expiring and cleanup", testSessionExpiry},
+		{"password changes", testPasswordChanges},
+		{"disabling and deleting users", testDisableDeleteUsers},
+		{"the last administrator", testLastAdmin},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -39,9 +39,10 @@ The token file holds the token alone, and should be readable by you only. To rea
 netbox-trueup-ai serve
 ```
 
-`serve` opens and migrates the database, listens on `web.listen` (by default `127.0.0.1:8080`), and serves the web UI's shell: the setup page, `/healthz`, the theme switcher and the embedded JavaScript and CSS. Sign-in and the data pages arrive in later steps; until then `/` explains how to create the first administrator with `netbox-trueup-ai user create --admin`.
+`serve` opens and migrates the database, listens on `web.listen` (by default `127.0.0.1:8080`), and serves the web UI: sign-in and sign-out, the home page, `/healthz`, the theme switcher and the embedded JavaScript and CSS. Every page but the sign-in page, `/healthz` and the static assets requires signing in; an unauthenticated visit is redirected to `/signin`, and sent back where it was going afterwards. When no account exists yet, `/` shows a setup page explaining how to create the first administrator with `netbox-trueup-ai user create --admin`.
 
-- **Themes.** The sidebar switches between the built-in `netbox` (default), `light` and `dark` themes. The choice is kept in the `trueup_theme` cookie for unauthenticated pages, and from step 30 in the signed-in user's preference. `web.theme` sets the default.
+- **Sign in and sign out.** `GET /signin` shows the sign-in form; signing in sets a session cookie and lands on the page a redirect came from, when that page is a safe local path. Sign-out is a POST from the sidebar. Sign-ins, failed sign-ins and sign-outs are audited, and failed sign-ins are rate limited per address and per address-and-username. Sessions expire when idle (`auth.session.idle_timeout`) and absolutely (`auth.session.absolute_timeout`); see [Authentication](configuration.md#authentication).
+- **Themes.** The sidebar switches between the built-in `netbox` (default), `light` and `dark` themes. A signed-in user's choice is saved to their account; unauthenticated pages keep it in the `trueup_theme` cookie. `web.theme` sets the default.
 - **HTTPS and mTLS.** By default `serve` listens with plain HTTP for an upstream reverse proxy. With `web.tls.enabled`, it listens with HTTPS directly, using `web.tls.cert_file` and `web.tls.key_file`; `web.tls.min_version` sets the lowest TLS version (`1.2` by default, or `1.3`). With `web.tls.client_ca_file`, clients must present a certificate signed by one of the CAs in that file (mTLS). Certificates, keys and the client CA are read and checked when settings load, so a bad file is a configuration error (exit 3); rotating them needs a restart. There is no way to turn off certificate verification.
 - **Trusted proxies.** `web.trusted_proxies` lists the CIDRs of reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted. Headers from any other address are ignored. `X-Forwarded-For` is walked from right to left, skipping trusted addresses; the first untrusted address is the client, or the leftmost if all are trusted. A malformed header is ignored and the connection's address is used. `X-Forwarded-Proto` is trusted only from a trusted proxy, and only `http` or `https` is accepted. `X-Forwarded-Host`, `Forwarded` and `X-Real-IP` are never trusted; redirects use `web.base_url` or relative paths. The resolved client address is used for logging, rate limiting and, from step 30, audit events.
 - **HSTS and cookies.** When `web.base_url` is `https` or the resolved scheme is `https`, responses carry `Strict-Transport-Security: max-age=31536000`, cookies are `Secure`, and the Content Security Policy includes `upgrade-insecure-requests`. HSTS is never sent on plain HTTP with no trusted HTTPS scheme.
@@ -73,6 +74,30 @@ web:
 - With `web.tls.enabled` off, the proxy connects over plain HTTP instead; keep `web.listen` on loopback or a private pod network, and still configure `web.trusted_proxies` and `web.base_url`.
 - For direct HTTPS without a proxy, set `web.tls.enabled` and the certificate and key, leave `web.trusted_proxies` empty, and point `web.base_url` at the HTTPS URL.
 - `web.tls.*` are process settings: restart TrueUp after rotating certificates, keys or the client CA. `web.trusted_proxies` becomes a runtime setting in step 36.
+
+## Managing users
+
+The web UI signs people in with local accounts until other sign-in methods arrive. The first account — an administrator — is made at the command line:
+
+```sh
+netbox-trueup-ai user create --admin alice
+```
+
+`create` prompts for the password twice without echo; with a pipe instead of a terminal it reads one line from standard input, so a script can pipe a password. A password needs at least `auth.password.min_length` characters (12 by default) and no control characters; TrueUp never takes a password as a flag or environment variable. Without `--admin` the account holds no roles until roles are granted. A username is 1 to 64 characters of lowercase letters, digits, dots, underscores and hyphens, starting with a letter or digit, and is stored lowercase, so `Alice` and `alice` name the same account.
+
+```console
+$ netbox-trueup-ai user list
+USERNAME  STATUS   ROLES          CREATED              LAST SIGN-IN
+alice     enabled  administrator  2026-12-21T09:00:00Z  2026-12-21T09:15:00Z
+bob       enabled  -              2026-12-21T09:05:00Z  -
+```
+
+- **`user passwd <username>`** prompts for a new password and revokes the account's web sessions, so every device signs in again.
+- **`user disable <username>`** stops the account signing in and revokes its sessions; its sign-ins are refused while it stays disabled.
+- **`user delete <username>`** removes the account, its sessions and its role grants.
+- **The last enabled administrator** — the only account that isn't disabled and holds the administrator role — can't be disabled or deleted while `auth.local.enabled` is true, so no one loses their way in; create another administrator first. While local accounts are off the guard lifts, since sign-in no longer depends on them.
+- **`auth.local.enabled` off** makes `user create` and `user passwd` refuse; `user list`, `user disable` and `user delete` still work, which is how local accounts are removed once another method signs people in. `serve` refuses to start while no sign-in method is enabled (exit 3).
+- Every change is recorded in the audit log as the operating system user running the command; `--output json` gives the same results as JSON. See [configuration.md](configuration.md#authentication) for the settings and how sessions work.
 
 ## Check NetBox and fetch the library
 

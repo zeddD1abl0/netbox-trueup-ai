@@ -33,6 +33,7 @@ type AuditEvent struct {
 	RunID         sql.NullInt64
 	PlanID        sql.NullInt64
 	ChangeRef     sql.NullString
+	AuthMethod    sql.NullString
 }
 
 type Branch struct {
@@ -183,6 +184,13 @@ type PlanSource struct {
 	LoadedAt    string
 }
 
+type RoleGrant struct {
+	ID     int64
+	UserID int64
+	Role   string
+	Scope  string
+}
+
 type Run struct {
 	ID             int64
 	NetboxUrl      string
@@ -192,6 +200,20 @@ type Run struct {
 	State          string
 	StartedAt      string
 	EndedAt        sql.NullString
+}
+
+type Session struct {
+	ID                int64
+	UserID            int64
+	TokenHash         string
+	AuthMethod        string
+	CreatedAt         string
+	LastSeenAt        string
+	IdleExpiresAt     string
+	AbsoluteExpiresAt string
+	RevokedAt         sql.NullString
+	ClientAddress     sql.NullString
+	UserAgent         string
 }
 
 type Snapshot struct {
@@ -223,4 +245,15 @@ type Source struct {
 	Ref       string
 	FetchedAt string
 	Error     sql.NullString
+}
+
+type User struct {
+	ID           int64
+	Username     string
+	Kind         string
+	PasswordHash sql.NullString
+	CreatedAt    string
+	LastSignInAt sql.NullString
+	DisabledAt   sql.NullString
+	Theme        sql.NullString
 }

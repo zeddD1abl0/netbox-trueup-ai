@@ -12,11 +12,15 @@ type Limit struct {
 	Burst int
 }
 
-// defaultLimits are the per-route limits for the routes that exist in step
-// 28. Sign-in (step 30) and live edit (step 41) add their own.
+// defaultLimits are the per-route limits. Live edit (step 41) adds its own.
 var defaultLimits = map[string]Limit{
 	// Ten theme changes a minute per client address.
 	"theme": {Rate: 10.0 / 60.0, Burst: 10},
+	// Ten sign-in attempts a minute per client address, and five per
+	// (address, username) per fifteen minutes, whichever runs out first
+	// (docs/handoff/state/step30/decisions.md §7).
+	"signin_ip":   {Rate: 10.0 / 60.0, Burst: 10},
+	"signin_user": {Rate: 5.0 / (15.0 * 60.0), Burst: 5},
 }
 
 // Limiter is an in-process token-bucket rate limiter keyed by route and

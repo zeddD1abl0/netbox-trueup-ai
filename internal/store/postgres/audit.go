@@ -123,6 +123,7 @@ func insertEventIDs(ctx context.Context, q *postgresdb.Queries, events []audit.E
 			RunID:         nullInt8(e.RunID),
 			PlanID:        nullInt8(e.PlanID),
 			ChangeRef:     nullText(e.ChangeRef),
+			AuthMethod:    nullText(e.AuthMethod),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("record audit event %s: %w", e.Action, err)
@@ -193,6 +194,7 @@ func (s *Store) Events(ctx context.Context, f audit.Filter) (audit.Page, error) 
 				},
 				Through:       audit.Through(r.Through),
 				ClientAddress: r.ClientAddress.String,
+				AuthMethod:    r.AuthMethod.String,
 			},
 			Action:       audit.Action(r.Action),
 			Result:       audit.Result(r.Result),

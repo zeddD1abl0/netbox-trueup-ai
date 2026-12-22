@@ -165,6 +165,21 @@ func TestAuditText(t *testing.T) {
 	if err := s.RecordEvents(t.Context(), []audit.Event{result}); err != nil {
 		t.Fatal(err)
 	}
+	// A web event names the signed-in user, and says how they signed in
+	// and from where.
+	web := audit.Event{
+		By: audit.By{
+			Actor:         audit.Actor{Kind: audit.WebUser, Name: "alice", ID: "7"},
+			Through:       audit.Web,
+			AuthMethod:    "local",
+			ClientAddress: "192.0.2.1",
+		},
+		Action: audit.AuthSignedIn, Result: audit.Succeeded,
+		Details: json.RawMessage(`{}`),
+	}
+	if err := s.RecordEvents(t.Context(), []audit.Event{web}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -196,13 +211,16 @@ func TestAuditText(t *testing.T) {
     error: "refused\u202e"
     before: {"u_height":1}
     note: "line\nbreak"
+
+#5  TIME  auth.signed_in  succeeded
+    by alice (7), through web (local) from 192.0.2.1
 `
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("audit (-want +got):\n%s", diff)
 	}
 
 	r = runCLI(t, nil, env, "audit", "--limit", "2")
-	if !strings.HasPrefix(r.stdout, "The latest 2 events that match; --limit 0 lists them all.\n\n#3 ") {
+	if !strings.HasPrefix(r.stdout, "The latest 2 events that match; --limit 0 lists them all.\n\n#4 ") {
 		t.Errorf("audit --limit 2 doesn't say more match:\n%s", r.stdout)
 	}
 }
@@ -240,7 +258,7 @@ func TestAuditFlags(t *testing.T) {
 	}{
 		{[]string{"--since", "yesterday"}, `--since "yesterday" is neither an RFC 3339 time`},
 		{[]string{"--until", "-5m"}, `--until "-5m" is a duration back from now that is negative`},
-		{[]string{"--action", "source.deleted"}, "--action source.deleted isn't an action TrueUp records; it records branch.created, branch.deleted, branch.merged, branch.restored, branch.reverted, link.added, link.primary_changed, link.promoted, link.removed, link.reverted, object.created, object.updated, plan.applied, plan.built, plan.recovered, request.added, request.withdrawn, run.abandoned, run.finished, run.started, source.added, source.new_version, source.reconfigured, source.removed"},
+		{[]string{"--action", "source.deleted"}, "--action source.deleted isn't an action TrueUp records; it records auth.sign_in_failed, auth.signed_in, auth.signed_out, branch.created, branch.deleted, branch.merged, branch.restored, branch.reverted, link.added, link.primary_changed, link.promoted, link.removed, link.reverted, object.created, object.updated, plan.applied, plan.built, plan.recovered, request.added, request.withdrawn, role.granted, run.abandoned, run.finished, run.started, source.added, source.new_version, source.reconfigured, source.removed, user.created, user.deleted, user.disabled, user.password_changed"},
 		{[]string{"--limit", "-1"}, "--limit must be 0, for all, or more, not -1"},
 		{[]string{"extra"}, `takes no arguments, but got "extra"`},
 		{[]string{"--since="}, "--since needs a time"},

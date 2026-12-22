@@ -33,6 +33,7 @@ type AuditEvent struct {
 	RunID         pgtype.Int8
 	PlanID        pgtype.Int8
 	ChangeRef     pgtype.Text
+	AuthMethod    pgtype.Text
 }
 
 type Branch struct {
@@ -183,6 +184,13 @@ type PlanSource struct {
 	LoadedAt    pgtype.Timestamptz
 }
 
+type RoleGrant struct {
+	ID     int64
+	UserID int64
+	Role   string
+	Scope  string
+}
+
 type Run struct {
 	ID             int64
 	NetboxUrl      string
@@ -192,6 +200,20 @@ type Run struct {
 	State          string
 	StartedAt      pgtype.Timestamptz
 	EndedAt        pgtype.Timestamptz
+}
+
+type Session struct {
+	ID                int64
+	UserID            int64
+	TokenHash         string
+	AuthMethod        string
+	CreatedAt         pgtype.Timestamptz
+	LastSeenAt        pgtype.Timestamptz
+	IdleExpiresAt     pgtype.Timestamptz
+	AbsoluteExpiresAt pgtype.Timestamptz
+	RevokedAt         pgtype.Timestamptz
+	ClientAddress     pgtype.Text
+	UserAgent         string
 }
 
 type Snapshot struct {
@@ -223,4 +245,15 @@ type Source struct {
 	Ref       string
 	FetchedAt pgtype.Timestamptz
 	Error     pgtype.Text
+}
+
+type User struct {
+	ID           int64
+	Username     string
+	Kind         string
+	PasswordHash pgtype.Text
+	CreatedAt    pgtype.Timestamptz
+	LastSignInAt pgtype.Timestamptz
+	DisabledAt   pgtype.Timestamptz
+	Theme        pgtype.Text
 }
