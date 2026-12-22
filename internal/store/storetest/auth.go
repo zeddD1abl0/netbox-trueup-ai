@@ -467,6 +467,11 @@ func testLastAdmin(t *testing.T, s store.Store) {
 	}
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	signIn(t, s, carol, "c1", at, time.Hour, 24*time.Hour)
+	// A disabled administrator is not another enabled one: while ann is
+	// only disabled, carol is still the last and can't go.
+	if err := s.DeleteUser(t.Context(), By, "carol", false); !errors.Is(err, store.ErrLastAdmin) {
+		t.Errorf("DeleteUser of the last enabled administrator, with a disabled one still recorded = %v; want an error wrapping ErrLastAdmin", err)
+	}
 	if err := s.DeleteUser(t.Context(), By, "ann", false); err != nil {
 		t.Fatalf("DeleteUser ann after disabling: %v", err)
 	}
