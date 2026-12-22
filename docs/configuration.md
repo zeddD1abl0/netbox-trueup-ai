@@ -113,6 +113,11 @@ A setting's environment variable is `TRUEUP_` followed by its key in upper case,
 | `web.tls.client_ca_file` | `TRUEUP_WEB_TLS_CLIENT_CA_FILE` | `--web-tls-client-ca-file` | not set | A PEM file of CA certificates that client certificates must chain to, for mTLS. Requires `web.tls.enabled`. |
 | `web.tls.min_version` | `TRUEUP_WEB_TLS_MIN_VERSION` | `--web-tls-min-version` | `1.2` | The lowest TLS version the HTTPS listener accepts: `1.2` or `1.3`. |
 | `web.trusted_proxies` | `TRUEUP_WEB_TRUSTED_PROXIES` | `--web-trusted-proxies` | none | IPv4 or IPv6 CIDRs of reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted. A YAML list in the config file; comma-separated in the environment and flag. A bare IP is an error; use `/32` or `/128`. Warns when `0.0.0.0/0` or `::/0` is included. |
+| `auth.local.enabled` | `TRUEUP_AUTH_LOCAL_ENABLED` | `--auth-local-enabled` | `true` | Whether local accounts can sign in to the web UI. Turn it off only when another sign-in method is configured; `serve` refuses to start when no method is enabled, and `user create` and `user passwd` refuse while it is off. See [Authentication](#authentication). |
+| `auth.session.idle_timeout` | `TRUEUP_AUTH_SESSION_IDLE_TIMEOUT` | `--auth-session-idle-timeout` | `12h` | How long a web session may go unused before it expires: a number and a unit, from `5m` to `7d`. Each request pushes it forward, up to the absolute limit. It must not exceed `auth.session.absolute_timeout`. |
+| `auth.session.absolute_timeout` | `TRUEUP_AUTH_SESSION_ABSOLUTE_TIMEOUT` | `--auth-session-absolute-timeout` | `168h` | How long a web session lives however active it is, from `1h` to `30d`. Signing in again starts a new one. |
+| `auth.session.cookie_name` | `TRUEUP_AUTH_SESSION_COOKIE_NAME` | `--auth-session-cookie-name` | `trueup_session` | The name of the session cookie: an HTTP token of at most 64 characters, and not `trueup_theme`, which the theme switcher uses. |
+| `auth.password.min_length` | `TRUEUP_AUTH_PASSWORD_MIN_LENGTH` | `--auth-password-min-length` | `12` | The fewest characters a local account's password may have, from 8 to 128, counted in characters. |
 | `sources` | `TRUEUP_SOURCES`, as JSON | none | none | The sources to read definitions from. See below. |
 
 ### Web UI
@@ -175,6 +180,29 @@ A limit can be a YAML number or a string, like other settings that take numbers.
 - Matching is case-sensitive.
 
 A file is read when an `include` pattern matches it, or `include` isn't set, and no `exclude` pattern does. A pattern can't start or end with `/`, or contain `.` or `..` as a name.
+
+## Authentication
+
+TrueUp's web UI requires signing in. Today the only method is local accounts, kept in TrueUp's database; OpenID Connect and the rest arrive in later steps ([ADR 0046](adr/0046-sign-in-methods-and-proxy-authentication.md), [ADR 0047](adr/0047-sessions-and-openid-connect-library.md)).
+
+- **Local accounts.** `auth.local.enabled` defaults to true. While it is false, local sign-in is off and `serve` refuses to start (exit 3) until another method is configured — in time, turning local accounts off is how a deployment that signs in elsewhere closes the local path. `user create` and `user passwd` also refuse while it is off. The first account is made with `user create --admin`; see [usage](usage.md#managing-users).
+- **Passwords.** Stored as argon2id hashes and never in the clear, and never accepted as a flag or environment variable — `user create` and `user passwd` prompt for them (or read them from a pipe). A password needs at least `auth.password.min_length` characters (counted in characters, not bytes), at most 1024 bytes, and no control characters. A hash made with weaker parameters than TrueUp uses now is quietly re-hashed when its user signs in.
+- **Sessions.** Signing in sets a session cookie named `auth.session.cookie_name`. The cookie is `HttpOnly` and `SameSite=Lax`, `Secure` over HTTPS, and scoped to TrueUp's base path; it holds only a random token, and the database keeps just its hash, so a database read can't be replayed as a cookie ([ADR 0047](adr/0047-sessions-and-openid-connect-library.md)). A session expires after `auth.session.idle_timeout` without a request — each request pushes the deadline forward — and always by `auth.session.absolute_timeout`; the idle timeout must not exceed the absolute one. Signing in replaces any session the cookie carried, and sign-out, a password change, disabling or deleting the account revoke its sessions at once. `serve` deletes expired sessions hourly.
+- **Failed sign-ins** are answered the same way whether the account doesn't exist, is disabled or the password is wrong, and are rate limited per address and per address-and-username; every sign-in, failure and sign-out is audited.
+- **The last enabled administrator** can't be disabled or deleted by `user disable` and `user delete` while local accounts are enabled, so a deployment can't lock itself out; while `auth.local.enabled` is false, the guard lifts, since sign-in doesn't depend on local accounts then.
+
+For example, a deployment that keeps local sign-in but shortens sessions:
+
+```yaml
+auth:
+  local:
+    enabled: true
+  session:
+    idle_timeout: 8h
+    absolute_timeout: 24h
+  password:
+    min_length: 16
+```
 
 ## Connecting to NetBox
 

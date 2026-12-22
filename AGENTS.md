@@ -8,7 +8,7 @@ NetBox TrueUp AI is a Go server that keeps [NetBox](https://github.com/netbox-co
 
 **Status:** early development. Milestone 1 (list and compare manufacturers and device types) and milestone 2 (import and sync them) are built; see [docs/roadmap.md](docs/roadmap.md) for what each step delivered and what is next.
 
-- **Built:** CLI, configuration and logging; SQLite and PostgreSQL store; NetBox REST client (read and write); Git sources; devicetype-library format; object model and specs; comparison engine; audit log; links; runs, plans and apply; branch following and creation; permissions export.
+- **Built:** CLI, configuration and logging; SQLite and PostgreSQL store; NetBox REST client (read and write); Git sources; devicetype-library format; object model and specs; comparison engine; audit log; links; runs, plans and apply; branch following and creation; permissions export; web server with themes, local accounts and sessions.
 - **Not supported:** inventory item templates ([ADR 0028](docs/adr/0028-no-inventory-item-templates.md)).
 - **Next:** milestone 3 (web UI); see [docs/roadmap.md](docs/roadmap.md).
 - **Today's commands:** [docs/usage.md](docs/usage.md). **Design:** [docs/architecture.md](docs/architecture.md). **Decisions:** [docs/adr/](docs/adr/). **Tools:** [docs/tooling.md](docs/tooling.md).
@@ -65,6 +65,9 @@ Run `make check` before proposing a pull request, and `make test-integration` if
 | `internal/sync/` | What importing, following and unlinking do to links, what following a branch that has ended does to them (`FollowBranch`), and the planner (`Plan`), which builds a plan's operations from the objects compared, their links and NetBox's ETags, all with no I/O ([ADR 0037](docs/adr/0037-link-each-netbox-object-once-for-every-target.md), [ADR 0040](docs/adr/0040-plan-in-runs-against-main-or-a-branch.md), [ADR 0042](docs/adr/0042-follow-a-runs-branch-and-create-branches.md)) |
 | `internal/apply/` | The executor: checks a plan is current, writes its operations in order, recording each write before it is sent and its outcome after, settles uncertain writes and recovers interrupted applies by reading NetBox ([ADR 0041](docs/adr/0041-apply-plans-once-and-recover-by-reading-netbox.md)). See its README |
 | `internal/audit/` | The audit log's vocabulary: actors, among them the operating system user running a command, actions, results, events and filters, and the times `audit` takes ([ADR 0034](docs/adr/0034-audit-what-changes-what-trueup-manages.md)) |
+| `internal/auth/` | argon2id password hashes and session tokens, with no I/O; the store keeps what it produces ([ADR 0047](docs/adr/0047-sessions-and-openid-connect-library.md)). See its README |
+| `internal/policy/` | The actions TrueUp guards and the built-in roles that grant them, with no I/O ([ADR 0016](docs/adr/0016-permissions-and-approval-policies.md)). See its README |
+| `internal/web/` | The web UI: `serve`'s HTTP server, sign-in and sessions, the deny-by-default route table and guard, middleware, themes and embedded assets ([ADR 0045](docs/adr/0045-web-ui-side-navigation-and-themes.md), [ADR 0046](docs/adr/0046-sign-in-methods-and-proxy-authentication.md), [ADR 0047](docs/adr/0047-sessions-and-openid-connect-library.md), [ADR 0050](docs/adr/0050-https-mtls-and-trusted-proxies.md)). See its README |
 | `internal/glob/` | Include and exclude patterns, with `**` |
 | `internal/localdocker/` | Checks that tests' containers run on this machine's Docker and publish ports on 127.0.0.1 only, for `netboxtest` and `pgtest` |
 | `internal/filelock/` | Operating system file locks, shared and exclusive |
