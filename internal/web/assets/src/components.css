@@ -284,6 +284,19 @@ a:hover {
   font-size: 12px;
 }
 
+/* A small select-and-button form inside a table cell. */
+.inline-form {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  margin: 2px 4px 2px 0;
+}
+
+.inline-form select {
+  font-size: 12px;
+  padding: 2px 4px;
+}
+
 .btn[disabled] {
   opacity: 0.45;
   cursor: default;

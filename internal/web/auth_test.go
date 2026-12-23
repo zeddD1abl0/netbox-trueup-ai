@@ -18,7 +18,8 @@ import (
 )
 
 // fakeAuth is an in-memory Auth for the web tests: a few users, sessions in
-// a map keyed by token hash, and the events recorded.
+// a map keyed by token hash, the events recorded, and the roles and groups
+// the admin pages manage.
 type fakeAuth struct {
 	users    map[string]store.User
 	sessions map[string]store.Session
@@ -27,12 +28,25 @@ type fakeAuth struct {
 	signIns int
 	// signOuts records the token hashes signed out.
 	signOuts []string
+	// roles and groups back the admin methods; roles starts as the
+	// built-ins, so the store's effective-actions resolution has the same
+	// seed here as the migrations give the real store.
+	roles  map[string]store.Role
+	groups map[string]store.Group
 }
 
 func newFakeAuth(users ...store.User) *fakeAuth {
-	f := &fakeAuth{users: map[string]store.User{}, sessions: map[string]store.Session{}}
+	f := &fakeAuth{
+		users:    map[string]store.User{},
+		sessions: map[string]store.Session{},
+		roles:    map[string]store.Role{},
+		groups:   map[string]store.Group{},
+	}
 	for _, u := range users {
 		f.users[u.Username] = u
+	}
+	for name, actions := range policy.BuiltinActionSets() {
+		f.roles[name] = store.Role{Name: name, IsSystem: true, Actions: store.ActionNames(actions)}
 	}
 	return f
 }
@@ -58,7 +72,7 @@ func (f *fakeAuth) SignIn(_ context.Context, in store.SignIn) (store.Session, er
 	}
 	sess := store.Session{
 		ID: int64(f.signIns), UserID: u.ID, Username: u.Username, Theme: u.Theme,
-		Roles: u.Roles, AuthMethod: in.AuthMethod,
+		Roles: u.Roles, Actions: f.actionsFor(u.Roles), AuthMethod: in.AuthMethod,
 		IdleExpires:     in.At.Add(in.IdleTimeout),
 		AbsoluteExpires: in.At.Add(in.AbsoluteTimeout),
 	}
@@ -72,12 +86,15 @@ func (f *fakeAuth) UseSession(_ context.Context, tokenHash string, now time.Time
 		return store.Session{}, store.ErrNotFound
 	}
 	// Like the real engines, the session reads the user live: a disabled
-	// user's session is dead, and the theme is the user's current one.
+	// user's session is dead, and the theme and effective actions are the
+	// user's current ones, so a grant or revoke reaches sessions at once.
 	u, ok := f.users[sess.Username]
 	if !ok || u.Disabled {
 		return store.Session{}, store.ErrNotFound
 	}
 	sess.Theme = u.Theme
+	sess.Roles = u.Roles
+	sess.Actions = f.actionsFor(u.Roles)
 	return sess, nil
 }
 
@@ -122,6 +139,7 @@ func testAuthServer(t *testing.T) (*Server, *fakeAuth) {
 		c.Auth = f
 		c.LocalEnabled = true
 		c.Session = session
+		c.PasswordMinLength = 8
 		// A custom Limits map replaces defaultLimits entirely, so the
 		// sign-in limits are repeated here at their default values.
 		c.Limits = map[string]Limit{

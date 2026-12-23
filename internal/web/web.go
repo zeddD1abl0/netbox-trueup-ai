@@ -24,6 +24,7 @@ import (
 	"github.com/a-h/templ"
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/policy"
 )
 
 // User is the signed-in person shown in the sidebar. Step 30 fills it in.
@@ -74,6 +75,9 @@ type Config struct {
 	// LocalEnabled says local accounts may sign in (auth.local.enabled).
 	// Off, the sign-in form says so rather than verifying anything.
 	LocalEnabled bool
+	// PasswordMinLength is the shortest password a new account may have
+	// (auth.password.min_length). Step 31's admin pages create accounts.
+	PasswordMinLength int
 
 	// Now, if set, returns the current time. Only tests set it.
 	Now func() time.Time
@@ -345,10 +349,20 @@ type crumb struct {
 
 // navSections returns the sidebar's sections. Pages that don't exist yet are
 // disabled placeholders until their step adds them; Overrides stays disabled
-// until M5.
-func navSections() []navSection {
+// until M5. The Admin section's Users and Roles link appears only for a
+// user whose actions include admin (docs/adr/0049-custom-roles-and-permissions.md):
+// a link that would 403 is worse than no link.
+func navSections(actions []policy.Action, basePath string) []navSection {
 	disabled := func(label, tooltip string) navItem {
 		return navItem{Label: label, Disabled: true, Tooltip: tooltip}
+	}
+	admin := []navItem{
+		disabled("Sources", "Coming in M3"),
+		disabled("Activity", "Coming in M3"),
+		disabled("Settings", "Coming in M3"),
+	}
+	if policy.Allows(actions, policy.ActionAdmin) {
+		admin = append(admin, navItem{Label: "Users and Roles", Href: basePath + "/admin/users"})
 	}
 	return []navSection{
 		{Title: "Browse", Items: []navItem{
@@ -361,12 +375,7 @@ func navSections() []navSection {
 			disabled("Runs", "Coming in M3"),
 			disabled("History", "Coming in M3"),
 		}},
-		{Title: "Admin", Items: []navItem{
-			disabled("Sources", "Coming in M3"),
-			disabled("Activity", "Coming in M3"),
-			disabled("Settings", "Coming in M3"),
-			disabled("Users and Roles", "Coming in M3"),
-		}},
+		{Title: "Admin", Items: admin},
 		{Title: "Overrides", Items: []navItem{
 			disabled("Overrides", "For M5"),
 		}},
@@ -394,13 +403,17 @@ func themeOptions(current string) []themeOption {
 
 func (s *Server) layoutData(r *http.Request, title string) layoutData {
 	theme := s.themeFor(r)
+	var actions []policy.Action
+	if id, ok := identityFrom(r.Context()); ok {
+		actions = id.actions
+	}
 	data := layoutData{
 		Title:     title,
 		Theme:     theme,
 		BasePath:  s.basePath,
 		Next:      safeLocalPath(r.URL.Path, s.basePath),
 		RequestID: requestIDFrom(r.Context()),
-		Sections:  navSections(),
+		Sections:  navSections(actions, s.basePath),
 		Themes:    themeOptions(theme),
 	}
 	if s.cfg.CurrentUser != nil {

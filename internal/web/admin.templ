@@ -1,0 +1,315 @@
+package web
+
+// The admin pages: users, roles and groups
+// (docs/adr/0049-custom-roles-and-permissions.md). Every change is a POST
+// the guard has cleared; a refusal the store gave shows above the table.
+
+templ adminAlert(message string) {
+	if message != "" {
+		<p class="form-error" role="alert">{ message }</p>
+	}
+}
+
+templ usersPage(view adminUsersView) {
+	<div class="panel">
+		<div class="panel-header">
+			<h2>Users</h2>
+		</div>
+		<div class="panel-body">
+			@adminAlert(view.Error)
+			if len(view.Rows) == 0 {
+				<p class="muted">No users are recorded.</p>
+			} else {
+				<div class="table-wrap">
+					<table class="grid">
+						<thead>
+							<tr>
+								<th>Username</th>
+								<th>Kind</th>
+								<th>Status</th>
+								<th>Roles</th>
+								<th>Last sign-in (UTC)</th>
+								<th>Manage</th>
+							</tr>
+						</thead>
+						<tbody>
+							for _, row := range view.Rows {
+								<tr>
+									<td class="mono">{ row.Username }</td>
+									<td>{ row.Kind }</td>
+									<td>
+										if row.Status == "Disabled" {
+											<span class="badge conflict">{ row.Status }</span>
+										} else {
+											<span class="badge in-sync">{ row.Status }</span>
+										}
+									</td>
+									<td>
+										if len(row.Roles) == 0 {
+											<span class="muted">none</span>
+										}
+										for _, role := range row.Roles {
+											<span class="badge neutral">{ role }</span>
+										}
+									</td>
+									<td>{ row.LastSignIn }</td>
+									<td>
+										if len(row.Available) > 0 {
+											<form method="post" action={ row.GrantURL } class="inline-form">
+												<select name="role" aria-label={ "Role to grant " + row.Username }>
+													for _, role := range row.Available {
+														<option value={ role }>{ role }</option>
+													}
+												</select>
+												<button type="submit" class="btn sm">Grant</button>
+											</form>
+										}
+										if len(row.Roles) > 0 {
+											<form method="post" action={ row.RevokeURL } class="inline-form">
+												<select name="role" aria-label={ "Role to revoke from " + row.Username }>
+													for _, role := range row.Roles {
+														<option value={ role }>{ role }</option>
+													}
+												</select>
+												<button type="submit" class="btn sm">Revoke</button>
+											</form>
+										}
+										if row.Status == "Enabled" {
+											<form method="post" action={ row.DisableURL } class="inline-form">
+												<button type="submit" class="btn sm">Disable</button>
+											</form>
+										}
+										<form method="post" action={ row.DeleteURL } class="inline-form">
+											<button type="submit" class="btn sm danger">Delete</button>
+										</form>
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			}
+		</div>
+	</div>
+	if view.ShowCreate {
+		<div class="panel">
+			<div class="panel-header">
+				<h2>New local user</h2>
+			</div>
+			<div class="panel-body">
+				<form method="post" action={ view.CreateURL }>
+					<div class="form-field">
+						<label for="new-user-username">Username</label>
+						<input id="new-user-username" type="text" name="username" autocomplete="off" required/>
+					</div>
+					<div class="form-field">
+						<label for="new-user-password">Password</label>
+						<input id="new-user-password" type="password" name="password" autocomplete="new-password" required/>
+						if view.PasswordHint != "" {
+							<p class="muted">{ "At least " + view.PasswordHint }</p>
+						}
+					</div>
+					<div class="form-field">
+						<label for="new-user-password-repeat">Repeat password</label>
+						<input id="new-user-password-repeat" type="password" name="password_repeat" autocomplete="new-password" required/>
+					</div>
+					<div class="form-field">
+						<label>
+							<input type="checkbox" name="administrator" value="true"/>
+							{ "Administrator" }
+						</label>
+					</div>
+					if len(view.Roles) > 0 {
+						<div class="form-field">
+							<span>Initial roles</span>
+							for _, role := range view.Roles {
+								<label>
+									<input type="checkbox" name="role" value={ role }/>
+									{ role }
+								</label>
+							}
+						</div>
+					}
+					<button type="submit" class="btn primary">Create user</button>
+				</form>
+			</div>
+		</div>
+	} else {
+		<p class="muted">Local accounts are disabled, so no user is created here.</p>
+	}
+}
+
+templ rolesPage(view adminRolesView) {
+	<div class="panel">
+		<div class="panel-header">
+			<h2>Roles</h2>
+		</div>
+		<div class="panel-body">
+			@adminAlert(view.Error)
+			<div class="table-wrap">
+				<table class="grid">
+					<thead>
+						<tr>
+							<th>Role</th>
+							<th>Description</th>
+							<th>Actions</th>
+							<th>Users</th>
+							<th>Groups</th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, row := range view.Rows {
+							<tr>
+								<td class="mono">{ row.Name }</td>
+								<td>{ row.Description }</td>
+								<td>
+									for _, action := range row.Actions {
+										<span class="badge blue">{ action }</span>
+									}
+								</td>
+								<td>{ row.UserGrants }</td>
+								<td>{ row.GroupGrants }</td>
+							</tr>
+							if !row.IsSystem {
+								<tr>
+									<td colspan="5">
+										<form method="post" action={ row.UpdateURL }>
+											<div class="form-field">
+												<label for={ "role-" + row.Name + "-description" }>{ "Description for " + row.Name }</label>
+												<input id={ "role-" + row.Name + "-description" } type="text" name="description" value={ row.Description } maxlength="500"/>
+											</div>
+											<div class="form-field">
+												<span>Actions</span>
+												for _, action := range view.AllActions {
+													<label>
+														<input type="checkbox" name="action" value={ action } checked={ row.ActionSet[action] }/>
+														{ action }
+													</label>
+												}
+											</div>
+											<button type="submit" class="btn sm">Update { row.Name }</button>
+										</form>
+										<form method="post" action={ row.DeleteURL }>
+											<button type="submit" class="btn sm danger">{ "Delete " + row.Name }</button>
+										</form>
+									</td>
+								</tr>
+							}
+						}
+					</tbody>
+				</table>
+			</div>
+			<p class="muted">Built-in roles are seeded and can't be changed. A role can't be deleted while it is granted or mapped; revoke those first.</p>
+		</div>
+	</div>
+	<div class="panel">
+		<div class="panel-header">
+			<h2>New role</h2>
+		</div>
+		<div class="panel-body">
+			<form method="post" action={ view.CreateURL }>
+				<div class="form-field">
+					<label for="new-role-name">Name</label>
+					<input id="new-role-name" type="text" name="name" autocomplete="off" required/>
+				</div>
+				<div class="form-field">
+					<label for="new-role-description">Description</label>
+					<input id="new-role-description" type="text" name="description" maxlength="500"/>
+				</div>
+				<div class="form-field">
+					<span>Actions</span>
+					for _, action := range view.AllActions {
+						<label>
+							<input type="checkbox" name="action" value={ action }/>
+							{ action }
+						</label>
+					}
+				</div>
+				<button type="submit" class="btn primary">Create role</button>
+			</form>
+		</div>
+	</div>
+}
+
+templ groupsPage(view adminGroupsView) {
+	<div class="panel">
+		<div class="panel-header">
+			<h2>Groups</h2>
+		</div>
+		<div class="panel-body">
+			@adminAlert(view.Error)
+			if len(view.Rows) == 0 {
+				<p class="muted">No groups are recorded.</p>
+			} else {
+				<div class="table-wrap">
+					<table class="grid">
+						<thead>
+							<tr>
+								<th>Group</th>
+								<th>Source</th>
+								<th>Roles</th>
+								<th>Manage</th>
+							</tr>
+						</thead>
+						<tbody>
+							for _, row := range view.Rows {
+								<tr>
+									<td class="mono">{ row.Name }</td>
+									<td>{ row.Source }</td>
+									<td>
+										if len(row.Roles) == 0 {
+											<span class="muted">none</span>
+										}
+										for _, role := range row.Roles {
+											<span class="badge neutral">{ role }</span>
+										}
+									</td>
+									<td>
+										if len(row.Available) > 0 {
+											<form method="post" action={ row.GrantURL } class="inline-form">
+												<select name="role" aria-label={ "Role to map to " + row.Name }>
+													for _, role := range row.Available {
+														<option value={ role }>{ role }</option>
+													}
+												</select>
+												<button type="submit" class="btn sm">Map</button>
+											</form>
+										}
+										if len(row.Roles) > 0 {
+											<form method="post" action={ row.RevokeURL } class="inline-form">
+												<select name="role" aria-label={ "Role to unmap from " + row.Name }>
+													for _, role := range row.Roles {
+														<option value={ role }>{ role }</option>
+													}
+												</select>
+												<button type="submit" class="btn sm">Unmap</button>
+											</form>
+										}
+										<form method="post" action={ row.DeleteURL } class="inline-form">
+											<button type="submit" class="btn sm danger">Delete</button>
+										</form>
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			}
+			<p class="muted">Local groups arrive ahead of the providers that fill their memberships; mappings take effect when sign-ins carry groups.</p>
+		</div>
+	</div>
+	<div class="panel">
+		<div class="panel-header">
+			<h2>New group</h2>
+		</div>
+		<div class="panel-body">
+			<form method="post" action={ view.CreateURL }>
+				<div class="form-field">
+					<label for="new-group-name">Name</label>
+					<input id="new-group-name" type="text" name="name" autocomplete="off" required/>
+				</div>
+				<button type="submit" class="btn primary">Create group</button>
+			</form>
+		</div>
+	</div>
+}
