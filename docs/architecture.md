@@ -2,7 +2,7 @@
 
 This document describes how NetBox TrueUp AI is designed: its components, how data moves between them, and where the trust boundaries are. Read it before you build or change a component.
 
-**Status:** design. Milestones 1 and 2 are built: the CLI, configuration and logging; the SQLite and PostgreSQL store; the NetBox REST client (read and write); Git sources; the devicetype-library format; the object model and specs; the comparison engine; the audit log; links; runs, plans and apply; branch following and creation; and the permissions export. Milestone 3 (the web UI) is under way: step 28 serves the shell, themes and security middleware; the rest is planned in [roadmap.md](roadmap.md). Each component below names the milestone that builds it; [roadmap.md](roadmap.md) lists the steps. When the code and this document disagree, fix one of them in the same pull request. Decisions that had real alternatives are recorded as [ADRs](adr/), and this document links to them instead of repeating their reasoning.
+**Status:** design. Milestones 1 and 2 are built: the CLI, configuration and logging; the SQLite and PostgreSQL store; the NetBox REST client (read and write); Git sources; the devicetype-library format; the object model and specs; the comparison engine; the audit log; links; runs, plans and apply; branch following and creation; and the permissions export. Milestone 3 (the web UI) is under way: steps 28 to 31 serve the shell, themes and security middleware, HTTPS and trusted proxies, local sign-in with sessions, and administration of users, roles and groups; the rest is planned in [roadmap.md](roadmap.md). Each component below names the milestone that builds it; [roadmap.md](roadmap.md) lists the steps. When the code and this document disagree, fix one of them in the same pull request. Decisions that had real alternatives are recorded as [ADRs](adr/), and this document links to them instead of repeating their reasoning.
 
 ## Principles
 
@@ -520,11 +520,11 @@ Sign-in and provisioning ([ADR 0015](adr/0015-sign-in-and-provisioning.md)):
 
 **Permissions** ([ADR 0016](adr/0016-permissions-and-approval-policies.md)). A permission grants a role to a user or group on a scope:
 
-- **Roles** bundle actions: view; import and choose primaries; override and edit; build plans; approve plans; apply plans; create branches, apart from using them ([ADR 0042](adr/0042-follow-a-runs-branch-and-create-branches.md)); administer sources, settings, policies, users and webhooks. Built-in roles cover the usual cases: Viewer, Operator, Approver and Administrator. Custom roles can hold any subset of actions.
+- **Roles** bundle actions: view; import and choose primaries; override and edit; build plans; approve plans; apply plans; create branches, apart from using them ([ADR 0042](adr/0042-follow-a-runs-branch-and-create-branches.md)); administer sources, settings, policies, users and webhooks. Built-in roles cover the usual cases: Viewer, Operator, Approver and Administrator. Custom roles can hold any subset of actions ([ADR 0049](adr/0049-custom-roles-and-permissions.md)).
 - **Scopes** are everything (M3), or a source, an object type, or a selection such as a manufacturer (M4), so different teams can own different parts of the data.
 - **Groups** come from the identity provider: OpenID Connect group claims, SAML attributes, groups provisioned through SCIM, or proxy headers. Each is mapped to built-in or custom roles explicitly; nothing is granted by default.
 
-In milestone 3 the actions are view, import, edit, plan, approve, apply, branch and administer; the built-in roles grant them as `internal/policy` spells out, and every role is scoped to everything. Applying a plan is approving it in M3, so `approve` waits for milestone 4's approval policies. A user's role grants add up; an unknown role grants nothing. The web UI's route table names each route's action and denies anything unlisted; the navigation hides what the user can't do, and a request for more gets a 403 in the shell ([`internal/policy`](../internal/policy/policy.go)).
+In milestone 3 the actions are view, import, edit, plan, approve, apply, branch and administer, and every role is scoped to everything. Roles live in the store: the migration seeds the built-ins, immutable, and custom roles are names and action subsets administrators manage on the web UI's Users, Roles and Groups pages or at the command line (`role` commands and `user grant`/`user revoke`), each change audited in its own transaction ([ADR 0049](adr/0049-custom-roles-and-permissions.md)). Applying a plan is approving it in M3, so `approve` waits for milestone 4's approval policies. A user's effective actions are the union of the actions of all their role grants and their groups' mappings, in matrix order; an unknown role grants nothing, nothing is granted by default, and the store resolves the union when it loads the session, so a change shows up on the next request without revoking anything. The last enabled account holding the `admin` action, through any role, can't be disabled, deleted or stripped of it while local sign-in is on. The web UI's route table names each route's action and denies anything unlisted; the navigation hides what the user can't do, and a request for more gets a 403 in the shell ([`internal/policy`](../internal/policy/policy.go)).
 
 **Audit log.** Every action that changes what TrueUp manages, what NetBox holds, or what sources TrueUp reads records an audit event, in the same transaction as the change ([ADR 0034](adr/0034-audit-what-changes-what-trueup-manages.md)):
 
@@ -545,7 +545,7 @@ This covers sign-ins and failed sign-ins; changes to users, roles and settings; 
 
 The web UI is server-rendered HTML, built with templ and htmx and served by `net/http` (tooling.md §3.5). CodeMirror 6 provides YAML editing and side-by-side diffs. There is no single-page app. The layout is Style A with a dark left side navigation, and light, dark and NetBox themes are built in; custom theming is later ([ADR 0045](adr/0045-web-ui-side-navigation-and-themes.md)).
 
-`netbox-trueup-ai serve` runs the server (`internal/web`). It serves sign-in and sign-out, the home page, `/healthz`, the theme switcher at `/theme` and the embedded JavaScript and CSS. The middleware chain is request ID, client address and scheme resolution, structured logging, security headers, recovery, `net/http`'s cross-origin protection, a request body limit and sessions, and every route is guarded from a table that names its required action and denies by default; unauthenticated GETs are sent to `/signin` with a safe `next` to come back to, and an unsigned-in or unauthorized visit gets the 403 page in the shell. Sign-in is rate limited per address and per address-and-username, and answers the same whatever was wrong with the attempt. The Content Security Policy allows no inline scripts or styles; htmx runs with `allowEval` and `allowScriptTags` off. The three themes are CSS custom properties selected by `data-theme` on `<html>`, from the signed-in user's preference, the `trueup_theme` cookie or `web.theme`. The rate limiter is in-process and single-node in M3; M6 moves it to shared state. On SIGINT or SIGTERM, `serve` drains HTTP for up to 15 seconds, stops the job worker (step 37), closes the store and logs each step. Data pages arrive in later steps.
+`netbox-trueup-ai serve` runs the server (`internal/web`). It serves sign-in and sign-out, the home page, `/healthz`, the theme switcher at `/theme` and the embedded JavaScript and CSS. The middleware chain is request ID, client address and scheme resolution, structured logging, security headers, recovery, `net/http`'s cross-origin protection, a request body limit and sessions, and every route is guarded from a table that names its required action and denies by default; unauthenticated GETs are sent to `/signin` with a safe `next` to come back to, and an unsigned-in or unauthorized visit gets the 403 page in the shell. Sign-in is rate limited per address and per address-and-username, and answers the same whatever was wrong with the attempt. The Content Security Policy allows no inline scripts or styles; htmx runs with `allowEval` and `allowScriptTags` off. The three themes are CSS custom properties selected by `data-theme` on `<html>`, from the signed-in user's preference, the `trueup_theme` cookie or `web.theme`. Accounts holding the `admin` action also get the administration pages — users, roles and groups — which manage local accounts, custom roles and group mappings through the same store methods and audit events as the CLI ([ADR 0049](adr/0049-custom-roles-and-permissions.md)). The rate limiter is in-process and single-node in M3; M6 moves it to shared state. On SIGINT or SIGTERM, `serve` drains HTTP for up to 15 seconds, stops the job worker (step 37), closes the store and logs each step. Data pages arrive in later steps.
 
 `serve` listens with plain HTTP on loopback for an upstream reverse proxy by default, or with HTTPS directly when `web.tls.enabled` is on, with TLS 1.2 or later and optional mTLS (`web.tls.client_ca_file`). `X-Forwarded-For` and `X-Forwarded-Proto` are trusted only from `web.trusted_proxies`; the client address is resolved from the rightmost untrusted address, and `X-Forwarded-Host` is never trusted. HSTS, Secure cookies and the Content Security Policy's `upgrade-insecure-requests` follow `web.base_url` and the resolved scheme ([ADR 0050](adr/0050-https-mtls-and-trusted-proxies.md)).
 
@@ -736,8 +736,8 @@ internal/
   apply/                  the executor and recovery (exist)
   audit/                  audit events: actors, actions, times (exists)
   auth/                   password hashes and session tokens (exists; sign-in methods and SCIM provisioning join in M3)
-  policy/                 actions and built-in roles (exists; custom roles and approval policies in M4)
-  web/                    handlers, templ templates, themes and embedded assets (exists: shell, themes, sign-in and middleware; data pages from step 31)
+  policy/                 actions and the built-in roles' action sets (exists; approval policies in M4)
+  web/                    handlers, templ templates, themes and embedded assets (exists: shell, themes, sign-in, middleware and the admin pages; data pages from step 38)
   jobs/                   background jobs and the in-process worker (M3; River and leases in M6)
   override/               composing desired objects: overrides, injected values (M5)
   cluster/                schedules, leader election (M6)
@@ -789,14 +789,14 @@ ADRs that record this design:
 | [0043](adr/0043-export-the-permissions-trueups-token-needs.md) | Export the permissions TrueUp's token needs |
 | [0045](adr/0045-web-ui-side-navigation-and-themes.md) | Serve a NetBox-native web UI with a side navigation and built-in themes |
 | [0046](adr/0046-sign-in-methods-and-proxy-authentication.md) | Sign in with local accounts, OpenID Connect, SAML, trusted proxy headers or SCIM |
+| [0047](adr/0047-sessions-and-openid-connect-library.md) | Store sessions in our own table and sign in with OpenID Connect using go-oidc and oauth2 |
+| [0049](adr/0049-custom-roles-and-permissions.md) | Keep roles in the store: seeded built-ins, custom action subsets, grants to users and groups |
 
 ADRs still to write, with the work that needs each one:
 
 | Decision | When |
 | --- | --- |
-| Sessions and the OpenID Connect library (closes the scs spike) | M3 (step 30/32) |
-| Custom roles and permissions | M3 (step 31) |
-| HTTPS, mTLS and trusted proxies | M3 (step 29) |
+| The OpenID Connect sign-in flow | M3 (step 32) |
 | Runtime settings and secrets in the database | M3 (step 36) |
 | YAML editor and diff view (closes the CodeMirror spike) | M3 (step 41) |
 | The SAML library | M3 (step 33) |

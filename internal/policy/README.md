@@ -23,17 +23,21 @@ policies.
 ## Grants
 
 A user's effective actions are the union of the actions of their role
-grants: `ActionsForRoles(names)` resolves the names and returns the
-union in matrix order. An unknown role grants nothing, and nothing is
-granted by default: a user with no roles can sign in and see the home
-page, and nothing else. A disabled user has no actions, because the
-store revokes their sessions when they are disabled.
+grants, resolved in matrix order. An unknown role grants nothing, and
+nothing is granted by default: a user with no roles can sign in and see
+the home page, and nothing else. A disabled user has no actions,
+because the store revokes their sessions when they are disabled.
 
-Step 31 adds custom roles. `ActionsForRoles` will then look unknown
-names up in the store before giving up, behind the same interface; role
-grants store the role name, so the table needs no change.
+From step 31 the store is the source of truth: it seeds the built-in
+roles and holds custom ones, and `store.Session` carries the user's
+effective actions so callers need no lookup. `ActionsForRoles(names)`
+stays as the pure built-in oracle behind the seed and the tests;
+`PolicyFromSets(roleName -> actions)` does the same union for callers
+that already hold action sets, ignoring unknown actions in a set on
+read, as the store refuses them on write.
 
 ## Tests
 
 The full role-by-action matrix; unions and repeats; unknown and empty
-names; every action granted by some built-in role; name validity.
+names; every action granted by some built-in role; name validity;
+`PolicyFromSets` against the built-in sets.

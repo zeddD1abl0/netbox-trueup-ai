@@ -59,6 +59,58 @@ func TestActionsForRoles(t *testing.T) {
 	}
 }
 
+func TestPolicyFromSets(t *testing.T) {
+	t.Parallel()
+
+	resolve := PolicyFromSets(map[string][]Action{
+		"viewer":        {ActionView},
+		"auditor":       {ActionView, ActionPlan},
+		"deployer":      {ActionApply, ActionBranch},
+		"nonsense-role": {},
+	})
+
+	tests := []struct {
+		name  string
+		roles []string
+		want  []Action
+	}{
+		{"nothing grants nothing", nil, nil},
+		{"an unknown role grants nothing", []string{"wizard"}, nil},
+		{"a custom role grants its set", []string{"auditor"}, []Action{ActionView, ActionPlan}},
+		{
+			"sets union in matrix order without repeats",
+			[]string{"deployer", "auditor", "viewer"},
+			[]Action{ActionView, ActionPlan, ActionApply, ActionBranch},
+		},
+		{"a repeated role is not repeated", []string{"viewer", "viewer"}, []Action{ActionView}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := resolve(tt.roles)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("resolve(%v) (-want +got):\n%s", tt.roles, diff)
+			}
+		})
+	}
+
+	// An unknown action in a set is ignored on read, as the store
+	// refuses one on write.
+	messy := PolicyFromSets(map[string][]Action{"mixed": {ActionView, Action("delete")}})
+	if diff := cmp.Diff([]Action{ActionView}, messy([]string{"mixed"})); diff != "" {
+		t.Errorf("unknown action leaked: %s", diff)
+	}
+
+	// The built-in action sets resolve the same as the matrix.
+	builtin := PolicyFromSets(BuiltinActionSets())
+	for _, role := range BuiltinRoles() {
+		if diff := cmp.Diff(ActionsForRoles([]string{string(role)}),
+			builtin([]string{string(role)})); diff != "" {
+			t.Errorf("BuiltinActionSets(%q) (-want +got):\n%s", role, diff)
+		}
+	}
+}
+
 func TestAllows(t *testing.T) {
 	t.Parallel()
 

@@ -63,7 +63,7 @@ Exit codes:
   3  The configuration is invalid, or database.url names a database this
      release can't use.`,
 	}
-	cmd.AddCommand(newUserCreateCommand(a), newUserPasswdCommand(a), newUserListCommand(a), newUserDisableCommand(a), newUserDeleteCommand(a))
+	cmd.AddCommand(newUserCreateCommand(a), newUserPasswdCommand(a), newUserListCommand(a), newUserDisableCommand(a), newUserDeleteCommand(a), newUserGrantCommand(a), newUserRevokeCommand(a))
 	return cmd
 }
 

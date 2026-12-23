@@ -109,18 +109,19 @@ func (a *app) serve(cmd *cobra.Command) error {
 		return configError{fmt.Errorf("configure TLS: %w", err)}
 	}
 	srv, err := web.New(web.Config{
-		BaseURL:        cfg.Settings.Web.BaseURL,
-		Theme:          cfg.Settings.Web.Theme,
-		ReadTimeout:    cfg.Settings.Web.ReadTimeout,
-		WriteTimeout:   cfg.Settings.Web.WriteTimeout,
-		IdleTimeout:    cfg.Settings.Web.IdleTimeout,
-		MaxRequestSize: cfg.Settings.Web.MaxRequestSize,
-		TLSConfig:      tlsConfig,
-		TrustedProxies: cfg.Settings.Web.TrustedProxies,
-		Logger:         a.logger,
-		Auth:           s,
-		Session:        cfg.Settings.Auth.Session,
-		LocalEnabled:   cfg.Settings.Auth.Local.Enabled,
+		BaseURL:           cfg.Settings.Web.BaseURL,
+		Theme:             cfg.Settings.Web.Theme,
+		ReadTimeout:       cfg.Settings.Web.ReadTimeout,
+		WriteTimeout:      cfg.Settings.Web.WriteTimeout,
+		IdleTimeout:       cfg.Settings.Web.IdleTimeout,
+		MaxRequestSize:    cfg.Settings.Web.MaxRequestSize,
+		TLSConfig:         tlsConfig,
+		TrustedProxies:    cfg.Settings.Web.TrustedProxies,
+		Logger:            a.logger,
+		Auth:              s,
+		Session:           cfg.Settings.Auth.Session,
+		LocalEnabled:      cfg.Settings.Auth.Local.Enabled,
+		PasswordMinLength: cfg.Settings.Auth.Password.MinLength,
 	})
 	if err != nil {
 		return fmt.Errorf("create web server: %w", err)

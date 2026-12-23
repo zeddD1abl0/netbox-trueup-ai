@@ -5,7 +5,10 @@ The web UI's HTTP server, middleware, templates, themes and embedded assets
 
 Step 28 serves the shell: the setup page, `/healthz`, the theme switcher and
 the bundled JavaScript and CSS. Step 30 adds local sign-in, sessions and the
-deny-by-default route guard. Data routes arrive from step 38.
+deny-by-default route guard. Step 31 adds the administration pages — users,
+roles and groups — for accounts holding the `admin` action
+(../../docs/adr/0049-custom-roles-and-permissions.md). Data routes arrive from
+step 38.
 
 ## Routes
 
@@ -25,6 +28,12 @@ route that forgets its access level is denied, not open.
 | `/signout` | `POST` | signed in | Revokes the session the cookie names, clears the cookie, 303 to `/signin`. No GET sign-out: changes come by POST. |
 | `/theme` | `POST` | public | Stores the chosen theme — the signed-in user's preference in the store, or the `trueup_theme` cookie — and redirects 303 to a validated local `next` path. |
 | `/assets/<name>` | `GET`, `HEAD` | public | One file from the embedded bundle (`app.js`, `app.css`), with an ETag and `Cache-Control: no-cache`. Only top-level files are served. |
+| `/admin/users` | `GET`, `POST` | `admin` | The users page: everyone with status, roles and last sign-in; POST creates a local account when `auth.local.enabled`. |
+| `/admin/users/<name>/<action>` | `POST` | `admin` | `disable`, `delete`, `roles/grant` and `roles/revoke` for one account, each with the last-administrator guard. |
+| `/admin/roles` | `GET`, `POST` | `admin` | The roles page: built-in and custom roles with their actions and grant counts; POST records a custom role from the action matrix. |
+| `/admin/roles/<name>[/<action>]` | `POST` | `admin` | A bare name updates the role's description and action set; `/delete` removes a custom role that no grant or mapping names. Built-ins refuse both. |
+| `/admin/groups` | `GET`, `POST` | `admin` | The groups page: local groups and their role mappings; POST adds a group. Mappings take effect when steps 32–35 deliver memberships. |
+| `/admin/groups/<name>[/<action>]` | `POST` | `admin` | `/delete` removes a group and its mappings; `/roles/grant` and `/roles/revoke` map and unmap a role. |
 
 Everything else is a 404 rendered in the shell layout. Wrong methods get a 405
 with an `Allow` header. An anonymous request to a guarded route 303s to
@@ -171,5 +180,9 @@ Secure cookies, CSP upgrade and redirects with hostile host headers.
 session cookie's flags, rotation of a dead session, sign-out revoking and
 clearing, the sign-in rate limits, local sign-in disabled, the failed sign-in
 audit event, `next` validation, and the theme preference of a signed-in user.
-The store contract (`internal/store/storetest`) covers what the engines do
-inside sign-in and sign-out.
+`admin_test.go` covers the admin pages per role — anonymous redirected, Viewer
+and Operator 403, Administrator served — creating users and roles, granting
+and revoking, the guard's refusal shown as a banner, built-in roles refusing
+edit and delete, and custom roles changing the effective actions and the
+sidebar. The store contract (`internal/store/storetest`) covers what the
+engines do inside sign-in, sign-out and every role and grant change.

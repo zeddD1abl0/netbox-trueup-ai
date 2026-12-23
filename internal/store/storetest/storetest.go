@@ -118,6 +118,10 @@ func Run(t *testing.T, open Open) {
 		{"password changes", testPasswordChanges},
 		{"disabling and deleting users", testDisableDeleteUsers},
 		{"the last administrator", testLastAdmin},
+		{"roles", testRoles},
+		{"role grants to users", testRoleGrants},
+		{"the last administrator with custom roles", testLastAdminCustomRoles},
+		{"groups and their role mappings", testGroups},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

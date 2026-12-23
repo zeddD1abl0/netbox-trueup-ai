@@ -10,23 +10,6 @@ import (
 	"database/sql"
 )
 
-const countActiveAdminsExcept = `-- name: CountActiveAdminsExcept :one
-SELECT count(*)
-FROM users AS u
-JOIN role_grants AS g ON g.user_id = u.id
-WHERE g.role = 'administrator' AND g.scope = 'everything'
-    AND u.disabled_at IS NULL AND u.id != ?
-`
-
-// How many enabled users other than this one hold the administrator role,
-// for the last-administrator guard.
-func (q *Queries) CountActiveAdminsExcept(ctx context.Context, id int64) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countActiveAdminsExcept, id)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countUsers = `-- name: CountUsers :one
 SELECT count(*) FROM users
 `

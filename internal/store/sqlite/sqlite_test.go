@@ -188,8 +188,8 @@ func TestMigrations(t *testing.T) {
 	}
 	tables := query(t, s.db, "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
 	wantTables := []string{
-		"audit_events", "branches", "comparisons", "definition_loads", "definition_problems", "definitions", "goose_db_version", "links",
-		"plan_files", "plan_operations", "plan_sources", "plans", "role_grants", "runs", "sessions",
+		"audit_events", "branches", "comparisons", "definition_loads", "definition_problems", "definitions", "goose_db_version", "group_role_mappings", "groups", "links",
+		"plan_files", "plan_operations", "plan_sources", "plans", "role_actions", "role_grants", "roles", "runs", "sessions",
 		"snapshot_files", "snapshot_skipped", "snapshots", "sources", "sqlite_sequence", "users",
 	}
 	if diff := cmp.Diff(wantTables, tables); diff != "" {

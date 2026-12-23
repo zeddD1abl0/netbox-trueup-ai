@@ -267,37 +267,29 @@ func (s *Store) DeleteUser(ctx context.Context, by audit.By, username string, al
 }
 
 // checkLastAdmin fails with an error wrapping store.ErrLastAdmin, if
-// user ID is TrueUp's only enabled administrator and the caller hasn't
-// allowed that. A SQLite write transaction is exclusive, so no other
-// command can disable or delete another administrator meanwhile.
+// user ID is TrueUp's only enabled holder of the admin action and the
+// caller hasn't allowed that (docs/adr/0049-custom-roles-and-permissions.md).
+// A SQLite write transaction is exclusive, so no other command can
+// disable or delete another administrator meanwhile.
 func checkLastAdmin(ctx context.Context, q *sqlitedb.Queries, id int64, allowLastAdmin bool) error {
 	if allowLastAdmin {
 		return nil
 	}
-	roles, err := q.ListRoleGrants(ctx, id)
+	n, err := q.UserHoldsAdminAction(ctx, id)
 	if err != nil {
-		return fmt.Errorf("read the user's roles: %w", err)
+		return fmt.Errorf("read the user's actions: %w", err)
 	}
-	if !slicesContains(roles, store.RoleAdministrator) {
+	if n == 0 {
 		return nil
 	}
-	n, err := q.CountActiveAdminsExcept(ctx, id)
+	m, err := q.CountEnabledAdminsExcept(ctx, id)
 	if err != nil {
 		return fmt.Errorf("count the other enabled administrators: %w", err)
 	}
-	if n == 0 {
+	if m == 0 {
 		return fmt.Errorf("%w: create another administrator first", store.ErrLastAdmin)
 	}
 	return nil
-}
-
-func slicesContains(xs []string, x string) bool {
-	for _, v := range xs {
-		if v == x {
-			return true
-		}
-	}
-	return false
 }
 
 // SignIn records a successful sign-in: the new session, any session
@@ -361,13 +353,18 @@ func (s *Store) SignIn(ctx context.Context, in store.SignIn) (store.Session, err
 		if roles == nil {
 			roles = []string{}
 		}
+		rawActions, err := q.ListUserActions(ctx, u.ID)
+		if err != nil {
+			return fmt.Errorf("read %s's actions: %w", in.Username, err)
+		}
+		actions := store.EffectiveActions(rawActions)
 		event := signedInEvent(u.ID, in.Username, in)
 		if err := insertEvents(ctx, q, []audit.Event{event}); err != nil {
 			return err
 		}
 		session = store.Session{
 			ID: id, UserID: u.ID, Username: u.Username, Theme: u.Theme.String,
-			Roles: roles, AuthMethod: in.AuthMethod,
+			Roles: roles, Actions: actions, AuthMethod: in.AuthMethod,
 			LastSeenAt: in.At, IdleExpires: idle, AbsoluteExpires: absolute,
 		}
 		return nil
@@ -445,9 +442,14 @@ func (s *Store) UseSession(ctx context.Context, tokenHash string, now time.Time,
 	if roles == nil {
 		roles = []string{}
 	}
+	rawActions, err := s.q.ListUserActions(ctx, row.UserID)
+	if err != nil {
+		return store.Session{}, fmt.Errorf("read %s's actions: %w", row.Username, err)
+	}
+	actions := store.EffectiveActions(rawActions)
 	return store.Session{
 		ID: row.ID, UserID: row.UserID, Username: row.Username, Theme: row.Theme.String,
-		Roles: roles, AuthMethod: row.AuthMethod,
+		Roles: roles, Actions: actions, AuthMethod: row.AuthMethod,
 		LastSeenAt: lastSeen, IdleExpires: idleExpires, AbsoluteExpires: absolute,
 	}, nil
 }

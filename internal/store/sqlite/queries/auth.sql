@@ -41,15 +41,6 @@ UPDATE users SET last_sign_in_at = ? WHERE id = ?;
 -- name: SetUserTheme :execrows
 UPDATE users SET theme = ? WHERE id = ?;
 
--- name: CountActiveAdminsExcept :one
--- How many enabled users other than this one hold the administrator role,
--- for the last-administrator guard.
-SELECT count(*)
-FROM users AS u
-JOIN role_grants AS g ON g.user_id = u.id
-WHERE g.role = 'administrator' AND g.scope = 'everything'
-    AND u.disabled_at IS NULL AND u.id != ?;
-
 -- name: InsertSession :one
 -- Records a new session; the caller hashes the token before it gets here.
 INSERT INTO sessions (

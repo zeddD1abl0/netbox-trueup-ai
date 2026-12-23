@@ -245,15 +245,17 @@ type Store interface {
 	// and absolute timeouts, updates when the user last signed in, and
 	// records the sign-in (an auth.signed_in event for the user, through
 	// the web, by in.AuthMethod, from in.ClientAddress). It returns the
-	// new session with its user's name, theme and roles, and fails with
-	// an error wrapping ErrNotFound if the user is gone or disabled.
+	// new session with its user's name, theme, roles and effective
+	// actions, and fails with an error wrapping ErrNotFound if the user
+	// is gone or disabled.
 	SignIn(ctx context.Context, in SignIn) (Session, error)
 	// UseSession returns the session a cookie's token hash names, with
-	// its user's name, theme and roles, or an error wrapping ErrNotFound
-	// if there is none, it is revoked or past either expiry, or its user
-	// is disabled. When the session is live and was last seen a minute
-	// ago or longer, it records the use: its last-seen time and its idle
-	// expiry, as far as the absolute expiry allows.
+	// its user's name, theme, roles and effective actions, or an error
+	// wrapping ErrNotFound if there is none, it is revoked or past
+	// either expiry, or its user is disabled. When the session is live
+	// and was last seen a minute ago or longer, it records the use: its
+	// last-seen time and its idle expiry, as far as the absolute expiry
+	// allows.
 	UseSession(ctx context.Context, tokenHash string, now time.Time, idleTimeout time.Duration) (Session, error)
 	// SignOut revokes the session a cookie's token hash names, if it is
 	// live, and records it (an auth.signed_out event for its user,
@@ -268,6 +270,61 @@ type Store interface {
 	// "", so that the web UI can keep it per user. It returns an error
 	// wrapping ErrNotFound if there is no such account.
 	SetUserTheme(ctx context.Context, userID int64, theme string) error
+	// ListRoles returns every role, built-in and custom, sorted by name,
+	// each with its actions and grant counts.
+	ListRoles(ctx context.Context) ([]Role, error)
+	// CreateRole records a custom role with its action set and its event
+	// (RoleCreatedEvent), in one transaction. It fails with an error
+	// wrapping ErrInvalidRoleName if the name isn't one, with an error
+	// wrapping ErrInvalidAction if an action isn't, and with an error
+	// saying so if a role of that name is recorded.
+	CreateRole(ctx context.Context, by audit.By, c RoleCreate) (Role, error)
+	// UpdateRole sets a custom role's description and replaces its action
+	// set, and records it (RoleUpdatedEvent), in one transaction. It
+	// fails with an error wrapping ErrNotFound if no such role is
+	// recorded, and with an error wrapping ErrSystemRole if the role is
+	// a built-in, which is immutable.
+	UpdateRole(ctx context.Context, by audit.By, name, description string, actions []string) (Role, error)
+	// DeleteRole deletes a custom role and its action set, and records
+	// it (RoleDeletedEvent), in one transaction. It fails with an error
+	// wrapping ErrNotFound if no such role is recorded, with an error
+	// wrapping ErrSystemRole if the role is a built-in, and with an
+	// error wrapping ErrRoleInUse while any grant or mapping names it.
+	DeleteRole(ctx context.Context, by audit.By, name string) error
+	// GrantUserRole grants a recorded role to a user and records it
+	// (RoleGrantedEvent), in one transaction. It fails with an error
+	// wrapping ErrNotFound if the user or the role isn't recorded, and
+	// with an error saying so if the user already holds the role.
+	GrantUserRole(ctx context.Context, by audit.By, username, role string) error
+	// RevokeUserRole takes a role from a user and records it
+	// (RoleRevokedEvent), in one transaction. It fails with an error
+	// wrapping ErrNotFound if the user isn't recorded or doesn't hold
+	// the role. When the role grants the admin action and the user is
+	// TrueUp's only enabled holder of it, it fails with an error
+	// wrapping ErrLastAdmin, changing nothing, unless allowLastAdmin.
+	RevokeUserRole(ctx context.Context, by audit.By, username, role string, allowLastAdmin bool) error
+	// ListGroups returns every group, sorted by name, each with its
+	// mapped roles.
+	ListGroups(ctx context.Context) ([]Group, error)
+	// CreateGroup records a local group and its event (GroupAddedEvent),
+	// in one transaction. It fails with an error wrapping
+	// ErrInvalidRoleName if the name isn't one, and with an error saying
+	// so if a group of that name is recorded.
+	CreateGroup(ctx context.Context, by audit.By, name string) (Group, error)
+	// DeleteGroup deletes a group and its role mappings, and records it
+	// (GroupRemovedEvent), in one transaction. It fails with an error
+	// wrapping ErrNotFound if no such group is recorded.
+	DeleteGroup(ctx context.Context, by audit.By, name string) error
+	// GrantGroupRole maps a recorded role to a group and records it
+	// (GroupRoleGrantedEvent), in one transaction. It fails with an
+	// error wrapping ErrNotFound if the group or the role isn't
+	// recorded, and with an error saying so if the mapping is recorded.
+	GrantGroupRole(ctx context.Context, by audit.By, group, role string) error
+	// RevokeGroupRole unmaps a role from a group and records it
+	// (GroupRoleRevokedEvent), in one transaction. It fails with an
+	// error wrapping ErrNotFound if the group isn't recorded or the
+	// mapping isn't.
+	RevokeGroupRole(ctx context.Context, by audit.By, group, role string) error
 	// RecordEvents records audit events, all of them or none, for actions
 	// that change nothing else TrueUp records, such as a write to NetBox.
 	// It returns an error, recording nothing, if an event isn't as

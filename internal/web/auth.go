@@ -29,9 +29,10 @@ const authMethodLocal = "local"
 // names one (auth.session.cookie_name).
 const defaultSessionCookieName = "trueup_session"
 
-// Auth is what the web server needs of the store for sign-in and sessions
-// (docs/adr/0047-sessions-and-openid-connect-library.md). store.Store
-// satisfies it; tests fake it.
+// Auth is what the web server needs of the store for sign-in, sessions and
+// the admin pages (docs/adr/0047-sessions-and-openid-connect-library.md,
+// docs/adr/0049-custom-roles-and-permissions.md). store.Store satisfies it;
+// tests fake it.
 type Auth interface {
 	CountUsers(ctx context.Context) (int, error)
 	UserByName(ctx context.Context, username string) (store.User, error)
@@ -40,6 +41,27 @@ type Auth interface {
 	SignOut(ctx context.Context, tokenHash, clientAddress string) error
 	SetUserTheme(ctx context.Context, userID int64, theme string) error
 	RecordEvents(ctx context.Context, events []audit.Event) error
+
+	// The admin pages' user management (docs/adr/0049-custom-roles-and-permissions.md).
+	Users(ctx context.Context) ([]store.User, error)
+	CreateUser(ctx context.Context, by audit.By, c store.UserCreate) (store.User, error)
+	DisableUser(ctx context.Context, by audit.By, username string, allowLastAdmin bool) (int, error)
+	DeleteUser(ctx context.Context, by audit.By, username string, allowLastAdmin bool) error
+
+	// The admin pages' role management.
+	ListRoles(ctx context.Context) ([]store.Role, error)
+	CreateRole(ctx context.Context, by audit.By, c store.RoleCreate) (store.Role, error)
+	UpdateRole(ctx context.Context, by audit.By, name, description string, actions []string) (store.Role, error)
+	DeleteRole(ctx context.Context, by audit.By, name string) error
+	GrantUserRole(ctx context.Context, by audit.By, username, role string) error
+	RevokeUserRole(ctx context.Context, by audit.By, username, role string, allowLastAdmin bool) error
+
+	// The admin pages' group management.
+	ListGroups(ctx context.Context) ([]store.Group, error)
+	CreateGroup(ctx context.Context, by audit.By, name string) (store.Group, error)
+	DeleteGroup(ctx context.Context, by audit.By, name string) error
+	GrantGroupRole(ctx context.Context, by audit.By, group, role string) error
+	RevokeGroupRole(ctx context.Context, by audit.By, group, role string) error
 }
 
 // The access levels a route can require, alongside a real policy.Action.
@@ -76,6 +98,16 @@ func (s *Server) routeSpecs() []routeSpec {
 		specs = append(specs,
 			routeSpec{pattern: root + "/signin", access: publicRoute, handler: http.HandlerFunc(s.handleSignin)},
 			routeSpec{pattern: root + "/signout", access: signedInOnly, handler: http.HandlerFunc(s.handleSignout)},
+			// The admin pages all require the admin action
+			// (docs/adr/0049-custom-roles-and-permissions.md): an
+			// enabled user holding it through any role, built-in or
+			// custom, resolves through the store's effective actions.
+			routeSpec{pattern: root + "/admin/users", access: policy.ActionAdmin, handler: http.HandlerFunc(s.handleAdminUsers)},
+			routeSpec{pattern: root + "/admin/users/", access: policy.ActionAdmin, handler: http.HandlerFunc(s.handleAdminUserAction)},
+			routeSpec{pattern: root + "/admin/roles", access: policy.ActionAdmin, handler: http.HandlerFunc(s.handleAdminRoles)},
+			routeSpec{pattern: root + "/admin/roles/", access: policy.ActionAdmin, handler: http.HandlerFunc(s.handleAdminRoleAction)},
+			routeSpec{pattern: root + "/admin/groups", access: policy.ActionAdmin, handler: http.HandlerFunc(s.handleAdminGroups)},
+			routeSpec{pattern: root + "/admin/groups/", access: policy.ActionAdmin, handler: http.HandlerFunc(s.handleAdminGroupAction)},
 		)
 	}
 	return specs
@@ -164,7 +196,7 @@ func (s *Server) sessions(next http.Handler) http.Handler {
 		sess, err := s.cfg.Auth.UseSession(r.Context(), tokenHash, s.now(), s.cfg.Session.IdleTimeout)
 		switch {
 		case err == nil:
-			id := identity{session: sess, actions: policy.ActionsForRoles(sess.Roles)}
+			id := identity{session: sess, actions: sessionActions(sess.Actions)}
 			ctx := context.WithValue(r.Context(), identityKey, id)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		case errors.Is(err, store.ErrNotFound):

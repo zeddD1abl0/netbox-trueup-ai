@@ -75,23 +75,50 @@ func ValidAction(action Action) bool {
 	return false
 }
 
-// ActionsForRoles returns the union of the actions of the named roles,
-// sorted in the matrix's order and without repeats. An unknown or empty
-// role name grants nothing; a user with no grants has no actions.
+// ActionsForRoles returns the union of the actions of the named
+// built-in roles, sorted in the matrix's order and without repeats. An
+// unknown or empty role name grants nothing; a user with no grants has
+// no actions. From step 31 the store seeds the built-ins and answers
+// custom roles, so this remains the pure oracle behind the seed and the
+// tests; PolicyFromSets resolves the action sets of custom roles.
 func ActionsForRoles(roles []string) []Action {
-	granted := map[Action]bool{}
-	for _, name := range roles {
-		for _, a := range builtin[Role(name)] {
-			granted[a] = true
-		}
+	return PolicyFromSets(BuiltinActionSets())(roles)
+}
+
+// BuiltinActionSets returns the built-in roles' action sets, keyed by
+// role name, as PolicyFromSets takes them.
+func BuiltinActionSets() map[string][]Action {
+	sets := make(map[string][]Action, len(builtin))
+	for role, actions := range builtin {
+		sets[string(role)] = actions
 	}
-	var actions []Action
-	for _, a := range AllActions() {
-		if granted[a] {
-			actions = append(actions, a)
+	return sets
+}
+
+// PolicyFromSets returns the same resolution as ActionsForRoles for
+// callers that already hold the roles' action sets, read from the store
+// (docs/adr/0049-custom-roles-and-permissions.md). The returned
+// function takes the names granted to a user and returns their union
+// in the matrix's order. An unknown role name grants nothing, and an
+// unknown action in a set is ignored; policy writes refuse both.
+func PolicyFromSets(sets map[string][]Action) func(roles []string) []Action {
+	return func(roles []string) []Action {
+		granted := map[Action]bool{}
+		for _, name := range roles {
+			for _, a := range sets[name] {
+				if ValidAction(a) {
+					granted[a] = true
+				}
+			}
 		}
+		var actions []Action
+		for _, a := range AllActions() {
+			if granted[a] {
+				actions = append(actions, a)
+			}
+		}
+		return actions
 	}
-	return actions
 }
 
 // Allows reports whether the actions a user holds include the one a
