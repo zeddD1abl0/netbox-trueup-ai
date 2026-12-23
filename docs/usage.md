@@ -39,7 +39,7 @@ The token file holds the token alone, and should be readable by you only. To rea
 netbox-trueup-ai serve
 ```
 
-`serve` opens and migrates the database, listens on `web.listen` (by default `127.0.0.1:8080`), and serves the web UI: sign-in and sign-out, the home page, `/healthz`, the theme switcher and the embedded JavaScript and CSS. Every page but the sign-in page, `/healthz` and the static assets requires signing in; an unauthenticated visit is redirected to `/signin`, and sent back where it was going afterwards. When no account exists yet, `/` shows a setup page explaining how to create the first administrator with `netbox-trueup-ai user create --admin`.
+`serve` opens and migrates the database, listens on `web.listen` (by default `127.0.0.1:8080`), and serves the web UI: sign-in and sign-out, the home page, `/healthz`, the theme switcher and the embedded JavaScript and CSS. Every page but the sign-in page, `/healthz` and the static assets requires signing in; an unauthenticated visit is redirected to `/signin`, and sent back where it was going afterwards. When no account exists yet, `/` shows a setup page explaining how to create the first administrator with `netbox-trueup-ai user create --admin`. Accounts holding the `admin` action also get the administration pages — `/admin/users`, `/admin/roles` and `/admin/groups` — which do everything the `user` and `role` commands do (see [Managing users](#managing-users) and [Managing roles](#managing-roles)).
 
 - **Sign in and sign out.** `GET /signin` shows the sign-in form; signing in sets a session cookie and lands on the page a redirect came from, when that page is a safe local path. Sign-out is a POST from the sidebar. Sign-ins, failed sign-ins and sign-outs are audited, and failed sign-ins are rate limited per address and per address-and-username. Sessions expire when idle (`auth.session.idle_timeout`) and absolutely (`auth.session.absolute_timeout`); see [Authentication](configuration.md#authentication).
 - **Themes.** The sidebar switches between the built-in `netbox` (default), `light` and `dark` themes. A signed-in user's choice is saved to their account; unauthenticated pages keep it in the `trueup_theme` cookie. `web.theme` sets the default.
@@ -95,9 +95,41 @@ bob       enabled  -              2026-12-21T09:05:00Z  -
 - **`user passwd <username>`** prompts for a new password and revokes the account's web sessions, so every device signs in again.
 - **`user disable <username>`** stops the account signing in and revokes its sessions; its sign-ins are refused while it stays disabled.
 - **`user delete <username>`** removes the account, its sessions and its role grants.
-- **The last enabled administrator** — the only account that isn't disabled and holds the administrator role — can't be disabled or deleted while `auth.local.enabled` is true, so no one loses their way in; create another administrator first. While local accounts are off the guard lifts, since sign-in no longer depends on them.
+- **`user grant <username> <role>`** and **`user revoke <username> <role>`** add and remove one role grant. A user's actions are the union of the actions of all their roles, so a grant or revoke takes effect on the account's next request; no session is revoked, and the change is audited.
+- **The last enabled administrator** — the only enabled account holding the `admin` action, through any role — can't be disabled, deleted, or stripped of it by a revoke that would leave no one, while `auth.local.enabled` is true, so no one loses their way in; create another administrator first. While local accounts are off the guard lifts, since sign-in no longer depends on them.
 - **`auth.local.enabled` off** makes `user create` and `user passwd` refuse; `user list`, `user disable` and `user delete` still work, which is how local accounts are removed once another method signs people in. `serve` refuses to start while no sign-in method is enabled (exit 3).
 - Every change is recorded in the audit log as the operating system user running the command; `--output json` gives the same results as JSON. See [configuration.md](configuration.md#authentication) for the settings and how sessions work.
+
+## Managing roles
+
+A role is a name and a set of the actions TrueUp guards — `view`, `import`, `edit`, `plan`, `approve`, `apply`, `branch` and `admin` ([ADR 0049](adr/0049-custom-roles-and-permissions.md)). Four roles are built in — `viewer`, `operator`, `approver` and `administrator` — seeded with the database and immutable: `role update` and `role delete` refuse them. A user's actions are the union of the actions of every role they hold, so a custom role is how a deployment carves out a narrower or unusual mix.
+
+```console
+$ netbox-trueup-ai role create netops --description 'Network operators' --action view --action plan --action apply
+created role netops
+$ netbox-trueup-ai role list
+NAME           BUILT-IN  ACTIONS                        USERS  GROUPS  DESCRIPTION
+administrator  yes       view,import,edit,plan,...      1      0       Everything, including administration.
+approver       yes       view,approve,apply             0      0       Review plans, approve and apply them.
+netops         no        view,plan,apply                1      0       Network operators
+operator       yes       view,import,edit,plan,...     0      0       ...
+viewer         yes       view                           0      0       Look at TrueUp without changing anything.
+```
+
+- **`role list`** shows every role with its actions and how many users and groups it is granted or mapped to.
+- **`role create <name> [--action <a>] [--description <d>]`** records a custom role; `--action` may be repeated, and a role created without one grants nothing until updated. Names are 1 to 64 characters of lowercase letters, digits, dots, underscores and hyphens, starting with a letter or digit, and can't reuse a built-in's name.
+- **`role update <name> [--action <a>...] [--description <d>]`** replaces the role's whole action set or description, whichever flags are given; at least one is needed.
+- **`role delete <name>`** removes a custom role. A role still granted to a user or mapped to a group is refused: revoke those grants first, so no one loses actions silently.
+- **`user grant` and `user revoke`** add and remove a role from an account; the change is visible on the account's next request.
+
+```console
+$ netbox-trueup-ai user grant alice netops
+granted netops to alice
+$ netbox-trueup-ai user revoke alice netops
+revoked netops from alice
+```
+
+Every change is audited as the operating system user running the command; reading isn't. The signed-in web UI shows the same facts, and everything these commands do, on the Users, Roles and Groups pages under **Administration**, visible to accounts holding the `admin` action.
 
 ## Check NetBox and fetch the library
 

@@ -53,6 +53,7 @@ An architecture decision record (ADR) captures one significant decision: the pro
 | [0045](0045-web-ui-side-navigation-and-themes.md) | Serve a NetBox-native web UI with a side navigation and built-in themes | Accepted |
 | [0046](0046-sign-in-methods-and-proxy-authentication.md) | Sign in with local accounts, OpenID Connect, SAML, trusted proxy headers or SCIM | Accepted |
 | [0047](0047-sessions-and-openid-connect-library.md) | Store sessions in our own table and sign in with OpenID Connect using go-oidc and oauth2 | Accepted |
+| [0049](0049-custom-roles-and-permissions.md) | Keep roles in the store: seeded built-ins, custom action subsets, grants to users and groups | Accepted |
 | [0050](0050-https-mtls-and-trusted-proxies.md) | Serve HTTPS directly or behind a trusted proxy, with mTLS and forwarded headers | Accepted |
 
 ## When to write one
