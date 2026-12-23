@@ -35,7 +35,7 @@ func TestMigratePostgreSQL(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {
 		t.Fatalf("migrate -o json printed %q: %v", r.stdout, err)
 	}
-	wantJSON := migrateJSON{Engine: "postgres", Location: location, VersionBefore: 12, Version: 12, Applied: []migrationJSON{}}
+	wantJSON := migrateJSON{Engine: "postgres", Location: location, VersionBefore: 13, Version: 13, Applied: []migrationJSON{}}
 	if diff := cmp.Diff(wantJSON, got); diff != "" {
 		t.Errorf("migrate -o json (-want +got):\n%s", diff)
 	}
