@@ -106,7 +106,7 @@ effective settings and where each came from.`,
 	root.SetErr(a.stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	config.RegisterFlags(root.PersistentFlags())
-	root.AddCommand(newVersionCommand(), newConfigCommand(a), newNetBoxCommand(a), newPermissionsCommand(a), newSourceCommand(a), newMigrateCommand(a), newListCommand(a), newCompareCommand(a), newImportCommand(a), newFollowCommand(a), newUnlinkCommand(a), newLinksCommand(a), newPlanCommand(a), newApplyCommand(a), newRunCommand(a), newHistoryCommand(a), newAuditCommand(a), newUserCommand(a), newServeCommand(a))
+	root.AddCommand(newVersionCommand(), newConfigCommand(a), newNetBoxCommand(a), newPermissionsCommand(a), newSourceCommand(a), newMigrateCommand(a), newListCommand(a), newCompareCommand(a), newImportCommand(a), newFollowCommand(a), newUnlinkCommand(a), newLinksCommand(a), newPlanCommand(a), newApplyCommand(a), newRunCommand(a), newHistoryCommand(a), newAuditCommand(a), newUserCommand(a), newRoleCommand(a), newServeCommand(a))
 	root.SetHelpCommand(newHelpCommand())
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()

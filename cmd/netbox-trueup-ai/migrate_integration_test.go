@@ -19,7 +19,7 @@ func TestMigratePostgreSQL(t *testing.T) {
 	location := "postgres://127.0.0.1:" + pg.Port + "/" + database
 
 	r := runCLI(t, nil, env, "migrate")
-	want := "Database:  PostgreSQL, " + location + "\nSchema:    version 12, was 0\nApplied:   00001_sources.sql\n           00002_comparisons.sql\n           00003_definitions.sql\n           00004_comparisons_by_definition.sql\n           00005_audit_events.sql\n           00006_comparisons_by_target.sql\n           00007_links.sql\n           00008_linked_outcomes.sql\n           00009_runs_and_plans.sql\n           00010_apply_plans.sql\n           00011_branches.sql\n           00012_auth.sql\n"
+	want := "Database:  PostgreSQL, " + location + "\nSchema:    version 13, was 0\nApplied:   00001_sources.sql\n           00002_comparisons.sql\n           00003_definitions.sql\n           00004_comparisons_by_definition.sql\n           00005_audit_events.sql\n           00006_comparisons_by_target.sql\n           00007_links.sql\n           00008_linked_outcomes.sql\n           00009_runs_and_plans.sql\n           00010_apply_plans.sql\n           00011_branches.sql\n           00012_auth.sql\n           00013_roles.sql\n"
 	if r.code != exitOK || r.stdout != want {
 		t.Errorf("migrate: exit code %d, stdout %q, want %q\nstderr: %s", r.code, r.stdout, want, r.stderr)
 	}
