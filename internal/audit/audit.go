@@ -144,13 +144,28 @@ const (
 	AuthSignInFailed Action = "auth.sign_in_failed"
 	AuthSignedOut    Action = "auth.signed_out"
 	// UserCreated, UserPasswordChanged, UserDisabled and UserDeleted are
-	// local accounts the `user` commands change, and RoleGranted a role a
-	// command grants (docs/adr/0016-permissions-and-approval-policies.md).
+	// local accounts the `user` commands change, and RoleGranted and
+	// RoleRevoked a role a grant adds to or takes from a user
+	// (docs/adr/0016-permissions-and-approval-policies.md).
 	UserCreated         Action = "user.created"
 	UserPasswordChanged Action = "user.password_changed"
 	UserDisabled        Action = "user.disabled"
 	UserDeleted         Action = "user.deleted"
 	RoleGranted         Action = "role.granted"
+	RoleRevoked         Action = "role.revoked"
+	// RoleCreated, RoleUpdated and RoleDeleted are the custom roles of
+	// step 31 (docs/adr/0049-custom-roles-and-permissions.md); built-in
+	// roles are seeded and immutable, so they make none.
+	RoleCreated Action = "role.created"
+	RoleUpdated Action = "role.updated"
+	RoleDeleted Action = "role.deleted"
+	// GroupAdded and GroupRemoved are local groups, and GroupRoleGranted
+	// and GroupRoleRevoked a group-role mapping changed
+	// (docs/adr/0049-custom-roles-and-permissions.md).
+	GroupAdded       Action = "group.added"
+	GroupRemoved     Action = "group.removed"
+	GroupRoleGranted Action = "group.role_granted"
+	GroupRoleRevoked Action = "group.role_revoked"
 )
 
 // Result is how an action ended. Its values are part of the CLI's JSON
@@ -280,8 +295,10 @@ func (r Result) Known() bool { return r == Succeeded || r == Failed || r == Star
 func Actions() []Action {
 	return []Action{
 		AuthSignInFailed, AuthSignedIn, AuthSignedOut, BranchCreated, BranchDeleted, BranchMerged, BranchRestored, BranchReverted,
+		GroupAdded, GroupRemoved, GroupRoleGranted, GroupRoleRevoked,
 		LinkAdded, LinkPrimaryChanged, LinkPromoted, LinkRemoved, LinkReverted, ObjectCreated, ObjectUpdated, PlanApplied,
-		PlanBuilt, PlanRecovered, RequestAdded, RequestWithdrawn, RoleGranted, RunAbandoned, RunFinished, RunStarted,
+		PlanBuilt, PlanRecovered, RequestAdded, RequestWithdrawn, RoleCreated, RoleDeleted, RoleGranted, RoleRevoked, RoleUpdated,
+		RunAbandoned, RunFinished, RunStarted,
 		SourceAdded, SourceNewVersion, SourceReconfigured, SourceRemoved, UserCreated, UserDeleted, UserDisabled, UserPasswordChanged,
 	}
 }

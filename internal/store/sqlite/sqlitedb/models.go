@@ -108,6 +108,20 @@ type DefinitionProblem struct {
 	Reason       string
 }
 
+type Group struct {
+	ID        int64
+	Name      string
+	Source    string
+	CreatedAt string
+}
+
+type GroupRoleMapping struct {
+	ID      int64
+	GroupID int64
+	Role    string
+	Scope   string
+}
+
 type Link struct {
 	ID             int64
 	NetboxUrl      string
@@ -182,6 +196,21 @@ type PlanSource struct {
 	Reader      string
 	Settings    string
 	LoadedAt    string
+}
+
+type Role struct {
+	ID          int64
+	Name        string
+	Description string
+	IsSystem    int64
+	CreatedAt   string
+	UpdatedAt   string
+}
+
+type RoleAction struct {
+	ID     int64
+	RoleID int64
+	Action string
 }
 
 type RoleGrant struct {

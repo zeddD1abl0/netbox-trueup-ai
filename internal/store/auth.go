@@ -86,6 +86,10 @@ type Session struct {
 	Username string
 	Theme    string
 	Roles    []string
+	// Actions are the user's effective actions, the union of the action
+	// sets of their roles (docs/adr/0049-custom-roles-and-permissions.md),
+	// resolved with the session and sorted in the matrix's order.
+	Actions []string
 	// AuthMethod is how the user signed in: "local" now.
 	AuthMethod  string
 	LastSeenAt  time.Time
