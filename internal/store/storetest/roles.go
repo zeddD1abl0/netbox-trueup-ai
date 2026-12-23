@@ -65,8 +65,8 @@ func testRoles(t *testing.T, s store.Store) {
 	if _, err := s.CreateRole(t.Context(), By, store.RoleCreate{Name: "netops", Actions: []string{"delete"}}); !errors.Is(err, store.ErrInvalidAction) {
 		t.Errorf("CreateRole with an unknown action = %v; want an error wrapping ErrInvalidAction", err)
 	}
-	if _, err := s.CreateRole(t.Context(), By, store.RoleCreate{Name: "netops", Description: strings.Repeat("x", store.MaxRoleDescription+1)}); err == nil {
-		t.Error("CreateRole with a description too long: want an error")
+	if _, err := s.CreateRole(t.Context(), By, store.RoleCreate{Name: "netops", Description: strings.Repeat("x", store.MaxRoleDescription+1)}); err == nil || !strings.Contains(err.Error(), "use at most") {
+		t.Errorf("CreateRole with a description too long = %v; want an error saying how long it may be", err)
 	}
 	if _, err := s.CreateRole(t.Context(), By, store.RoleCreate{Name: "viewer", Actions: []string{"view"}}); err == nil || !strings.Contains(err.Error(), "already recorded") {
 		t.Errorf("CreateRole over a built-in = %v; want an error saying it is already recorded", err)
