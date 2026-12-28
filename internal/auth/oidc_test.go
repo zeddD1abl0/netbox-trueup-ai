@@ -399,3 +399,29 @@ func TestParseGroups(t *testing.T) {
 		})
 	}
 }
+
+func TestOIDCTestProviderRejectsBadRedirectURI(t *testing.T) {
+	t.Parallel()
+	p := oidctest.New(t)
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for _, redirectURI := range []string{
+		"not-a-url",
+		"https:///callback",
+		"ftp://example.com/callback",
+		"https://user@example.com/callback",
+	} {
+		u := p.URL() + "/authorize?response_type=code&client_id=trueup&scope=openid&state=s&nonce=n&code_challenge=c&code_challenge_method=S256&redirect_uri=" + url.QueryEscape(redirectURI)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("authorize with redirect_uri %q: %v", redirectURI, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("authorize with redirect_uri %q: status = %d, want 400", redirectURI, resp.StatusCode)
+		}
+	}
+}

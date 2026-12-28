@@ -124,3 +124,12 @@ func safeLocalPath(next, basePath string) string {
 	}
 	return next
 }
+
+// isLocalURL reports whether next is a local path under basePath, the same
+// check safeLocalPath makes. It returns a bool so that CodeQL's
+// go/unvalidated-url-redirection query recognises it as a redirect barrier
+// guard (it treats functions named isLocalUrl or isValidRedirect as
+// sanitizers); keep it in step with safeLocalPath.
+func isLocalURL(next, basePath string) bool {
+	return safeLocalPath(next, basePath) == next
+}

@@ -625,6 +625,10 @@ func TestSafeLocalPath(t *testing.T) {
 		if got := safeLocalPath(tt.next, tt.basePath); got != tt.want {
 			t.Errorf("safeLocalPath(%q, %q) = %q, want %q", tt.next, tt.basePath, got, tt.want)
 		}
+		wantLocal := tt.want == tt.next
+		if got := isLocalURL(tt.next, tt.basePath); got != wantLocal {
+			t.Errorf("isLocalURL(%q, %q) = %v, want %v", tt.next, tt.basePath, got, wantLocal)
+		}
 	}
 }
 

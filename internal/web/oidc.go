@@ -29,9 +29,12 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusNotFound, "Page not found")
 		return
 	}
-	next := safeLocalPath(r.URL.Query().Get("next"), s.basePath)
+	next := r.URL.Query().Get("next")
+	if !isLocalURL(next, s.basePath) {
+		next = s.basePath + "/"
+	}
 	if _, ok := identityFrom(r.Context()); ok {
-		//nolint:gosec // G710: safeNext keeps the target a local path under the base path
+		//nolint:gosec // G710: isLocalURL keeps the target a local path under the base path
 		http.Redirect(w, r, s.safeNext(next), http.StatusSeeOther)
 		return
 	}
@@ -141,7 +144,11 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, r, token)
-	http.Redirect(w, r, s.safeNext(st.Next), http.StatusSeeOther)
+	next := st.Next
+	if !isLocalURL(next, s.basePath) {
+		next = s.basePath + "/"
+	}
+	http.Redirect(w, r, s.safeNext(next), http.StatusSeeOther)
 }
 
 // oidcFailed sends the browser back to the sign-in page with a generic

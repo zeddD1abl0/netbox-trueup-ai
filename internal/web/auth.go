@@ -310,8 +310,12 @@ func (s *Server) handleSignin(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet, http.MethodHead:
 		// A signed-in person has nothing to sign in as.
 		if _, ok := identityFrom(r.Context()); ok {
-			//nolint:gosec // G710: safeNext keeps the target a local path under the base path
-			http.Redirect(w, r, s.safeNext(r.URL.Query().Get("next")), http.StatusSeeOther)
+			next := r.URL.Query().Get("next")
+			if !isLocalURL(next, s.basePath) {
+				next = s.basePath + "/"
+			}
+			//nolint:gosec // G710: isLocalURL keeps the target a local path under the base path
+			http.Redirect(w, r, s.safeNext(next), http.StatusSeeOther)
 			return
 		}
 		if s.setupNeeded(w, r) {
@@ -329,8 +333,12 @@ func (s *Server) handleSignin(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPost:
 		if _, ok := identityFrom(r.Context()); ok {
-			//nolint:gosec // G710: safeNext keeps the target a local path under the base path
-			http.Redirect(w, r, s.safeNext(r.PostFormValue("next")), http.StatusSeeOther)
+			next := r.PostFormValue("next")
+			if !isLocalURL(next, s.basePath) {
+				next = s.basePath + "/"
+			}
+			//nolint:gosec // G710: isLocalURL keeps the target a local path under the base path
+			http.Redirect(w, r, s.safeNext(next), http.StatusSeeOther)
 			return
 		}
 		// Both limits count every attempt, before the password is
@@ -512,8 +520,12 @@ func (s *Server) signinSubmit(w http.ResponseWriter, r *http.Request, username s
 		return
 	}
 	s.setSessionCookie(w, r, token)
-	//nolint:gosec // G710: safeNext keeps the target a local path under the base path
-	http.Redirect(w, r, s.safeNext(r.PostForm.Get("next")), http.StatusSeeOther)
+	next := r.PostForm.Get("next")
+	if !isLocalURL(next, s.basePath) {
+		next = s.basePath + "/"
+	}
+	//nolint:gosec // G710: isLocalURL keeps the target a local path under the base path
+	http.Redirect(w, r, s.safeNext(next), http.StatusSeeOther)
 }
 
 // cookieTokenHash returns the store's hash of the token the request's

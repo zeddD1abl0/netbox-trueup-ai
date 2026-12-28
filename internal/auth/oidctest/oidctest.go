@@ -221,6 +221,10 @@ func (p *Provider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing redirect_uri", http.StatusBadRequest)
 		return
 	}
+	if !isValidRedirect(redirectURI) {
+		http.Error(w, "bad redirect_uri", http.StatusBadRequest)
+		return
+	}
 	if authErr != "" {
 		redirectWithError(w, r, redirectURI, q.Get("state"), authErr)
 		return
@@ -270,6 +274,10 @@ func (p *Provider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 }
 
 func redirectWithError(w http.ResponseWriter, r *http.Request, redirectURI, state, code string) {
+	if !isValidRedirect(redirectURI) {
+		http.Error(w, "bad redirect_uri", http.StatusBadRequest)
+		return
+	}
 	u, err := url.Parse(redirectURI)
 	if err != nil {
 		http.Error(w, "bad redirect_uri", http.StatusBadRequest)
@@ -283,6 +291,19 @@ func redirectWithError(w http.ResponseWriter, r *http.Request, redirectURI, stat
 	u.RawQuery = v.Encode()
 	//nolint:gosec // G710: the redirect target is the test client's registered redirect_uri
 	http.Redirect(w, r, u.String(), http.StatusFound)
+}
+
+// isValidRedirect reports whether raw is an absolute http or https URL with
+// a host and no user info, the shape of a test client's redirect_uri. It
+// returns a bool so that CodeQL's go/unvalidated-url-redirection query
+// recognises it as a redirect barrier guard; the fake provider is a test
+// helper and redirects only to the client's registered redirect_uri.
+func isValidRedirect(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Hostname() == "" {
+		return false
+	}
+	return u.Scheme == "http" || u.Scheme == "https"
 }
 
 func (p *Provider) handleToken(w http.ResponseWriter, r *http.Request) {
