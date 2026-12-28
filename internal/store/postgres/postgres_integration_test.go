@@ -241,7 +241,7 @@ func TestMigrations(t *testing.T) {
 	want := []string{
 		"audit_events", "branches", "comparisons", "definition_loads", "definition_problems", "definitions", "goose_db_version", "group_role_mappings", "groups", "links",
 		"plan_files", "plan_operations", "plan_sources", "plans", "role_actions", "role_grants", "roles", "runs", "sessions",
-		"snapshot_files", "snapshot_skipped", "snapshots", "sources", "users",
+		"snapshot_files", "snapshot_skipped", "snapshots", "sources", "user_groups", "users",
 	}
 	if got := tables(t, pool, Schema); !slices.Equal(got, want) {
 		t.Errorf("tables in %s = %v, want %v", Schema, got, want)

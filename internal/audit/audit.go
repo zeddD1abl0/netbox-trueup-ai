@@ -144,10 +144,12 @@ const (
 	AuthSignInFailed Action = "auth.sign_in_failed"
 	AuthSignedOut    Action = "auth.signed_out"
 	// UserCreated, UserPasswordChanged, UserDisabled and UserDeleted are
-	// local accounts the `user` commands change, and RoleGranted and
-	// RoleRevoked a role a grant adds to or takes from a user
+	// local accounts the `user` commands change, UserProvisioned an account
+	// an OpenID Connect sign-in created, and RoleGranted and RoleRevoked a
+	// role a grant adds to or takes from a user
 	// (docs/adr/0016-permissions-and-approval-policies.md).
 	UserCreated         Action = "user.created"
+	UserProvisioned     Action = "user.provisioned"
 	UserPasswordChanged Action = "user.password_changed"
 	UserDisabled        Action = "user.disabled"
 	UserDeleted         Action = "user.deleted"
@@ -300,6 +302,7 @@ func Actions() []Action {
 		PlanBuilt, PlanRecovered, RequestAdded, RequestWithdrawn, RoleCreated, RoleDeleted, RoleGranted, RoleRevoked, RoleUpdated,
 		RunAbandoned, RunFinished, RunStarted,
 		SourceAdded, SourceNewVersion, SourceReconfigured, SourceRemoved, UserCreated, UserDeleted, UserDisabled, UserPasswordChanged,
+		UserProvisioned,
 	}
 }
 

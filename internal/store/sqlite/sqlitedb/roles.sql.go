@@ -9,20 +9,68 @@ import (
 	"context"
 )
 
+const countEnabledAdmins = `-- name: CountEnabledAdmins :one
+SELECT count(DISTINCT u.id)
+FROM users AS u
+WHERE u.disabled_at IS NULL
+    AND (
+        EXISTS (
+            SELECT 1
+            FROM role_grants AS g
+            JOIN roles AS r ON r.name = g.role
+            JOIN role_actions AS ra ON ra.role_id = r.id
+            WHERE g.user_id = u.id AND g.scope = 'everything' AND ra.action = 'admin'
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM user_groups AS ug
+            JOIN groups AS grp ON grp.id = ug.group_id
+            JOIN group_role_mappings AS m ON m.group_id = grp.id
+            JOIN roles AS r ON r.name = m.role
+            JOIN role_actions AS ra ON ra.role_id = r.id
+            WHERE ug.user_id = u.id AND m.scope = 'everything' AND ra.action = 'admin'
+        )
+    )
+`
+
+// How many enabled users hold the admin action through any role, direct or
+// through a group, for the guard after a change that can strip it.
+func (q *Queries) CountEnabledAdmins(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countEnabledAdmins)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countEnabledAdminsExcept = `-- name: CountEnabledAdminsExcept :one
 SELECT count(DISTINCT u.id)
 FROM users AS u
-JOIN role_grants AS g ON g.user_id = u.id
-JOIN roles AS r ON r.name = g.role
-JOIN role_actions AS ra ON ra.role_id = r.id
-WHERE ra.action = 'admin' AND g.scope = 'everything'
-    AND u.disabled_at IS NULL AND u.id != ?
+WHERE u.disabled_at IS NULL AND u.id != ?1
+    AND (
+        EXISTS (
+            SELECT 1
+            FROM role_grants AS g
+            JOIN roles AS r ON r.name = g.role
+            JOIN role_actions AS ra ON ra.role_id = r.id
+            WHERE g.user_id = u.id AND g.scope = 'everything' AND ra.action = 'admin'
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM user_groups AS ug
+            JOIN groups AS grp ON grp.id = ug.group_id
+            JOIN group_role_mappings AS m ON m.group_id = grp.id
+            JOIN roles AS r ON r.name = m.role
+            JOIN role_actions AS ra ON ra.role_id = r.id
+            WHERE ug.user_id = u.id AND m.scope = 'everything' AND ra.action = 'admin'
+        )
+    )
 `
 
 // How many enabled users other than this one hold the admin action
-// through any role, for the last-administrator guard.
-func (q *Queries) CountEnabledAdminsExcept(ctx context.Context, id int64) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countEnabledAdminsExcept, id)
+// through any role, direct or through a group, for the last-administrator
+// guard.
+func (q *Queries) CountEnabledAdminsExcept(ctx context.Context, userID int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countEnabledAdminsExcept, userID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -51,23 +99,33 @@ func (q *Queries) CountRoleUserGrants(ctx context.Context, role string) (int64, 
 }
 
 const countUserAdminGrantsExceptRole = `-- name: CountUserAdminGrantsExceptRole :one
-SELECT count(*)
-FROM role_grants AS g
-JOIN roles AS r ON r.name = g.role
-JOIN role_actions AS ra ON ra.role_id = r.id
-WHERE g.user_id = ? AND g.scope = 'everything'
-    AND ra.action = 'admin' AND r.name != ?
+SELECT count(*) FROM (
+    SELECT 1
+    FROM role_grants AS g
+    JOIN roles AS r ON r.name = g.role
+    JOIN role_actions AS ra ON ra.role_id = r.id
+    WHERE g.user_id = ?1 AND g.scope = 'everything'
+        AND ra.action = 'admin' AND r.name != ?2
+    UNION ALL
+    SELECT 1
+    FROM user_groups AS ug
+    JOIN groups AS grp ON grp.id = ug.group_id
+    JOIN group_role_mappings AS m ON m.group_id = grp.id
+    JOIN roles AS r ON r.name = m.role
+    JOIN role_actions AS ra ON ra.role_id = r.id
+    WHERE ug.user_id = ?1 AND m.scope = 'everything' AND ra.action = 'admin'
+)
 `
 
 type CountUserAdminGrantsExceptRoleParams struct {
 	UserID int64
-	Name   string
+	Role   string
 }
 
 // How many of a user's grants other than one role's grant the admin
-// action, for guarding that role's revocation.
+// action, direct or through a group, for guarding that role's revocation.
 func (q *Queries) CountUserAdminGrantsExceptRole(ctx context.Context, arg CountUserAdminGrantsExceptRoleParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countUserAdminGrantsExceptRole, arg.UserID, arg.Name)
+	row := q.db.QueryRowContext(ctx, countUserAdminGrantsExceptRole, arg.UserID, arg.Role)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -143,12 +201,32 @@ func (q *Queries) DeleteRoleGrant(ctx context.Context, arg DeleteRoleGrantParams
 	return result.RowsAffected()
 }
 
-const getGroupByName = `-- name: GetGroupByName :one
-SELECT id, name, source, created_at FROM groups WHERE name = ?
+const deleteUserGroupsBySource = `-- name: DeleteUserGroupsBySource :exec
+DELETE FROM user_groups
+WHERE user_id = ? AND group_id IN (SELECT id FROM groups WHERE source = ?)
 `
 
-func (q *Queries) GetGroupByName(ctx context.Context, name string) (Group, error) {
-	row := q.db.QueryRowContext(ctx, getGroupByName, name)
+type DeleteUserGroupsBySourceParams struct {
+	UserID int64
+	Source string
+}
+
+func (q *Queries) DeleteUserGroupsBySource(ctx context.Context, arg DeleteUserGroupsBySourceParams) error {
+	_, err := q.db.ExecContext(ctx, deleteUserGroupsBySource, arg.UserID, arg.Source)
+	return err
+}
+
+const getGroupByNameAndSource = `-- name: GetGroupByNameAndSource :one
+SELECT id, name, source, created_at FROM groups WHERE name = ? AND source = ?
+`
+
+type GetGroupByNameAndSourceParams struct {
+	Name   string
+	Source string
+}
+
+func (q *Queries) GetGroupByNameAndSource(ctx context.Context, arg GetGroupByNameAndSourceParams) (Group, error) {
+	row := q.db.QueryRowContext(ctx, getGroupByNameAndSource, arg.Name, arg.Source)
 	var i Group
 	err := row.Scan(
 		&i.ID,
@@ -212,6 +290,24 @@ func (q *Queries) InsertGroupRoleMapping(ctx context.Context, arg InsertGroupRol
 	return err
 }
 
+const insertOIDCGroup = `-- name: InsertOIDCGroup :one
+INSERT INTO groups (name, source, created_at)
+VALUES (?, 'oidc', ?)
+RETURNING id
+`
+
+type InsertOIDCGroupParams struct {
+	Name      string
+	CreatedAt string
+}
+
+func (q *Queries) InsertOIDCGroup(ctx context.Context, arg InsertOIDCGroupParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, insertOIDCGroup, arg.Name, arg.CreatedAt)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const insertRole = `-- name: InsertRole :one
 INSERT INTO roles (name, description, is_system, created_at, updated_at)
 VALUES (?, ?, 0, ?, ?)
@@ -249,6 +345,20 @@ type InsertRoleActionParams struct {
 
 func (q *Queries) InsertRoleAction(ctx context.Context, arg InsertRoleActionParams) error {
 	_, err := q.db.ExecContext(ctx, insertRoleAction, arg.RoleID, arg.Action)
+	return err
+}
+
+const insertUserGroup = `-- name: InsertUserGroup :exec
+INSERT INTO user_groups (user_id, group_id) VALUES (?, ?)
+`
+
+type InsertUserGroupParams struct {
+	UserID  int64
+	GroupID int64
+}
+
+func (q *Queries) InsertUserGroup(ctx context.Context, arg InsertUserGroupParams) error {
+	_, err := q.db.ExecContext(ctx, insertUserGroup, arg.UserID, arg.GroupID)
 	return err
 }
 
@@ -383,11 +493,19 @@ SELECT DISTINCT ra.action
 FROM role_grants AS g
 JOIN roles AS r ON r.name = g.role
 JOIN role_actions AS ra ON ra.role_id = r.id
-WHERE g.user_id = ? AND g.scope = 'everything'
+WHERE g.user_id = ?1 AND g.scope = 'everything'
+UNION
+SELECT DISTINCT ra.action
+FROM user_groups AS ug
+JOIN groups AS grp ON grp.id = ug.group_id
+JOIN group_role_mappings AS m ON m.group_id = grp.id
+JOIN roles AS r ON r.name = m.role
+JOIN role_actions AS ra ON ra.role_id = r.id
+WHERE ug.user_id = ?1 AND m.scope = 'everything'
 `
 
 // A user's effective actions: the union of the action sets of the roles
-// granted to them. Group mappings join in when memberships arrive.
+// granted to them directly and through their groups.
 func (q *Queries) ListUserActions(ctx context.Context, userID int64) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listUserActions, userID)
 	if err != nil {
@@ -401,6 +519,37 @@ func (q *Queries) ListUserActions(ctx context.Context, userID int64) ([]string, 
 			return nil, err
 		}
 		items = append(items, action)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUserGroups = `-- name: ListUserGroups :many
+SELECT grp.name
+FROM user_groups AS ug
+JOIN groups AS grp ON grp.id = ug.group_id
+WHERE ug.user_id = ?
+ORDER BY grp.name
+`
+
+func (q *Queries) ListUserGroups(ctx context.Context, userID int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listUserGroups, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -447,15 +596,25 @@ func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (int64, 
 }
 
 const userHoldsAdminAction = `-- name: UserHoldsAdminAction :one
-SELECT count(*)
-FROM role_grants AS g
-JOIN roles AS r ON r.name = g.role
-JOIN role_actions AS ra ON ra.role_id = r.id
-WHERE g.user_id = ? AND g.scope = 'everything' AND ra.action = 'admin'
+SELECT count(*) FROM (
+    SELECT 1
+    FROM role_grants AS g
+    JOIN roles AS r ON r.name = g.role
+    JOIN role_actions AS ra ON ra.role_id = r.id
+    WHERE g.user_id = ?1 AND g.scope = 'everything' AND ra.action = 'admin'
+    UNION ALL
+    SELECT 1
+    FROM user_groups AS ug
+    JOIN groups AS grp ON grp.id = ug.group_id
+    JOIN group_role_mappings AS m ON m.group_id = grp.id
+    JOIN roles AS r ON r.name = m.role
+    JOIN role_actions AS ra ON ra.role_id = r.id
+    WHERE ug.user_id = ?1 AND m.scope = 'everything' AND ra.action = 'admin'
+)
 `
 
-// Whether a user holds the admin action through any of their roles, for
-// the last-administrator guard.
+// Whether a user holds the admin action through any of their roles, direct
+// or through a group, for the last-administrator guard.
 func (q *Queries) UserHoldsAdminAction(ctx context.Context, userID int64) (int64, error) {
 	row := q.db.QueryRowContext(ctx, userHoldsAdminAction, userID)
 	var count int64

@@ -25,16 +25,16 @@ import (
 func newUserCommand(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "user",
-		Short: "Manage the local accounts that sign in to the web UI",
-		Long: `Manage the local accounts that sign in to the web UI with a username and
-password.
+		Short: "Manage the accounts that sign in to the web UI",
+		Long: `Manage the accounts that sign in to the web UI: local accounts with a
+username and password, and accounts provisioned by OpenID Connect.
 
 Local accounts exist while auth.local.enabled is true, which it is by
 default. When it is false, user create and user passwd refuse, and serve
 refuses to start until another sign-in method is configured; OpenID
-Connect, SAML and proxy authentication arrive in later steps. user list,
-user disable and user delete still work: they are how local accounts are
-removed when local sign-in is off.
+Connect is configured with auth.oidc.*, and SAML and proxy authentication
+arrive in later steps. user list, user disable and user delete work on
+both kinds: they are how accounts are removed when local sign-in is off.
 
 Passwords are never arguments or environment variables. create and passwd
 ask for a new password: at a terminal they prompt twice without echo, and
@@ -139,8 +139,8 @@ signed out. The current password isn't asked for: the command runs as an
 operating system user with database access, and the change is audited as
 that user.
 
-Refused when the account isn't recorded or doesn't sign in with a
-password, when the new password breaks the policy, or when
+Refused when the account isn't recorded or signs in with OpenID Connect
+rather than a password, when the new password breaks the policy, or when
 auth.local.enabled is false.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -165,6 +165,9 @@ auth.local.enabled is false.`,
 				return err
 			}
 			if u.Kind != "local" {
+				if u.Kind == "oidc" {
+					return fmt.Errorf("user %q signs in with OpenID Connect: its password isn't TrueUp's to change", username)
+				}
 				return fmt.Errorf("user %q signs in some other way (%s): its password isn't TrueUp's to change", username, u.Kind)
 			}
 			password, err := a.readNewPassword(username, cfg.Settings.Auth.Password.MinLength)
@@ -201,9 +204,9 @@ func newUserListCommand(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the accounts that can sign in",
-		Long: `List every account that can sign in to the web UI: its username, whether
-it is enabled, its roles, when it was created, and when it last signed
-in. Reading isn't audited.`,
+		Long: `List every account that can sign in to the web UI: its username, how it
+signs in (local or oidc), whether it is enabled, its roles, when it was
+created, and when it last signed in. Reading isn't audited.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := a.loadConfig(cmd)
@@ -233,8 +236,8 @@ func newUserDisableCommand(a *app) *cobra.Command {
 	var out output
 	cmd := &cobra.Command{
 		Use:   "disable <username>",
-		Short: "Disable a local account, revoking its sessions",
-		Long: `Disable a local account and revoke all of its web sessions, so that its
+		Short: "Disable an account, revoking its sessions",
+		Long: `Disable an account and revoke all of its web sessions, so that its
 person can no longer sign in. Disabling an account that is already
 disabled changes nothing and records nothing. Refused when the account
 isn't recorded or is the last enabled administrator; while
@@ -282,8 +285,8 @@ func newUserDeleteCommand(a *app) *cobra.Command {
 	var out output
 	cmd := &cobra.Command{
 		Use:   "delete <username>",
-		Short: "Delete a local account, its sessions and its role grants",
-		Long: `Delete a local account, its web sessions and its role grants. Refused
+		Short: "Delete an account, its sessions and its role grants",
+		Long: `Delete an account, its web sessions and its role grants. Refused
 when the account isn't recorded or is the last enabled administrator;
 while auth.local.enabled is false, even the last enabled administrator
 can be deleted.`,
@@ -406,6 +409,7 @@ type userDeleteJSON struct {
 
 type userJSON struct {
 	Username  string    `json:"username"`
+	Kind      string    `json:"kind"`
 	Disabled  bool      `json:"disabled"`
 	Roles     []string  `json:"roles"`
 	CreatedAt time.Time `json:"created_at"`
@@ -425,7 +429,7 @@ func newUserListJSON(users []store.User) userListJSON {
 			roles = []string{}
 		}
 		out.Users[i] = userJSON{
-			Username: u.Username, Disabled: u.Disabled, Roles: roles,
+			Username: u.Username, Kind: u.Kind, Disabled: u.Disabled, Roles: roles,
 			CreatedAt: u.CreatedAt,
 		}
 		if !u.LastSignInAt.IsZero() {
@@ -438,7 +442,7 @@ func newUserListJSON(users []store.User) userListJSON {
 
 func writeUserListText(w io.Writer, users []store.User) error {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "USERNAME\tSTATUS\tROLES\tCREATED\tLAST SIGN-IN"); err != nil {
+	if _, err := fmt.Fprintln(tw, "USERNAME\tKIND\tSTATUS\tROLES\tCREATED\tLAST SIGN-IN"); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
 	for _, u := range users {
@@ -454,8 +458,8 @@ func writeUserListText(w io.Writer, users []store.User) error {
 		if !u.LastSignInAt.IsZero() {
 			last = u.LastSignInAt.Format(time.RFC3339)
 		}
-		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
-			u.Username, status, roles, u.CreatedAt.Format(time.RFC3339), last); err != nil {
+		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			u.Username, u.Kind, status, roles, u.CreatedAt.Format(time.RFC3339), last); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
 	}

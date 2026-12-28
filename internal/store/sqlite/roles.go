@@ -90,8 +90,9 @@ func (s *Store) CreateRole(ctx context.Context, by audit.By, c store.RoleCreate)
 }
 
 // UpdateRole sets a custom role's description and replaces its action
-// set, and records it, in one transaction.
-func (s *Store) UpdateRole(ctx context.Context, by audit.By, name, description string, actionNames []string) (store.Role, error) {
+// set, and records it, in one transaction, unless removing the admin
+// action would leave TrueUp without an enabled holder of it.
+func (s *Store) UpdateRole(ctx context.Context, by audit.By, name, description string, actionNames []string, allowLastAdmin bool) (store.Role, error) {
 	actions, err := roleSpec(name, description, actionNames)
 	if err != nil {
 		return store.Role{}, fmt.Errorf("update role %q: %w", name, err)
@@ -113,6 +114,10 @@ func (s *Store) UpdateRole(ctx context.Context, by audit.By, name, description s
 		if r.IsSystem != 0 {
 			return fmt.Errorf("role %q: %w", name, store.ErrSystemRole)
 		}
+		before, err := q.CountEnabledAdmins(ctx)
+		if err != nil {
+			return fmt.Errorf("count the enabled administrators: %w", err)
+		}
 		if _, err := q.UpdateRole(ctx, sqlitedb.UpdateRoleParams{
 			Description: description, UpdatedAt: now, ID: r.ID,
 		}); err != nil {
@@ -125,6 +130,9 @@ func (s *Store) UpdateRole(ctx context.Context, by audit.By, name, description s
 			if err := q.InsertRoleAction(ctx, sqlitedb.InsertRoleActionParams{RoleID: r.ID, Action: string(a)}); err != nil {
 				return fmt.Errorf("grant %s to role %q: %w", a, name, err)
 			}
+		}
+		if err := checkAdminRemains(ctx, q, before, allowLastAdmin); err != nil {
+			return err
 		}
 		return insertEvents(ctx, q, []audit.Event{event})
 	})
@@ -272,7 +280,7 @@ func checkLastAdminRevoke(ctx context.Context, q *sqlitedb.Queries, id int64, di
 	if grants == 0 {
 		return nil
 	}
-	kept, err := q.CountUserAdminGrantsExceptRole(ctx, sqlitedb.CountUserAdminGrantsExceptRoleParams{UserID: id, Name: role})
+	kept, err := q.CountUserAdminGrantsExceptRole(ctx, sqlitedb.CountUserAdminGrantsExceptRoleParams{UserID: id, Role: role})
 	if err != nil {
 		return fmt.Errorf("count %d's other admin grants: %w", id, err)
 	}
@@ -319,13 +327,13 @@ func (s *Store) CreateGroup(ctx context.Context, by audit.By, name string) (stor
 	if !store.ValidRoleName(name) {
 		return store.Group{}, fmt.Errorf("create group: %w", store.ErrInvalidRoleName)
 	}
-	event, err := store.GroupAddedEvent(by, name)
+	event, err := store.GroupAddedEvent(by, name, "local")
 	if err != nil {
 		return store.Group{}, fmt.Errorf("create group %q: %w", name, err)
 	}
 	now := time.Now().UTC()
 	err = s.inTx(ctx, nil, func(q *sqlitedb.Queries) error {
-		if _, err := q.GetGroupByName(ctx, name); !errors.Is(err, sql.ErrNoRows) {
+		if _, err := q.GetGroupByNameAndSource(ctx, sqlitedb.GetGroupByNameAndSourceParams{Name: name, Source: "local"}); !errors.Is(err, sql.ErrNoRows) {
 			if err != nil {
 				return fmt.Errorf("read group %q: %w", name, err)
 			}
@@ -344,23 +352,31 @@ func (s *Store) CreateGroup(ctx context.Context, by audit.By, name string) (stor
 	return store.Group{Name: name, Source: "local", Roles: []string{}, CreatedAt: now.Truncate(time.Microsecond)}, nil
 }
 
-// DeleteGroup deletes a group, its role mappings and records it, in one
-// transaction.
-func (s *Store) DeleteGroup(ctx context.Context, by audit.By, name string) error {
+// DeleteGroup deletes a group, its role mappings and its memberships, and
+// records it, in one transaction, unless it would leave TrueUp without an
+// enabled holder of the admin action.
+func (s *Store) DeleteGroup(ctx context.Context, by audit.By, source, name string, allowLastAdmin bool) error {
 	err := s.inTx(ctx, nil, func(q *sqlitedb.Queries) error {
-		g, err := q.GetGroupByName(ctx, name)
+		g, err := q.GetGroupByNameAndSource(ctx, sqlitedb.GetGroupByNameAndSourceParams{Name: name, Source: source})
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("group %q: %w", name, store.ErrNotFound)
+			return fmt.Errorf("group %q (%s): %w", name, source, store.ErrNotFound)
 		}
 		if err != nil {
-			return fmt.Errorf("read group %q: %w", name, err)
+			return fmt.Errorf("read group %q (%s): %w", name, source, err)
 		}
 		roles, err := q.ListGroupRoleMappings(ctx, g.ID)
 		if err != nil {
 			return fmt.Errorf("read group %q's roles: %w", name, err)
 		}
+		before, err := q.CountEnabledAdmins(ctx)
+		if err != nil {
+			return fmt.Errorf("count the enabled administrators: %w", err)
+		}
 		if _, err := q.DeleteGroup(ctx, g.ID); err != nil {
 			return fmt.Errorf("delete group %q: %w", name, err)
+		}
+		if err := checkAdminRemains(ctx, q, before, allowLastAdmin); err != nil {
+			return err
 		}
 		event, err := store.GroupRemovedEvent(by, name, roles)
 		if err != nil {
@@ -369,25 +385,25 @@ func (s *Store) DeleteGroup(ctx context.Context, by audit.By, name string) error
 		return insertEvents(ctx, q, []audit.Event{event})
 	})
 	if err != nil {
-		return fmt.Errorf("delete group %q: %w", name, err)
+		return fmt.Errorf("delete group %q (%s): %w", name, source, err)
 	}
 	return nil
 }
 
 // GrantGroupRole maps a recorded role to a group and records it, in one
 // transaction.
-func (s *Store) GrantGroupRole(ctx context.Context, by audit.By, group, role string) error {
-	event, err := store.GroupRoleGrantedEvent(by, group, role)
+func (s *Store) GrantGroupRole(ctx context.Context, by audit.By, source, name, role string) error {
+	event, err := store.GroupRoleGrantedEvent(by, name, role)
 	if err != nil {
-		return fmt.Errorf("map role %q to group %q: %w", role, group, err)
+		return fmt.Errorf("map role %q to group %q: %w", role, name, err)
 	}
 	err = s.inTx(ctx, nil, func(q *sqlitedb.Queries) error {
-		g, err := q.GetGroupByName(ctx, group)
+		g, err := q.GetGroupByNameAndSource(ctx, sqlitedb.GetGroupByNameAndSourceParams{Name: name, Source: source})
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("group %q: %w", group, store.ErrNotFound)
+			return fmt.Errorf("group %q (%s): %w", name, source, store.ErrNotFound)
 		}
 		if err != nil {
-			return fmt.Errorf("read group %q: %w", group, err)
+			return fmt.Errorf("read group %q (%s): %w", name, source, err)
 		}
 		if _, err := q.GetRoleByName(ctx, role); errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("role %q: %w", role, store.ErrNotFound)
@@ -396,50 +412,77 @@ func (s *Store) GrantGroupRole(ctx context.Context, by audit.By, group, role str
 		}
 		mapped, err := q.ListGroupRoleMappings(ctx, g.ID)
 		if err != nil {
-			return fmt.Errorf("read group %q's roles: %w", group, err)
+			return fmt.Errorf("read group %q's roles: %w", name, err)
 		}
 		for _, r := range mapped {
 			if r == role {
-				return fmt.Errorf("group %q: already maps role %q", group, role)
+				return fmt.Errorf("group %q: already maps role %q", name, role)
 			}
 		}
 		if err := q.InsertGroupRoleMapping(ctx, sqlitedb.InsertGroupRoleMappingParams{GroupID: g.ID, Role: role}); err != nil {
-			return fmt.Errorf("map role %q to group %q: %w", role, group, err)
+			return fmt.Errorf("map role %q to group %q: %w", role, name, err)
 		}
 		return insertEvents(ctx, q, []audit.Event{event})
 	})
 	if err != nil {
-		return fmt.Errorf("map role %q to group %q: %w", role, group, err)
+		return fmt.Errorf("map role %q to group %q (%s): %w", role, name, source, err)
 	}
 	return nil
 }
 
 // RevokeGroupRole unmaps a role from a group and records it, in one
-// transaction.
-func (s *Store) RevokeGroupRole(ctx context.Context, by audit.By, group, role string) error {
-	event, err := store.GroupRoleRevokedEvent(by, group, role)
+// transaction, unless it would leave TrueUp without an enabled holder of
+// the admin action.
+func (s *Store) RevokeGroupRole(ctx context.Context, by audit.By, source, name, role string, allowLastAdmin bool) error {
+	event, err := store.GroupRoleRevokedEvent(by, name, role)
 	if err != nil {
-		return fmt.Errorf("unmap role %q from group %q: %w", role, group, err)
+		return fmt.Errorf("unmap role %q from group %q: %w", role, name, err)
 	}
 	err = s.inTx(ctx, nil, func(q *sqlitedb.Queries) error {
-		g, err := q.GetGroupByName(ctx, group)
+		g, err := q.GetGroupByNameAndSource(ctx, sqlitedb.GetGroupByNameAndSourceParams{Name: name, Source: source})
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("group %q: %w", group, store.ErrNotFound)
+			return fmt.Errorf("group %q (%s): %w", name, source, store.ErrNotFound)
 		}
 		if err != nil {
-			return fmt.Errorf("read group %q: %w", group, err)
+			return fmt.Errorf("read group %q (%s): %w", name, source, err)
+		}
+		before, err := q.CountEnabledAdmins(ctx)
+		if err != nil {
+			return fmt.Errorf("count the enabled administrators: %w", err)
 		}
 		n, err := q.DeleteGroupRoleMapping(ctx, sqlitedb.DeleteGroupRoleMappingParams{GroupID: g.ID, Role: role})
 		if err != nil {
-			return fmt.Errorf("unmap role %q from group %q: %w", role, group, err)
+			return fmt.Errorf("unmap role %q from group %q: %w", role, name, err)
 		}
 		if n == 0 {
-			return fmt.Errorf("group %q: does not map role %q: %w", group, role, store.ErrNotFound)
+			return fmt.Errorf("group %q: does not map role %q: %w", name, role, store.ErrNotFound)
+		}
+		if err := checkAdminRemains(ctx, q, before, allowLastAdmin); err != nil {
+			return err
 		}
 		return insertEvents(ctx, q, []audit.Event{event})
 	})
 	if err != nil {
-		return fmt.Errorf("unmap role %q from group %q: %w", role, group, err)
+		return fmt.Errorf("unmap role %q from group %q (%s): %w", role, name, source, err)
+	}
+	return nil
+}
+
+// checkAdminRemains fails with an error wrapping store.ErrLastAdmin if a
+// change took TrueUp from at least one enabled holder of the admin action
+// to none, and the caller hasn't allowed that. before is the count before
+// the change; it is called after the change, inside the same transaction,
+// so a refusal rolls the change back.
+func checkAdminRemains(ctx context.Context, q *sqlitedb.Queries, before int64, allowLastAdmin bool) error {
+	if allowLastAdmin || before == 0 {
+		return nil
+	}
+	after, err := q.CountEnabledAdmins(ctx)
+	if err != nil {
+		return fmt.Errorf("count the enabled administrators: %w", err)
+	}
+	if after == 0 {
+		return fmt.Errorf("%w: grant another administrator's role first", store.ErrLastAdmin)
 	}
 	return nil
 }

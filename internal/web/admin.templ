@@ -28,6 +28,7 @@ templ usersPage(view adminUsersView) {
 								<th>Kind</th>
 								<th>Status</th>
 								<th>Roles</th>
+								<th>Groups</th>
 								<th>Last sign-in (UTC)</th>
 								<th>Manage</th>
 							</tr>
@@ -35,7 +36,12 @@ templ usersPage(view adminUsersView) {
 						<tbody>
 							for _, row := range view.Rows {
 								<tr>
-									<td class="mono">{ row.Username }</td>
+									<td>
+										<span class="mono">{ row.Username }</span>
+										if row.Email != "" {
+											<div class="muted">{ row.Email }</div>
+										}
+									</td>
 									<td>{ row.Kind }</td>
 									<td>
 										if row.Status == "Disabled" {
@@ -50,6 +56,14 @@ templ usersPage(view adminUsersView) {
 										}
 										for _, role := range row.Roles {
 											<span class="badge neutral">{ role }</span>
+										}
+									</td>
+									<td>
+										if len(row.Groups) == 0 {
+											<span class="muted">none</span>
+										}
+										for _, group := range row.Groups {
+											<span class="badge neutral">{ group }</span>
 										}
 									</td>
 									<td>{ row.LastSignIn }</td>
@@ -295,7 +309,7 @@ templ groupsPage(view adminGroupsView) {
 					</table>
 				</div>
 			}
-			<p class="muted">Local groups arrive ahead of the providers that fill their memberships; mappings take effect when sign-ins carry groups.</p>
+			<p class="muted">Groups from OpenID Connect are created when a sign-in carries them; map roles to them here. Local groups are for future providers.</p>
 		</div>
 	</div>
 	<div class="panel">

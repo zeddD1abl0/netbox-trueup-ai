@@ -122,6 +122,8 @@ func Run(t *testing.T, open Open) {
 		{"role grants to users", testRoleGrants},
 		{"the last administrator with custom roles", testLastAdminCustomRoles},
 		{"groups and their role mappings", testGroups},
+		{"OpenID Connect users and groups", testOIDCUsers},
+		{"the last administrator through groups", testLastAdminThroughGroups},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

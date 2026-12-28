@@ -281,8 +281,18 @@ type User struct {
 	Username     string
 	Kind         string
 	PasswordHash sql.NullString
+	OidcIssuer   sql.NullString
+	OidcSubject  sql.NullString
+	Email        sql.NullString
+	DisplayName  sql.NullString
 	CreatedAt    string
 	LastSignInAt sql.NullString
 	DisabledAt   sql.NullString
 	Theme        sql.NullString
+}
+
+type UserGroup struct {
+	ID      int64
+	UserID  int64
+	GroupID int64
 }

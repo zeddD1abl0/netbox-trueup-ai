@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/auth"
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/store"
 )
 
 // userPassword is a password that passes the default policy.
@@ -120,7 +124,7 @@ func TestUserCommands(t *testing.T) {
 	if r.code != exitOK {
 		t.Fatalf("user list: exit code %d\nstderr: %s", r.code, r.stderr)
 	}
-	for _, want := range []string{"USERNAME", "alice     disabled  -              ", "bob       enabled   administrator  "} {
+	for _, want := range []string{"USERNAME", "KIND", "alice     local  disabled  -              ", "bob       local  enabled   administrator  "} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("user list is missing %q:\n%s", want, r.stdout)
 		}
@@ -134,11 +138,11 @@ func TestUserCommands(t *testing.T) {
 		t.Fatalf("user list = %d users, want 2:\n%s", len(list.Users), r.stdout)
 	}
 	alice, bob := list.Users[0], list.Users[1]
-	if alice.Username != "alice" || !alice.Disabled || len(alice.Roles) != 0 ||
+	if alice.Username != "alice" || alice.Kind != "local" || !alice.Disabled || len(alice.Roles) != 0 ||
 		alice.CreatedAt.IsZero() || alice.LastSignInAt != nil {
 		t.Errorf("user list alice = %+v", alice)
 	}
-	if bob.Username != "bob" || bob.Disabled || len(bob.Roles) != 1 || bob.Roles[0] != "administrator" ||
+	if bob.Username != "bob" || bob.Kind != "local" || bob.Disabled || len(bob.Roles) != 1 || bob.Roles[0] != "administrator" ||
 		bob.CreatedAt.IsZero() || bob.LastSignInAt != nil {
 		t.Errorf("user list bob = %+v", bob)
 	}
@@ -235,8 +239,50 @@ func TestServeNeedsASignInMethod(t *testing.T) {
 	// serve won't start with no way to sign in, but says so as a
 	// configuration error, without opening the database.
 	r := runCLI(t, nil, env, "serve")
-	if r.code != exitConfig || !strings.Contains(r.stderr, "auth.local.enabled") {
-		t.Errorf("serve with no sign-in method: exit code %d, stderr %q; want %d and the setting",
+	if r.code != exitConfig || !strings.Contains(r.stderr, "auth.local.enabled") || !strings.Contains(r.stderr, "auth.oidc.enabled") {
+		t.Errorf("serve with no sign-in method: exit code %d, stderr %q; want %d and the settings",
 			r.code, r.stderr, exitConfig)
+	}
+}
+
+// TestUserOIDCAccount checks that an account provisioned by OpenID Connect
+// is listed with its kind and that user passwd refuses it by name.
+func TestUserOIDCAccount(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	env := []string{"TRUEUP_DATA_DIR=" + dataDir}
+	s := openStoreIn(t, dataDir)
+	_, tokenHash, err := auth.NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SignInOIDC(t.Context(), store.OIDCSignIn{
+		Issuer: "https://idp.example.com", Subject: "sub-1",
+		Email: "alice@example.com", DisplayName: "Alice",
+		UsernameBase: "alice", Groups: []string{"netops"},
+		TokenHash: tokenHash, AuthMethod: "oidc",
+		IdleTimeout: time.Hour, AbsoluteTimeout: 24 * time.Hour,
+		At: time.Now(),
+	}); err != nil {
+		t.Fatalf("SignInOIDC: %v", err)
+	}
+
+	r := runCLI(t, nil, env, "user", "list")
+	if r.code != exitOK || !strings.Contains(r.stdout, "alice     oidc  enabled") {
+		t.Errorf("user list with an OIDC account: exit code %d, stdout %q\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+	r = runCLI(t, nil, env, "user", "list", "-o", "json")
+	var list userListJSON
+	if err := json.Unmarshal([]byte(r.stdout), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Users) != 1 || list.Users[0].Username != "alice" || list.Users[0].Kind != "oidc" {
+		t.Errorf("user list JSON = %+v", list.Users)
+	}
+
+	r = runCLIApp(t, nil, pipe(userPassword), env, "user", "passwd", "alice")
+	if r.code != exitFailure || !strings.Contains(r.stderr, "OpenID Connect") {
+		t.Errorf("user passwd an OIDC account: exit code %d, stderr %q; want %d naming OpenID Connect",
+			r.code, r.stderr, exitFailure)
 	}
 }

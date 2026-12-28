@@ -159,9 +159,11 @@ type adminUsersView struct {
 
 type adminUserRow struct {
 	Username   string
+	Email      string
 	Kind       string
 	Status     string
 	Roles      []string
+	Groups     []string
 	Available  []string
 	LastSignIn string
 	GrantURL   string
@@ -211,11 +213,17 @@ func (s *Server) renderAdminUsers(w http.ResponseWriter, r *http.Request, status
 		if u.Disabled {
 			status = "Disabled"
 		}
+		email := u.Email
+		if email == "" {
+			email = u.DisplayName
+		}
 		row := adminUserRow{
 			Username:   u.Username,
+			Email:      email,
 			Kind:       u.Kind,
 			Status:     status,
 			Roles:      u.Roles,
+			Groups:     u.Groups,
 			LastSignIn: formatWhen(u.LastSignInAt),
 		}
 		for _, name := range names {
@@ -511,7 +519,7 @@ func (s *Server) handleAdminRoleAction(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		_, err = s.cfg.Auth.UpdateRole(r.Context(), by, name, role.description, role.actions)
+		_, err = s.cfg.Auth.UpdateRole(r.Context(), by, name, role.description, role.actions, s.allowLastAdmin())
 	case parts[1] == "delete":
 		err = s.cfg.Auth.DeleteRole(r.Context(), by, name)
 	default:
@@ -606,15 +614,15 @@ func (s *Server) renderAdminGroups(w http.ResponseWriter, r *http.Request, statu
 				available = append(available, name)
 			}
 		}
-		escaped := url.PathEscape(group.Name)
+		prefix := s.basePath + "/admin/groups/" + url.PathEscape(group.Source) + "/" + url.PathEscape(group.Name)
 		view.Rows = append(view.Rows, adminGroupRow{
 			Name:      group.Name,
 			Source:    group.Source,
 			Roles:     group.Roles,
 			Available: available,
-			GrantURL:  s.basePath + "/admin/groups/" + escaped + "/roles/grant",
-			RevokeURL: s.basePath + "/admin/groups/" + escaped + "/roles/revoke",
-			DeleteURL: s.basePath + "/admin/groups/" + escaped + "/delete",
+			GrantURL:  prefix + "/roles/grant",
+			RevokeURL: prefix + "/roles/revoke",
+			DeleteURL: prefix + "/delete",
 		})
 	}
 	data := s.layoutData(r, "Groups")
@@ -647,7 +655,7 @@ func (s *Server) adminGroupCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, group := range groups {
-		if group.Name == name {
+		if group.Name == name && group.Source == "local" {
 			fail(fmt.Sprintf("group %q: already recorded", name))
 			return
 		}
@@ -673,25 +681,25 @@ func (s *Server) handleAdminGroupAction(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	parts := adminTail(r, s.basePath+"/admin/groups/")
-	if len(parts) != 2 && len(parts) != 3 {
+	if len(parts) != 3 && len(parts) != 4 {
 		s.renderError(w, r, http.StatusNotFound, "Page not found")
 		return
 	}
-	name := parts[0]
-	if !store.ValidRoleName(name) {
+	source, name := parts[0], parts[1]
+	if (source != "local" && source != "oidc") || !store.ValidRoleName(name) {
 		s.renderError(w, r, http.StatusNotFound, "Page not found")
 		return
 	}
 	by := adminBy(r, id)
-	action := strings.Join(parts[1:], "/")
+	action := strings.Join(parts[2:], "/")
 	var err error
 	switch action {
 	case "delete":
-		err = s.cfg.Auth.DeleteGroup(r.Context(), by, name)
+		err = s.cfg.Auth.DeleteGroup(r.Context(), by, source, name, s.allowLastAdmin())
 	case "roles/grant":
-		err = s.cfg.Auth.GrantGroupRole(r.Context(), by, name, r.FormValue("role"))
+		err = s.cfg.Auth.GrantGroupRole(r.Context(), by, source, name, r.FormValue("role"))
 	case "roles/revoke":
-		err = s.cfg.Auth.RevokeGroupRole(r.Context(), by, name, r.FormValue("role"))
+		err = s.cfg.Auth.RevokeGroupRole(r.Context(), by, source, name, r.FormValue("role"), s.allowLastAdmin())
 	default:
 		s.renderError(w, r, http.StatusNotFound, "Page not found")
 		return

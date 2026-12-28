@@ -288,6 +288,10 @@ func TestLoadSettings(t *testing.T) {
 		},
 		Auth: Auth{
 			Local: AuthLocal{Enabled: true},
+			OIDC: AuthOIDC{
+				Scopes:      []string{"openid", "profile", "email"},
+				GroupsClaim: "groups",
+			},
 			Session: AuthSession{
 				IdleTimeout: 12 * time.Hour, AbsoluteTimeout: 7 * 24 * time.Hour,
 				CookieName: "trueup_session",
@@ -1008,6 +1012,151 @@ func TestLoadAuthSettings(t *testing.T) {
 	if cfg.Settings.Auth.Session.IdleTimeout != 24*time.Hour ||
 		cfg.Settings.Auth.Session.CookieName != "trueup.sid" {
 		t.Errorf("Auth.Session = %+v, want 24h/24h with cookie trueup.sid", cfg.Settings.Auth.Session)
+	}
+}
+
+func TestLoadOIDCSettings(t *testing.T) {
+	t.Parallel()
+
+	// Defaults: disabled, with the default scopes and groups claim.
+	cfg, _, err := input{}.load(t)
+	if err != nil {
+		t.Fatalf("Load defaults: %v", err)
+	}
+	oidc := cfg.Settings.Auth.OIDC
+	if oidc.Enabled || oidc.Issuer != "" || oidc.ClientID != "" || oidc.ClientSecret.IsSet() || oidc.RedirectURL != "" {
+		t.Errorf("default Auth.OIDC = %+v, want disabled and unset", oidc)
+	}
+	if diff := cmp.Diff([]string{"openid", "profile", "email"}, oidc.Scopes); diff != "" {
+		t.Errorf("default scopes (-want +got):\n%s", diff)
+	}
+	if oidc.GroupsClaim != "groups" {
+		t.Errorf("default groups claim = %q, want groups", oidc.GroupsClaim)
+	}
+	if got := oidc.RedirectURLFor("https://trueup.example.com/trueup"); got != "https://trueup.example.com/trueup/auth/oidc/callback" {
+		t.Errorf("RedirectURLFor = %q, want the base URL plus the callback path", got)
+	}
+
+	// Enabled with every required setting, and a secret from a file.
+	cfg, dir, err := input{
+		files: map[string]string{"secret": "example-secret\n"},
+		env: []string{
+			"TRUEUP_AUTH_OIDC_ENABLED=true",
+			"TRUEUP_AUTH_OIDC_ISSUER=https://idp.example.com",
+			"TRUEUP_AUTH_OIDC_CLIENT_ID=trueup",
+			"TRUEUP_AUTH_OIDC_CLIENT_SECRET_FILE={dir}/secret",
+			"TRUEUP_AUTH_OIDC_SCOPES=openid,profile,email,groups",
+			"TRUEUP_AUTH_OIDC_GROUPS_CLAIM=roles",
+			"TRUEUP_WEB_BASE_URL=https://trueup.example.com/trueup",
+		},
+	}.load(t)
+	if err != nil {
+		t.Fatalf("Load enabled: %v", err)
+	}
+	oidc = cfg.Settings.Auth.OIDC
+	if !oidc.Enabled || oidc.Issuer != "https://idp.example.com" || oidc.ClientID != "trueup" ||
+		oidc.ClientSecret.Reveal() != "example-secret" || oidc.GroupsClaim != "roles" {
+		t.Errorf("Auth.OIDC = %+v, want the configured values", oidc)
+	}
+	if diff := cmp.Diff([]string{"openid", "profile", "email", "groups"}, oidc.Scopes); diff != "" {
+		t.Errorf("scopes (-want +got):\n%s", diff)
+	}
+	if got := oidc.RedirectURLFor(cfg.Settings.Web.BaseURL); got != "https://trueup.example.com/trueup/auth/oidc/callback" {
+		t.Errorf("RedirectURLFor = %q, want the base URL plus the callback path", got)
+	}
+	for _, e := range cfg.Entries() {
+		if e.Key == "auth.oidc.client_secret" && (e.Value != "[redacted]" || e.File != dir+"/secret") {
+			t.Errorf("client_secret entry = %+v, want redacted with its file", e)
+		}
+	}
+
+	loadErr := func(t *testing.T, env ...string) []string {
+		t.Helper()
+		_, _, err := input{env: env}.load(t)
+		var cfgErr *Error
+		if !errors.As(err, &cfgErr) {
+			t.Fatalf("Load with %v: error = %v, want *Error", env, err)
+		}
+		var got []string
+		for _, p := range cfgErr.Problems {
+			got = append(got, p.String())
+		}
+		return got
+	}
+	tests := []struct {
+		name string
+		env  []string
+		want []string
+	}{
+		{
+			name: "enabled without its required settings",
+			env:  []string{"TRUEUP_AUTH_OIDC_ENABLED=true"},
+			want: []string{
+				"auth.oidc.issuer (env TRUEUP_AUTH_OIDC_ENABLED): is required when auth.oidc.enabled is true",
+				"auth.oidc.client_id (env TRUEUP_AUTH_OIDC_ENABLED): is required when auth.oidc.enabled is true",
+				"auth.oidc.client_secret (env TRUEUP_AUTH_OIDC_ENABLED): is required when auth.oidc.enabled is true",
+				"web.base_url (env TRUEUP_AUTH_OIDC_ENABLED): is required when auth.oidc.enabled is true",
+			},
+		},
+		{
+			name: "scopes without openid",
+			env:  []string{"TRUEUP_AUTH_OIDC_SCOPES=profile,email"},
+			want: []string{"auth.oidc.scopes (env TRUEUP_AUTH_OIDC_SCOPES): must include openid"},
+		},
+		{
+			name: "a scope with a space",
+			env:  []string{"TRUEUP_AUTH_OIDC_SCOPES=openid,profile email"},
+			want: []string{"auth.oidc.scopes[1] (env TRUEUP_AUTH_OIDC_SCOPES): must be one word, with no white space or control characters"},
+		},
+		{
+			name: "an issuer that isn't https",
+			env:  []string{"TRUEUP_AUTH_OIDC_ISSUER=http://idp.example.com"},
+			want: []string{"auth.oidc.issuer (env TRUEUP_AUTH_OIDC_ISSUER): must use https: http is allowed only on this machine"},
+		},
+		{
+			name: "a redirect URL on another host",
+			env: []string{
+				"TRUEUP_WEB_BASE_URL=https://trueup.example.com",
+				"TRUEUP_AUTH_OIDC_REDIRECT_URL=https://other.example.com/auth/oidc/callback",
+			},
+			want: []string{"auth.oidc.redirect_url (env TRUEUP_AUTH_OIDC_REDIRECT_URL): must be on the same scheme and host as web.base_url (https://trueup.example.com)"},
+		},
+		{
+			name: "a redirect URL with another path",
+			env: []string{
+				"TRUEUP_WEB_BASE_URL=https://trueup.example.com/trueup",
+				"TRUEUP_AUTH_OIDC_REDIRECT_URL=https://trueup.example.com/auth/oidc/callback",
+			},
+			want: []string{"auth.oidc.redirect_url (env TRUEUP_AUTH_OIDC_REDIRECT_URL): must have the path /trueup/auth/oidc/callback, as in https://trueup.example.com/trueup/auth/oidc/callback"},
+		},
+		{
+			name: "a redirect URL without web.base_url",
+			env:  []string{"TRUEUP_AUTH_OIDC_REDIRECT_URL=https://trueup.example.com/auth/oidc/callback"},
+			want: []string{"web.base_url (env TRUEUP_AUTH_OIDC_REDIRECT_URL): is required when auth.oidc.redirect_url is set"},
+		},
+		{
+			name: "the state cookie's name as the session cookie",
+			env:  []string{"TRUEUP_AUTH_SESSION_COOKIE_NAME=trueup_oidc_state"},
+			want: []string{"auth.session.cookie_name (env TRUEUP_AUTH_SESSION_COOKIE_NAME): must not be trueup_oidc_state, which OpenID Connect sign-in uses"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(tt.want, loadErr(t, tt.env...)); diff != "" {
+				t.Errorf("problems (-want +got):\n%s", diff)
+			}
+		})
+	}
+
+	// An http issuer on this machine is allowed, with a warning.
+	cfg, _, err = input{env: []string{"TRUEUP_AUTH_OIDC_ISSUER=http://127.0.0.1:8080"}}.load(t)
+	if err != nil {
+		t.Fatalf("Load with a loopback http issuer: %v", err)
+	}
+	wantWarnings := []Warning{{Key: "auth.oidc.issuer", Message: "auth.oidc.issuer uses http on 127.0.0.1:8080: the client secret and tokens cross the network unencrypted; use https"}}
+	if diff := cmp.Diff(wantWarnings, cfg.Warnings); diff != "" {
+		t.Errorf("warnings (-want +got):\n%s", diff)
 	}
 }
 

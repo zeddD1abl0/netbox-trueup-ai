@@ -237,11 +237,18 @@ func grantDetails(role string) (json.RawMessage, error) {
 	}{Role: role})
 }
 
-// GroupAddedEvent returns the audit event of recording a local group.
-func GroupAddedEvent(by audit.By, name string) (audit.Event, error) {
+// GroupAddedEvent returns the audit event of recording a group, with the
+// source that created it: "local" or "oidc".
+func GroupAddedEvent(by audit.By, name, source string) (audit.Event, error) {
+	details, err := json.Marshal(struct {
+		Source string `json:"source"`
+	}{Source: source})
+	if err != nil {
+		return audit.Event{}, fmt.Errorf("the details of %s: %w", audit.GroupAdded, err)
+	}
 	return audit.Event{
 		By: by, Action: audit.GroupAdded, Result: audit.Succeeded,
-		ObjectType: "group", Object: name, Details: json.RawMessage("{}"),
+		ObjectType: "group", Object: name, Details: details,
 	}, nil
 }
 

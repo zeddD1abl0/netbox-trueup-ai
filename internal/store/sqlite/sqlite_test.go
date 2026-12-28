@@ -190,7 +190,7 @@ func TestMigrations(t *testing.T) {
 	wantTables := []string{
 		"audit_events", "branches", "comparisons", "definition_loads", "definition_problems", "definitions", "goose_db_version", "group_role_mappings", "groups", "links",
 		"plan_files", "plan_operations", "plan_sources", "plans", "role_actions", "role_grants", "roles", "runs", "sessions",
-		"snapshot_files", "snapshot_skipped", "snapshots", "sources", "sqlite_sequence", "users",
+		"snapshot_files", "snapshot_skipped", "snapshots", "sources", "sqlite_sequence", "user_groups", "users",
 	}
 	if diff := cmp.Diff(wantTables, tables); diff != "" {
 		t.Errorf("tables (-want +got):\n%s", diff)

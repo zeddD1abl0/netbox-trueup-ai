@@ -22,8 +22,12 @@ import (
 // middleware turns the session cookie into a request identity; the sign-in
 // and sign-out handlers, and the route guard, turn that identity into access.
 
-// authMethodLocal names local accounts in sessions and audit events.
-const authMethodLocal = "local"
+// authMethodLocal and authMethodOIDC name the sign-in methods in sessions
+// and audit events.
+const (
+	authMethodLocal = "local"
+	authMethodOIDC  = "oidc"
+)
 
 // defaultSessionCookieName is the session cookie's name when no setting
 // names one (auth.session.cookie_name).
@@ -36,7 +40,9 @@ const defaultSessionCookieName = "trueup_session"
 type Auth interface {
 	CountUsers(ctx context.Context) (int, error)
 	UserByName(ctx context.Context, username string) (store.User, error)
+	UserByOIDC(ctx context.Context, issuer, subject string) (store.User, error)
 	SignIn(ctx context.Context, in store.SignIn) (store.Session, error)
+	SignInOIDC(ctx context.Context, in store.OIDCSignIn) (store.Session, error)
 	UseSession(ctx context.Context, tokenHash string, now time.Time, idleTimeout time.Duration) (store.Session, error)
 	SignOut(ctx context.Context, tokenHash, clientAddress string) error
 	SetUserTheme(ctx context.Context, userID int64, theme string) error
@@ -51,7 +57,7 @@ type Auth interface {
 	// The admin pages' role management.
 	ListRoles(ctx context.Context) ([]store.Role, error)
 	CreateRole(ctx context.Context, by audit.By, c store.RoleCreate) (store.Role, error)
-	UpdateRole(ctx context.Context, by audit.By, name, description string, actions []string) (store.Role, error)
+	UpdateRole(ctx context.Context, by audit.By, name, description string, actions []string, allowLastAdmin bool) (store.Role, error)
 	DeleteRole(ctx context.Context, by audit.By, name string) error
 	GrantUserRole(ctx context.Context, by audit.By, username, role string) error
 	RevokeUserRole(ctx context.Context, by audit.By, username, role string, allowLastAdmin bool) error
@@ -59,9 +65,9 @@ type Auth interface {
 	// The admin pages' group management.
 	ListGroups(ctx context.Context) ([]store.Group, error)
 	CreateGroup(ctx context.Context, by audit.By, name string) (store.Group, error)
-	DeleteGroup(ctx context.Context, by audit.By, name string) error
-	GrantGroupRole(ctx context.Context, by audit.By, group, role string) error
-	RevokeGroupRole(ctx context.Context, by audit.By, group, role string) error
+	DeleteGroup(ctx context.Context, by audit.By, source, name string, allowLastAdmin bool) error
+	GrantGroupRole(ctx context.Context, by audit.By, source, name, role string) error
+	RevokeGroupRole(ctx context.Context, by audit.By, source, name, role string, allowLastAdmin bool) error
 }
 
 // The access levels a route can require, alongside a real policy.Action.
@@ -108,6 +114,16 @@ func (s *Server) routeSpecs() []routeSpec {
 			routeSpec{pattern: root + "/admin/roles/", access: policy.ActionAdmin, handler: http.HandlerFunc(s.handleAdminRoleAction)},
 			routeSpec{pattern: root + "/admin/groups", access: policy.ActionAdmin, handler: http.HandlerFunc(s.handleAdminGroups)},
 			routeSpec{pattern: root + "/admin/groups/", access: policy.ActionAdmin, handler: http.HandlerFunc(s.handleAdminGroupAction)},
+		)
+	}
+	if s.cfg.OIDC != nil {
+		specs = append(specs,
+			routeSpec{pattern: root + "/auth/oidc/start", access: publicRoute, handler: s.rateLimit("oidc_start", func(r *http.Request) string {
+				return rateLimitSubject(clientIP(r))
+			}, http.HandlerFunc(s.handleOIDCStart))},
+			routeSpec{pattern: root + "/auth/oidc/callback", access: publicRoute, handler: s.rateLimit("oidc_callback", func(r *http.Request) string {
+				return rateLimitSubject(clientIP(r))
+			}, http.HandlerFunc(s.handleOIDCCallback))},
 		)
 	}
 	return specs
@@ -301,10 +317,15 @@ func (s *Server) handleSignin(w http.ResponseWriter, r *http.Request) {
 		if s.setupNeeded(w, r) {
 			return
 		}
+		message := ""
+		if r.URL.Query().Get("error") == "oidc" {
+			message = oidcSignInFailed
+		}
 		//nolint:contextcheck // templ components take their context when rendered
 		s.signinForm(w, r, signinFormData{
 			Next:     safeLocalPath(r.URL.Query().Get("next"), s.basePath),
 			Disabled: !s.cfg.LocalEnabled,
+			Message:  message,
 		})
 	case http.MethodPost:
 		if _, ok := identityFrom(r.Context()); ok {
@@ -378,17 +399,33 @@ type signinFormData struct {
 	Message string
 }
 
-const invalidCredentials = "Invalid username or password."
+const (
+	invalidCredentials = "Invalid username or password."
+	oidcSignInFailed   = "Sign-in failed. Try again."
+)
 
 // signinForm renders the sign-in page.
 func (s *Server) signinForm(w http.ResponseWriter, r *http.Request, d signinFormData) {
 	data := s.layoutData(r, "Sign in")
-	data.Content = signinPage(s.basePath+"/signin", d.Next, d.Username, d.Disabled, d.Message)
+	data.Content = signinPage(s.basePath+"/signin", d.Next, d.Username, d.Disabled, s.oidcStartURL(d.Next), d.Message)
 	status := http.StatusOK
 	if d.Message != "" {
 		status = http.StatusUnauthorized
 	}
 	s.render(w, r, status, layout(data))
+}
+
+// oidcStartURL returns the OpenID Connect sign-in link for the sign-in
+// page, carrying next, or "" when OpenID Connect isn't configured.
+func (s *Server) oidcStartURL(next string) string {
+	if s.cfg.OIDC == nil {
+		return ""
+	}
+	u := s.basePath + "/auth/oidc/start"
+	if next != "" && next != s.basePath+"/" {
+		u += "?next=" + url.QueryEscape(next)
+	}
+	return u
 }
 
 // signinSubmit checks one set of credentials and, when they are right,

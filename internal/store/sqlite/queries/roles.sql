@@ -48,32 +48,90 @@ DELETE FROM role_grants WHERE user_id = ? AND role = ? AND scope = 'everything';
 
 -- name: ListUserActions :many
 -- A user's effective actions: the union of the action sets of the roles
--- granted to them. Group mappings join in when memberships arrive.
+-- granted to them directly and through their groups.
 SELECT DISTINCT ra.action
 FROM role_grants AS g
 JOIN roles AS r ON r.name = g.role
 JOIN role_actions AS ra ON ra.role_id = r.id
-WHERE g.user_id = ? AND g.scope = 'everything';
+WHERE g.user_id = sqlc.arg(user_id) AND g.scope = 'everything'
+UNION
+SELECT DISTINCT ra.action
+FROM user_groups AS ug
+JOIN groups AS grp ON grp.id = ug.group_id
+JOIN group_role_mappings AS m ON m.group_id = grp.id
+JOIN roles AS r ON r.name = m.role
+JOIN role_actions AS ra ON ra.role_id = r.id
+WHERE ug.user_id = sqlc.arg(user_id) AND m.scope = 'everything';
 
 -- name: UserHoldsAdminAction :one
--- Whether a user holds the admin action through any of their roles, for
--- the last-administrator guard.
-SELECT count(*)
-FROM role_grants AS g
-JOIN roles AS r ON r.name = g.role
-JOIN role_actions AS ra ON ra.role_id = r.id
-WHERE g.user_id = ? AND g.scope = 'everything' AND ra.action = 'admin';
+-- Whether a user holds the admin action through any of their roles, direct
+-- or through a group, for the last-administrator guard.
+SELECT count(*) FROM (
+    SELECT 1
+    FROM role_grants AS g
+    JOIN roles AS r ON r.name = g.role
+    JOIN role_actions AS ra ON ra.role_id = r.id
+    WHERE g.user_id = sqlc.arg(user_id) AND g.scope = 'everything' AND ra.action = 'admin'
+    UNION ALL
+    SELECT 1
+    FROM user_groups AS ug
+    JOIN groups AS grp ON grp.id = ug.group_id
+    JOIN group_role_mappings AS m ON m.group_id = grp.id
+    JOIN roles AS r ON r.name = m.role
+    JOIN role_actions AS ra ON ra.role_id = r.id
+    WHERE ug.user_id = sqlc.arg(user_id) AND m.scope = 'everything' AND ra.action = 'admin'
+);
 
 -- name: CountEnabledAdminsExcept :one
 -- How many enabled users other than this one hold the admin action
--- through any role, for the last-administrator guard.
+-- through any role, direct or through a group, for the last-administrator
+-- guard.
 SELECT count(DISTINCT u.id)
 FROM users AS u
-JOIN role_grants AS g ON g.user_id = u.id
-JOIN roles AS r ON r.name = g.role
-JOIN role_actions AS ra ON ra.role_id = r.id
-WHERE ra.action = 'admin' AND g.scope = 'everything'
-    AND u.disabled_at IS NULL AND u.id != ?;
+WHERE u.disabled_at IS NULL AND u.id != sqlc.arg(user_id)
+    AND (
+        EXISTS (
+            SELECT 1
+            FROM role_grants AS g
+            JOIN roles AS r ON r.name = g.role
+            JOIN role_actions AS ra ON ra.role_id = r.id
+            WHERE g.user_id = u.id AND g.scope = 'everything' AND ra.action = 'admin'
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM user_groups AS ug
+            JOIN groups AS grp ON grp.id = ug.group_id
+            JOIN group_role_mappings AS m ON m.group_id = grp.id
+            JOIN roles AS r ON r.name = m.role
+            JOIN role_actions AS ra ON ra.role_id = r.id
+            WHERE ug.user_id = u.id AND m.scope = 'everything' AND ra.action = 'admin'
+        )
+    );
+
+-- name: CountEnabledAdmins :one
+-- How many enabled users hold the admin action through any role, direct or
+-- through a group, for the guard after a change that can strip it.
+SELECT count(DISTINCT u.id)
+FROM users AS u
+WHERE u.disabled_at IS NULL
+    AND (
+        EXISTS (
+            SELECT 1
+            FROM role_grants AS g
+            JOIN roles AS r ON r.name = g.role
+            JOIN role_actions AS ra ON ra.role_id = r.id
+            WHERE g.user_id = u.id AND g.scope = 'everything' AND ra.action = 'admin'
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM user_groups AS ug
+            JOIN groups AS grp ON grp.id = ug.group_id
+            JOIN group_role_mappings AS m ON m.group_id = grp.id
+            JOIN roles AS r ON r.name = m.role
+            JOIN role_actions AS ra ON ra.role_id = r.id
+            WHERE ug.user_id = u.id AND m.scope = 'everything' AND ra.action = 'admin'
+        )
+    );
 
 -- name: RoleGrantsAdmin :one
 -- Whether a named role grants the admin action.
@@ -84,21 +142,36 @@ WHERE r.name = ? AND ra.action = 'admin';
 
 -- name: CountUserAdminGrantsExceptRole :one
 -- How many of a user's grants other than one role's grant the admin
--- action, for guarding that role's revocation.
-SELECT count(*)
-FROM role_grants AS g
-JOIN roles AS r ON r.name = g.role
-JOIN role_actions AS ra ON ra.role_id = r.id
-WHERE g.user_id = ? AND g.scope = 'everything'
-    AND ra.action = 'admin' AND r.name != ?;
+-- action, direct or through a group, for guarding that role's revocation.
+SELECT count(*) FROM (
+    SELECT 1
+    FROM role_grants AS g
+    JOIN roles AS r ON r.name = g.role
+    JOIN role_actions AS ra ON ra.role_id = r.id
+    WHERE g.user_id = sqlc.arg(user_id) AND g.scope = 'everything'
+        AND ra.action = 'admin' AND r.name != sqlc.arg(role)
+    UNION ALL
+    SELECT 1
+    FROM user_groups AS ug
+    JOIN groups AS grp ON grp.id = ug.group_id
+    JOIN group_role_mappings AS m ON m.group_id = grp.id
+    JOIN roles AS r ON r.name = m.role
+    JOIN role_actions AS ra ON ra.role_id = r.id
+    WHERE ug.user_id = sqlc.arg(user_id) AND m.scope = 'everything' AND ra.action = 'admin'
+);
 
 -- name: InsertGroup :one
 INSERT INTO groups (name, source, created_at)
 VALUES (?, 'local', ?)
 RETURNING id;
 
--- name: GetGroupByName :one
-SELECT id, name, source, created_at FROM groups WHERE name = ?;
+-- name: InsertOIDCGroup :one
+INSERT INTO groups (name, source, created_at)
+VALUES (?, 'oidc', ?)
+RETURNING id;
+
+-- name: GetGroupByNameAndSource :one
+SELECT id, name, source, created_at FROM groups WHERE name = ? AND source = ?;
 
 -- name: ListGroups :many
 SELECT id, name, source, created_at FROM groups ORDER BY name;
@@ -116,3 +189,17 @@ VALUES (?, ?, 'everything');
 -- name: DeleteGroupRoleMapping :execrows
 DELETE FROM group_role_mappings
 WHERE group_id = ? AND role = ? AND scope = 'everything';
+
+-- name: ListUserGroups :many
+SELECT grp.name
+FROM user_groups AS ug
+JOIN groups AS grp ON grp.id = ug.group_id
+WHERE ug.user_id = ?
+ORDER BY grp.name;
+
+-- name: DeleteUserGroupsBySource :exec
+DELETE FROM user_groups
+WHERE user_id = ? AND group_id IN (SELECT id FROM groups WHERE source = ?);
+
+-- name: InsertUserGroup :exec
+INSERT INTO user_groups (user_id, group_id) VALUES (?, ?);

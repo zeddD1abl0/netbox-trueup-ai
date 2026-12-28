@@ -8,9 +8,17 @@ VALUES (?, 'local', ?, ?)
 RETURNING id;
 
 -- name: GetUserByName :one
-SELECT id, username, kind, password_hash, disabled_at, created_at, last_sign_in_at, theme
+SELECT id, username, kind, password_hash, oidc_issuer, oidc_subject, email, display_name,
+    disabled_at, created_at, last_sign_in_at, theme
 FROM users
 WHERE username = ?;
+
+-- name: GetUserByOIDC :one
+-- Reads the account an OpenID Connect identity belongs to.
+SELECT id, username, kind, password_hash, oidc_issuer, oidc_subject, email, display_name,
+    disabled_at, created_at, last_sign_in_at, theme
+FROM users
+WHERE oidc_issuer = ? AND oidc_subject = ?;
 
 -- name: LockUserByName :one
 -- Reads a user's ID and whether they are disabled, for a command that
@@ -19,9 +27,20 @@ WHERE username = ?;
 SELECT id, disabled_at FROM users WHERE username = ?;
 
 -- name: ListUsers :many
-SELECT id, username, kind, disabled_at, created_at, last_sign_in_at, theme
+SELECT id, username, kind, oidc_issuer, oidc_subject, email, display_name,
+    disabled_at, created_at, last_sign_in_at, theme
 FROM users
 ORDER BY username;
+
+-- name: InsertOIDCUser :one
+-- Records an OpenID Connect account, returning its ID.
+INSERT INTO users (username, kind, oidc_issuer, oidc_subject, email, display_name, created_at)
+VALUES (?, 'oidc', ?, ?, ?, ?, ?)
+RETURNING id;
+
+-- name: UpdateOIDCUserProfile :exec
+-- Updates the email and display name an OpenID Connect sign-in reported.
+UPDATE users SET email = ?, display_name = ? WHERE id = ?;
 
 -- name: CountUsers :one
 SELECT count(*) FROM users;

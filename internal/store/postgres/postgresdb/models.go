@@ -285,4 +285,14 @@ type User struct {
 	LastSignInAt pgtype.Timestamptz
 	DisabledAt   pgtype.Timestamptz
 	Theme        pgtype.Text
+	OidcIssuer   pgtype.Text
+	OidcSubject  pgtype.Text
+	Email        pgtype.Text
+	DisplayName  pgtype.Text
+}
+
+type UserGroup struct {
+	ID      int64
+	UserID  int64
+	GroupID int64
 }

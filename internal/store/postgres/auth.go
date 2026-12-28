@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/audit"
@@ -22,8 +23,67 @@ import (
 // administrator guard, so that two commands can't remove the last two
 // administrators between them.
 
-// Users returns every account, sorted by username, each with its roles,
-// and no password hash.
+// userRow is the columns every user read returns, so that one helper can
+// build a store.User from them.
+type userRow struct {
+	id           int64
+	username     string
+	kind         string
+	passwordHash pgtype.Text
+	oidcIssuer   pgtype.Text
+	oidcSubject  pgtype.Text
+	email        pgtype.Text
+	displayName  pgtype.Text
+	disabledAt   pgtype.Timestamptz
+	createdAt    pgtype.Timestamptz
+	lastSignInAt pgtype.Timestamptz
+	theme        pgtype.Text
+}
+
+// userFromRow builds a store.User with its roles and groups.
+func userFromRow(ctx context.Context, q *postgresdb.Queries, r userRow) (store.User, error) {
+	u := store.User{
+		ID: r.id, Username: r.username, Kind: r.kind,
+		OIDCIssuer: r.oidcIssuer.String, OIDCSubject: r.oidcSubject.String,
+		Email: r.email.String, DisplayName: r.displayName.String,
+		PasswordHash: r.passwordHash.String, Theme: r.theme.String,
+	}
+	var err error
+	if u.CreatedAt, err = readTime(r.createdAt); err != nil {
+		return store.User{}, fmt.Errorf("user %s: created_at: %w", r.username, err)
+	}
+	if r.disabledAt.Valid {
+		if u.DisabledAt, err = readTime(r.disabledAt); err != nil {
+			return store.User{}, fmt.Errorf("user %s: disabled_at: %w", r.username, err)
+		}
+		u.Disabled = true
+	}
+	if r.lastSignInAt.Valid {
+		if u.LastSignInAt, err = readTime(r.lastSignInAt); err != nil {
+			return store.User{}, fmt.Errorf("user %s: last_sign_in_at: %w", r.username, err)
+		}
+	}
+	roles, err := q.ListRoleGrants(ctx, r.id)
+	if err != nil {
+		return store.User{}, fmt.Errorf("read user %s's roles: %w", r.username, err)
+	}
+	if roles == nil {
+		roles = []string{}
+	}
+	u.Roles = roles
+	groups, err := q.ListUserGroups(ctx, r.id)
+	if err != nil {
+		return store.User{}, fmt.Errorf("read user %s's groups: %w", r.username, err)
+	}
+	if groups == nil {
+		groups = []string{}
+	}
+	u.Groups = groups
+	return u, nil
+}
+
+// Users returns every account, sorted by username, each with its roles and
+// groups, and no password hash.
 func (s *Store) Users(ctx context.Context) ([]store.User, error) {
 	rows, err := s.q.ListUsers(ctx)
 	if err != nil {
@@ -31,31 +91,22 @@ func (s *Store) Users(ctx context.Context) ([]store.User, error) {
 	}
 	users := make([]store.User, 0, len(rows))
 	for _, r := range rows {
-		roles, err := s.q.ListRoleGrants(ctx, r.ID)
+		u, err := userFromRow(ctx, s.q, userRow{
+			id: r.ID, username: r.Username, kind: r.Kind,
+			oidcIssuer: r.OidcIssuer, oidcSubject: r.OidcSubject,
+			email: r.Email, displayName: r.DisplayName,
+			disabledAt: r.DisabledAt, createdAt: r.CreatedAt,
+			lastSignInAt: r.LastSignInAt, theme: r.Theme,
+		})
 		if err != nil {
-			return nil, fmt.Errorf("list user %s's roles: %w", r.Username, err)
-		}
-		u := store.User{ID: r.ID, Username: r.Username, Kind: r.Kind, Roles: roles, Theme: r.Theme.String}
-		if u.CreatedAt, err = readTime(r.CreatedAt); err != nil {
-			return nil, fmt.Errorf("list user %s: created_at: %w", r.Username, err)
-		}
-		if r.DisabledAt.Valid {
-			if u.DisabledAt, err = readTime(r.DisabledAt); err != nil {
-				return nil, fmt.Errorf("list user %s: disabled_at: %w", r.Username, err)
-			}
-			u.Disabled = true
-		}
-		if r.LastSignInAt.Valid {
-			if u.LastSignInAt, err = readTime(r.LastSignInAt); err != nil {
-				return nil, fmt.Errorf("list user %s: last_sign_in_at: %w", r.Username, err)
-			}
+			return nil, fmt.Errorf("list users: %w", err)
 		}
 		users = append(users, u)
 	}
 	return users, nil
 }
 
-// UserByName returns an account with its roles and its password hash.
+// UserByName returns an account with its roles, groups and password hash.
 func (s *Store) UserByName(ctx context.Context, username string) (store.User, error) {
 	if !store.ValidUsername(username) {
 		return store.User{}, fmt.Errorf("user %q: %w", username, store.ErrInvalidUsername)
@@ -67,32 +118,44 @@ func (s *Store) UserByName(ctx context.Context, username string) (store.User, er
 	if err != nil {
 		return store.User{}, fmt.Errorf("read user %q: %w", username, err)
 	}
-	u := store.User{
-		ID: row.ID, Username: row.Username, Kind: row.Kind,
-		PasswordHash: row.PasswordHash.String, Theme: row.Theme.String,
-	}
-	if u.CreatedAt, err = readTime(row.CreatedAt); err != nil {
-		return store.User{}, fmt.Errorf("read user %q: created_at: %w", username, err)
-	}
-	if row.DisabledAt.Valid {
-		if u.DisabledAt, err = readTime(row.DisabledAt); err != nil {
-			return store.User{}, fmt.Errorf("read user %q: disabled_at: %w", username, err)
-		}
-		u.Disabled = true
-	}
-	if row.LastSignInAt.Valid {
-		if u.LastSignInAt, err = readTime(row.LastSignInAt); err != nil {
-			return store.User{}, fmt.Errorf("read user %q: last_sign_in_at: %w", username, err)
-		}
-	}
-	roles, err := s.q.ListRoleGrants(ctx, row.ID)
+	u, err := userFromRow(ctx, s.q, userRow{
+		id: row.ID, username: row.Username, kind: row.Kind,
+		passwordHash: row.PasswordHash, oidcIssuer: row.OidcIssuer, oidcSubject: row.OidcSubject,
+		email: row.Email, displayName: row.DisplayName,
+		disabledAt: row.DisabledAt, createdAt: row.CreatedAt,
+		lastSignInAt: row.LastSignInAt, theme: row.Theme,
+	})
 	if err != nil {
-		return store.User{}, fmt.Errorf("read user %q's roles: %w", username, err)
+		return store.User{}, fmt.Errorf("read user %q: %w", username, err)
 	}
-	if roles == nil {
-		roles = []string{}
+	return u, nil
+}
+
+// UserByOIDC returns the account an OpenID Connect identity belongs to,
+// with its roles and groups.
+func (s *Store) UserByOIDC(ctx context.Context, issuer, subject string) (store.User, error) {
+	if issuer == "" || subject == "" {
+		return store.User{}, errors.New("read a user by OpenID Connect: it needs the issuer and subject")
 	}
-	u.Roles = roles
+	row, err := s.q.GetUserByOIDC(ctx, postgresdb.GetUserByOIDCParams{
+		OidcIssuer: nullText(issuer), OidcSubject: nullText(subject),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.User{}, fmt.Errorf("OpenID Connect identity %q: %w", subject, store.ErrNotFound)
+	}
+	if err != nil {
+		return store.User{}, fmt.Errorf("read the OpenID Connect account: %w", err)
+	}
+	u, err := userFromRow(ctx, s.q, userRow{
+		id: row.ID, username: row.Username, kind: row.Kind,
+		passwordHash: row.PasswordHash, oidcIssuer: row.OidcIssuer, oidcSubject: row.OidcSubject,
+		email: row.Email, displayName: row.DisplayName,
+		disabledAt: row.DisabledAt, createdAt: row.CreatedAt,
+		lastSignInAt: row.LastSignInAt, theme: row.Theme,
+	})
+	if err != nil {
+		return store.User{}, fmt.Errorf("read the OpenID Connect account: %w", err)
+	}
 	return u, nil
 }
 
@@ -361,16 +424,7 @@ func (s *Store) SignIn(ctx context.Context, in store.SignIn) (store.Session, err
 			return fmt.Errorf("read %s's actions: %w", in.Username, err)
 		}
 		actions := store.EffectiveActions(rawActions)
-		event := audit.Event{
-			By: audit.By{
-				Actor:         audit.Actor{Kind: audit.WebUser, Name: u.Username, ID: strconv.FormatInt(u.ID, 10)},
-				Through:       audit.Web,
-				AuthMethod:    in.AuthMethod,
-				ClientAddress: in.ClientAddress,
-			},
-			Action: audit.AuthSignedIn, Result: audit.Succeeded,
-			Details: json.RawMessage("{}"),
-		}
+		event := store.SignedInEvent(u.ID, u.Username, in.AuthMethod, in.ClientAddress, nil)
 		if err := insertEvents(ctx, q, []audit.Event{event}); err != nil {
 			return err
 		}
@@ -385,6 +439,199 @@ func (s *Store) SignIn(ctx context.Context, in store.SignIn) (store.Session, err
 		return store.Session{}, fmt.Errorf("sign in %q: %w", in.Username, err)
 	}
 	return session, nil
+}
+
+// SignInOIDC records an OpenID Connect sign-in: the account, provisioned
+// when the identity is new, its profile, its OIDC groups, the session and
+// the events, in one transaction. A unique conflict, from a concurrent
+// first sign-in for the same identity or username, is retried.
+func (s *Store) SignInOIDC(ctx context.Context, in store.OIDCSignIn) (store.Session, error) {
+	in, err := in.Prepare()
+	if err != nil {
+		return store.Session{}, err
+	}
+	var session store.Session
+	for range 5 {
+		session, err = s.signInOIDCOnce(ctx, in)
+		if err == nil {
+			return session, nil
+		}
+		if !isUniqueViolation(err) {
+			break
+		}
+	}
+	return store.Session{}, fmt.Errorf("sign in %q with OpenID Connect: %w", in.Subject, err)
+}
+
+func (s *Store) signInOIDCOnce(ctx context.Context, in store.OIDCSignIn) (store.Session, error) {
+	at := pgtype.Timestamptz{Time: in.At, Valid: true}
+	absolute := in.At.Add(in.AbsoluteTimeout)
+	idle := in.At.Add(in.IdleTimeout)
+	if idle.After(absolute) {
+		idle = absolute
+	}
+	var session store.Session
+	err := s.inTx(ctx, pgx.TxOptions{}, func(q *postgresdb.Queries) error {
+		u, err := q.GetUserByOIDC(ctx, postgresdb.GetUserByOIDCParams{
+			OidcIssuer: nullText(in.Issuer), OidcSubject: nullText(in.Subject),
+		})
+		provisioned := false
+		var userID int64
+		var username, theme string
+		switch {
+		case err == nil:
+			locked, lockErr := q.LockUserByName(ctx, u.Username)
+			if lockErr != nil {
+				return fmt.Errorf("lock user %q: %w", u.Username, lockErr)
+			}
+			if locked.DisabledAt.Valid {
+				return fmt.Errorf("user %q: %w", u.Username, store.ErrNotFound)
+			}
+			userID, username, theme = u.ID, u.Username, u.Theme.String
+			if err := q.UpdateOIDCUserProfile(ctx, postgresdb.UpdateOIDCUserProfileParams{
+				Email: nullText(in.Email), DisplayName: nullText(in.DisplayName), ID: u.ID,
+			}); err != nil {
+				return fmt.Errorf("update %s's profile: %w", u.Username, err)
+			}
+		case errors.Is(err, pgx.ErrNoRows):
+			username, err = provisionUsername(ctx, q, in.UsernameBase)
+			if err != nil {
+				return err
+			}
+			userID, err = q.InsertOIDCUser(ctx, postgresdb.InsertOIDCUserParams{
+				Username: username, OidcIssuer: nullText(in.Issuer), OidcSubject: nullText(in.Subject),
+				Email: nullText(in.Email), DisplayName: nullText(in.DisplayName), CreatedAt: at,
+			})
+			if err != nil {
+				return fmt.Errorf("record user %q: %w", username, err)
+			}
+			provisioned = true
+		default:
+			return fmt.Errorf("read the OpenID Connect account: %w", err)
+		}
+		createdGroups, err := syncOIDCGroups(ctx, q, userID, in.Groups, at)
+		if err != nil {
+			return err
+		}
+		if in.RotateTokenHash != "" {
+			if old, err := q.GetSessionByToken(ctx, in.RotateTokenHash); err == nil && !old.RevokedAt.Valid {
+				if err := q.RevokeSession(ctx, postgresdb.RevokeSessionParams{RevokedAt: at, ID: old.ID}); err != nil {
+					return fmt.Errorf("revoke the session signed out of: %w", err)
+				}
+			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("read the session to rotate: %w", err)
+			}
+		}
+		id, err := q.InsertSession(ctx, postgresdb.InsertSessionParams{
+			UserID: userID, TokenHash: in.TokenHash, AuthMethod: in.AuthMethod,
+			CreatedAt: at, LastSeenAt: at,
+			IdleExpiresAt:     pgtype.Timestamptz{Time: idle, Valid: true},
+			AbsoluteExpiresAt: pgtype.Timestamptz{Time: absolute, Valid: true},
+			ClientAddress:     nullText(in.ClientAddress),
+			UserAgent:         in.UserAgent,
+		})
+		if err != nil {
+			return fmt.Errorf("record the session: %w", err)
+		}
+		if err := q.SetLastSignIn(ctx, postgresdb.SetLastSignInParams{LastSignInAt: at, ID: userID}); err != nil {
+			return fmt.Errorf("record %s's sign-in: %w", username, err)
+		}
+		roles, err := q.ListRoleGrants(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("read %s's roles: %w", username, err)
+		}
+		if roles == nil {
+			roles = []string{}
+		}
+		rawActions, err := q.ListUserActions(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("read %s's actions: %w", username, err)
+		}
+		actions := store.EffectiveActions(rawActions)
+		by := audit.By{
+			Actor:         audit.Actor{Kind: audit.WebUser, Name: username, ID: strconv.FormatInt(userID, 10)},
+			Through:       audit.Web,
+			AuthMethod:    in.AuthMethod,
+			ClientAddress: in.ClientAddress,
+		}
+		var events []audit.Event
+		if provisioned {
+			event, err := store.ProvisionedEvent(by, username)
+			if err != nil {
+				return err
+			}
+			events = append(events, event)
+		}
+		for _, g := range createdGroups {
+			event, err := store.GroupAddedEvent(by, g, "oidc")
+			if err != nil {
+				return err
+			}
+			events = append(events, event)
+		}
+		events = append(events, store.SignedInEvent(userID, username, in.AuthMethod, in.ClientAddress, in.Groups))
+		if err := insertEvents(ctx, q, events); err != nil {
+			return err
+		}
+		session = store.Session{
+			ID: id, UserID: userID, Username: username, Theme: theme,
+			Roles: roles, Actions: actions, AuthMethod: in.AuthMethod,
+			LastSeenAt: in.At, IdleExpires: idle, AbsoluteExpires: absolute,
+		}
+		return nil
+	})
+	if err != nil {
+		return store.Session{}, err
+	}
+	return session, nil
+}
+
+// provisionUsername returns the first free username from base, base-2,
+// base-3 and so on.
+func provisionUsername(ctx context.Context, q *postgresdb.Queries, base string) (string, error) {
+	for n := 1; n <= 100; n++ {
+		candidate := store.UsernameWithSuffix(base, n)
+		_, err := q.GetUserByName(ctx, candidate)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return candidate, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("read user %q: %w", candidate, err)
+		}
+	}
+	return "", fmt.Errorf("no free username for %q after 100 tries", base)
+}
+
+// syncOIDCGroups replaces a user's OIDC group memberships with groups,
+// creating unknown groups, and returns the names of the groups it created.
+func syncOIDCGroups(ctx context.Context, q *postgresdb.Queries, userID int64, groups []string, at pgtype.Timestamptz) ([]string, error) {
+	if err := q.DeleteUserGroupsBySource(ctx, postgresdb.DeleteUserGroupsBySourceParams{UserID: userID, Source: "oidc"}); err != nil {
+		return nil, fmt.Errorf("clear the user's OpenID Connect groups: %w", err)
+	}
+	var created []string
+	for _, name := range groups {
+		g, err := q.GetGroupByNameAndSource(ctx, postgresdb.GetGroupByNameAndSourceParams{Name: name, Source: "oidc"})
+		if errors.Is(err, pgx.ErrNoRows) {
+			id, err := q.InsertOIDCGroup(ctx, postgresdb.InsertOIDCGroupParams{Name: name, CreatedAt: at})
+			if err != nil {
+				return nil, fmt.Errorf("record group %q: %w", name, err)
+			}
+			created = append(created, name)
+			g = postgresdb.Group{ID: id, Name: name, Source: "oidc"}
+		} else if err != nil {
+			return nil, fmt.Errorf("read group %q: %w", name, err)
+		}
+		if err := q.InsertUserGroup(ctx, postgresdb.InsertUserGroupParams{UserID: userID, GroupID: g.ID}); err != nil {
+			return nil, fmt.Errorf("add the user to group %q: %w", name, err)
+		}
+	}
+	return created, nil
+}
+
+// isUniqueViolation reports whether err is PostgreSQL's unique_violation.
+func isUniqueViolation(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == "23505"
 }
 
 // UseSession returns the live session a token hash names, extending its

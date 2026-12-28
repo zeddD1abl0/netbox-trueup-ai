@@ -341,6 +341,8 @@ func CookieNameProblem(raw string) string {
 		return "must be at most 64 characters"
 	case raw == "trueup_theme":
 		return "must not be trueup_theme, which the theme uses"
+	case raw == "trueup_oidc_state":
+		return "must not be trueup_oidc_state, which OpenID Connect sign-in uses"
 	}
 	for i := 0; i < len(raw); i++ {
 		if !isCookieTokenByte(raw[i]) {
@@ -483,17 +485,269 @@ func (ld *loader) validateWebTLS(st *Settings) {
 
 // validateAuth checks the auth settings together, after every setting has
 // been applied: a session that expires when idle before its absolute limit
-// could never reach it, so the idle timeout must not exceed the absolute one.
+// could never reach it, so the idle timeout must not exceed the absolute one;
+// and OpenID Connect's required settings and callback URL.
 func (ld *loader) validateAuth(st *Settings) {
 	idleTainted := ld.tainted["auth.session.idle_timeout"]
 	absTainted := ld.tainted["auth.session.absolute_timeout"]
-	if idleTainted || absTainted {
-		return
-	}
-	if st.Auth.Session.IdleTimeout > st.Auth.Session.AbsoluteTimeout {
+	if !idleTainted && !absTainted && st.Auth.Session.IdleTimeout > st.Auth.Session.AbsoluteTimeout {
 		r := ld.resolved["auth.session.idle_timeout"]
 		ld.problem("auth.session.idle_timeout", r.where, fmt.Sprintf("must not exceed auth.session.absolute_timeout (%s): an idle session would expire before the session's absolute limit", shortDuration(st.Auth.Session.AbsoluteTimeout)))
 	}
+	ld.validateOIDC(st)
+}
+
+// validateOIDC checks the OpenID Connect settings together, after every
+// setting has been applied: what is required when it is enabled, and that
+// the redirect URL is web.base_url plus the callback path.
+func (ld *loader) validateOIDC(st *Settings) {
+	oidc := &st.Auth.OIDC
+	enabledTainted := ld.tainted["auth.oidc.enabled"]
+	issuerTainted := ld.tainted["auth.oidc.issuer"]
+	clientIDTainted := ld.tainted["auth.oidc.client_id"]
+	secretTainted := ld.tainted["auth.oidc.client_secret"]
+	baseTainted := ld.tainted["web.base_url"]
+	redirectTainted := ld.tainted["auth.oidc.redirect_url"]
+
+	// Whether a setting was given at all, rather than whether it passed
+	// validation: an invalid value has its own problem already.
+	issuerSet := ld.resolved["auth.oidc.issuer"].str != ""
+	clientIDSet := ld.resolved["auth.oidc.client_id"].str != ""
+	secretSet := ld.resolved["auth.oidc.client_secret"].str != ""
+	baseSet := ld.resolved["web.base_url"].str != ""
+	baseValid := !baseTainted && st.Web.BaseURL != ""
+
+	baseReported := false
+	if !enabledTainted && oidc.Enabled {
+		where := ld.resolved["auth.oidc.enabled"].where
+		if !issuerTainted && !issuerSet {
+			ld.problem("auth.oidc.issuer", where, "is required when auth.oidc.enabled is true")
+		}
+		if !clientIDTainted && !clientIDSet {
+			ld.problem("auth.oidc.client_id", where, "is required when auth.oidc.enabled is true")
+		}
+		if !secretTainted && !secretSet {
+			ld.problem("auth.oidc.client_secret", where, "is required when auth.oidc.enabled is true")
+		}
+		if !baseTainted && !baseSet {
+			ld.problem("web.base_url", where, "is required when auth.oidc.enabled is true")
+			baseReported = true
+		}
+	}
+	if !redirectTainted && oidc.RedirectURL != "" {
+		r := ld.resolved["auth.oidc.redirect_url"]
+		switch {
+		case !baseSet:
+			if !baseReported {
+				ld.problem("web.base_url", r.where, "is required when auth.oidc.redirect_url is set")
+			}
+		case baseValid:
+			if problem := oidcRedirectMatchProblem(st.Web.BaseURL, oidc.RedirectURL); problem != "" {
+				ld.problem("auth.oidc.redirect_url", r.where, problem)
+			}
+		}
+	}
+}
+
+// oidcIssuer checks auth.oidc.issuer.
+func (ld *loader) oidcIssuer(r resolved) string {
+	if r.str == "" {
+		return ""
+	}
+	if problem := OIDCIssuerProblem(r.str); problem != "" {
+		ld.problem(r.key, r.where, problem)
+		return ""
+	}
+	u, _ := url.Parse(r.str) // OIDCIssuerProblem parsed it
+	u.Scheme = strings.ToLower(u.Scheme)
+	if u.Scheme == "http" {
+		ld.warn(r.key, fmt.Sprintf("auth.oidc.issuer uses http on %s: the client secret and tokens cross the network unencrypted; use https", u.Host))
+	}
+	return u.String()
+}
+
+// OIDCIssuerProblem returns what is wrong with an OpenID Connect issuer URL,
+// or "" if nothing is. The issuer must be an https URL, or http on this
+// machine for tests, with no user name, query or fragment.
+func OIDCIssuerProblem(raw string) string {
+	u, err := url.Parse(raw)
+	scheme := strings.ToLower(u.Scheme)
+	switch {
+	case err != nil || u.Opaque != "" || u.Hostname() == "" || (scheme != "https" && scheme != "http"):
+		return "must be an https URL, such as https://idp.example.com"
+	case scheme == "http" && !isLoopback(u.Hostname()):
+		return "must use https: http is allowed only on this machine"
+	case u.User != nil:
+		return "must not contain a user name or password"
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#"):
+		return "must not have a query or fragment"
+	case strings.ContainsFunc(raw, func(c rune) bool { return unicode.IsControl(c) || unicode.IsSpace(c) }):
+		return "must not contain white space or control characters"
+	}
+	return ""
+}
+
+// oidcClientID checks auth.oidc.client_id.
+func (ld *loader) oidcClientID(r resolved) string {
+	if r.str == "" {
+		return ""
+	}
+	if problem := OIDCClientIDProblem(r.str); problem != "" {
+		ld.problem(r.key, r.where, problem)
+		return ""
+	}
+	return r.str
+}
+
+// OIDCClientIDProblem returns what is wrong with an OpenID Connect client
+// ID, or "" if nothing is.
+func OIDCClientIDProblem(raw string) string {
+	switch {
+	case len(raw) > 512:
+		return "must be at most 512 characters"
+	case strings.ContainsFunc(raw, func(c rune) bool { return unicode.IsControl(c) || unicode.IsSpace(c) }):
+		return "must not contain white space or control characters"
+	}
+	return ""
+}
+
+// oidcClientSecret checks auth.oidc.client_secret.
+func (ld *loader) oidcClientSecret(r resolved) Secret {
+	if r.str == "" {
+		return Secret{}
+	}
+	if problem := OIDCClientSecretProblem(r.str); problem != "" {
+		ld.problem(r.key, r.where, problem)
+		return Secret{}
+	}
+	return NewSecret(r.str)
+}
+
+// OIDCClientSecretProblem returns what is wrong with an OpenID Connect
+// client secret, or "" if nothing is. The message never repeats the secret.
+func OIDCClientSecretProblem(raw string) string {
+	switch {
+	case len(raw) > 4096:
+		return "must be at most 4096 bytes"
+	case strings.ContainsFunc(raw, unicode.IsControl):
+		return "must not contain control characters"
+	}
+	return ""
+}
+
+// oidcScopes checks auth.oidc.scopes: each scope is one word, and openid is
+// required.
+func (ld *loader) oidcScopes(r resolved) []string {
+	scopes := make([]string, 0, len(r.list))
+	seen := map[string]bool{}
+	hasOpenID := false
+	for i, s := range r.list {
+		if problem := OIDCScopeProblem(s); problem != "" {
+			ld.problem(fmt.Sprintf("%s[%d]", r.key, i), r.where, problem)
+			continue
+		}
+		if s == "openid" {
+			hasOpenID = true
+		}
+		if !seen[s] {
+			seen[s] = true
+			scopes = append(scopes, s)
+		}
+	}
+	if !hasOpenID {
+		ld.problem(r.key, r.where, "must include openid")
+	}
+	return scopes
+}
+
+// OIDCScopeProblem returns what is wrong with one OpenID Connect scope, or
+// "" if nothing is.
+func OIDCScopeProblem(raw string) string {
+	switch {
+	case raw == "":
+		return "must not be empty"
+	case len(raw) > 128:
+		return "must be at most 128 characters"
+	case strings.ContainsFunc(raw, func(c rune) bool { return unicode.IsControl(c) || unicode.IsSpace(c) }):
+		return "must be one word, with no white space or control characters"
+	}
+	return ""
+}
+
+// oidcGroupsClaim checks auth.oidc.groups_claim.
+func (ld *loader) oidcGroupsClaim(r resolved) string {
+	if r.str == "" {
+		return defaultAuthOIDCGroupsClaim
+	}
+	if problem := OIDCGroupsClaimProblem(r.str); problem != "" {
+		ld.problem(r.key, r.where, problem)
+		return defaultAuthOIDCGroupsClaim
+	}
+	return r.str
+}
+
+// OIDCGroupsClaimProblem returns what is wrong with the name of the ID token
+// claim that lists groups, or "" if nothing is.
+func OIDCGroupsClaimProblem(raw string) string {
+	switch {
+	case len(raw) > maxAuthOIDCGroupsClaim:
+		return fmt.Sprintf("must be at most %d characters", maxAuthOIDCGroupsClaim)
+	case strings.ContainsFunc(raw, func(c rune) bool { return unicode.IsControl(c) || unicode.IsSpace(c) }):
+		return "must not contain white space or control characters"
+	}
+	return ""
+}
+
+// oidcRedirectURL checks auth.oidc.redirect_url.
+func (ld *loader) oidcRedirectURL(r resolved) string {
+	if r.str == "" {
+		return ""
+	}
+	if problem := OIDCRedirectURLProblem(r.str); problem != "" {
+		ld.problem(r.key, r.where, problem)
+		return ""
+	}
+	return r.str
+}
+
+// OIDCRedirectURLProblem returns what is wrong with an OpenID Connect
+// redirect URL, or "" if nothing is.
+func OIDCRedirectURLProblem(raw string) string {
+	u, err := url.Parse(raw)
+	scheme := strings.ToLower(u.Scheme)
+	switch {
+	case err != nil || u.Opaque != "" || u.Hostname() == "" || (scheme != "https" && scheme != "http"):
+		return "must be an https or http URL, such as https://trueup.example.com/auth/oidc/callback"
+	case u.User != nil:
+		return "must not contain a user name or password"
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#"):
+		return "must not have a query or fragment"
+	case strings.ContainsFunc(raw, func(c rune) bool { return unicode.IsControl(c) || unicode.IsSpace(c) }):
+		return "must not contain white space or control characters"
+	}
+	return ""
+}
+
+// oidcRedirectMatchProblem checks that redirectURL is baseURL plus
+// /auth/oidc/callback, so that the callback route exists and the session
+// cookie is set on the host people reach TrueUp at.
+func oidcRedirectMatchProblem(baseURL, redirectURL string) string {
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return ""
+	}
+	redirect, err := url.Parse(redirectURL)
+	if err != nil {
+		return ""
+	}
+	wantPath := strings.TrimRight(base.Path, "/") + "/auth/oidc/callback"
+	switch {
+	case !strings.EqualFold(base.Scheme, redirect.Scheme) || !strings.EqualFold(base.Host, redirect.Host):
+		return fmt.Sprintf("must be on the same scheme and host as web.base_url (%s://%s)", base.Scheme, base.Host)
+	case redirect.Path != wantPath:
+		return fmt.Sprintf("must have the path %s, as in %s", wantPath, strings.TrimRight(baseURL, "/")+"/auth/oidc/callback")
+	}
+	return ""
 }
 
 // netboxURL checks the NetBox URL. Plain http is allowed, with a warning

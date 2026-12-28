@@ -33,6 +33,18 @@ func (f *fakeAuth) actionsFor(roles []string) []string {
 	return store.ActionNames(policy.PolicyFromSets(sets)(roles))
 }
 
+// actionsForUser returns a user's effective actions: their direct roles and
+// the roles of the groups they are a member of.
+func (f *fakeAuth) actionsForUser(u store.User) []string {
+	roles := slices.Clone(u.Roles)
+	for _, g := range f.groups {
+		if slices.Contains(u.Groups, g.Name) {
+			roles = append(roles, g.Roles...)
+		}
+	}
+	return f.actionsFor(roles)
+}
+
 // adminHolders lists the enabled users whose actions include admin.
 func (f *fakeAuth) adminHolders() []string {
 	var holders []string
@@ -40,11 +52,76 @@ func (f *fakeAuth) adminHolders() []string {
 		if u.Disabled {
 			continue
 		}
-		if policy.Allows(sessionActions(f.actionsFor(u.Roles)), policy.ActionAdmin) {
+		if policy.Allows(sessionActions(f.actionsForUser(u)), policy.ActionAdmin) {
 			holders = append(holders, u.Username)
 		}
 	}
 	return holders
+}
+
+func (f *fakeAuth) UserByOIDC(_ context.Context, issuer, subject string) (store.User, error) {
+	for _, u := range f.users {
+		if u.OIDCIssuer == issuer && u.OIDCSubject == subject {
+			return u, nil
+		}
+	}
+	return store.User{}, store.ErrNotFound
+}
+
+func (f *fakeAuth) SignInOIDC(_ context.Context, in store.OIDCSignIn) (store.Session, error) {
+	in, err := in.Prepare()
+	if err != nil {
+		return store.Session{}, err
+	}
+	f.lastOIDCSignIn = &in
+	var u store.User
+	found := false
+	for _, candidate := range f.users {
+		if candidate.OIDCIssuer == in.Issuer && candidate.OIDCSubject == in.Subject {
+			u, found = candidate, true
+			break
+		}
+	}
+	if found {
+		if u.Disabled {
+			return store.Session{}, store.ErrNotFound
+		}
+		u.Email, u.DisplayName = in.Email, in.DisplayName
+	} else {
+		username := in.UsernameBase
+		for n := 2; ; n++ {
+			if _, taken := f.users[username]; !taken {
+				break
+			}
+			username = store.UsernameWithSuffix(in.UsernameBase, n)
+		}
+		u = store.User{
+			ID: int64(len(f.users) + 100), Username: username, Kind: "oidc",
+			OIDCIssuer: in.Issuer, OIDCSubject: in.Subject, Email: in.Email, DisplayName: in.DisplayName,
+		}
+	}
+	var names []string
+	for _, name := range in.Groups {
+		key := "oidc/" + name
+		if _, ok := f.groups[key]; !ok {
+			f.groups[key] = store.Group{Name: name, Source: "oidc"}
+		}
+		names = append(names, name)
+	}
+	u.Groups = names
+	f.users[u.Username] = u
+	f.signIns++
+	if in.RotateTokenHash != "" {
+		delete(f.sessions, in.RotateTokenHash)
+	}
+	sess := store.Session{
+		ID: int64(f.signIns), UserID: u.ID, Username: u.Username, Theme: u.Theme,
+		Roles: u.Roles, Actions: f.actionsForUser(u), AuthMethod: in.AuthMethod,
+		IdleExpires:     in.At.Add(in.IdleTimeout),
+		AbsoluteExpires: in.At.Add(in.AbsoluteTimeout),
+	}
+	f.sessions[in.TokenHash] = sess
+	return sess, nil
 }
 
 func (f *fakeAuth) Users(context.Context) ([]store.User, error) {
@@ -80,7 +157,7 @@ func (f *fakeAuth) wouldTakeLastAdmin(username string) bool {
 	if !ok || u.Disabled {
 		return false
 	}
-	if !policy.Allows(sessionActions(f.actionsFor(u.Roles)), policy.ActionAdmin) {
+	if !policy.Allows(sessionActions(f.actionsForUser(u)), policy.ActionAdmin) {
 		return false
 	}
 	return len(f.adminHolders()) == 1
@@ -162,7 +239,7 @@ func (f *fakeAuth) CreateRole(_ context.Context, _ audit.By, c store.RoleCreate)
 	return role, nil
 }
 
-func (f *fakeAuth) UpdateRole(_ context.Context, _ audit.By, name, description string, actions []string) (store.Role, error) {
+func (f *fakeAuth) UpdateRole(_ context.Context, _ audit.By, name, description string, actions []string, allowLastAdmin bool) (store.Role, error) {
 	role, ok := f.roles[name]
 	if !ok {
 		return store.Role{}, store.ErrNotFound
@@ -174,9 +251,15 @@ func (f *fakeAuth) UpdateRole(_ context.Context, _ audit.By, name, description s
 	if err != nil {
 		return store.Role{}, err
 	}
+	before := len(f.adminHolders())
+	old := role
 	role.Description = description
 	role.Actions = store.ActionNames(set)
 	f.roles[name] = role
+	if !allowLastAdmin && before > 0 && len(f.adminHolders()) == 0 {
+		f.roles[name] = old
+		return store.Role{}, store.ErrLastAdmin
+	}
 	return role, nil
 }
 
@@ -235,8 +318,10 @@ func (f *fakeAuth) RevokeUserRole(_ context.Context, _ audit.By, username, role 
 	}
 	// Like the real store, the guard answers whether the user would stop
 	// holding the admin action while they are its only enabled holder.
-	held := policy.Allows(sessionActions(f.actionsFor(u.Roles)), policy.ActionAdmin)
-	keeps := policy.Allows(sessionActions(f.actionsFor(set)), policy.ActionAdmin)
+	held := policy.Allows(sessionActions(f.actionsForUser(u)), policy.ActionAdmin)
+	after := u
+	after.Roles = set
+	keeps := policy.Allows(sessionActions(f.actionsForUser(after)), policy.ActionAdmin)
 	if held && !keeps && !allowLastAdmin && len(f.adminHolders()) == 1 {
 		return store.ErrLastAdmin
 	}
@@ -251,7 +336,10 @@ func (f *fakeAuth) ListGroups(context.Context) ([]store.Group, error) {
 		out = append(out, g)
 	}
 	slices.SortFunc(out, func(a, b store.Group) int {
-		return strings.Compare(a.Name, b.Name)
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Source, b.Source)
 	})
 	return out, nil
 }
@@ -260,24 +348,33 @@ func (f *fakeAuth) CreateGroup(_ context.Context, _ audit.By, name string) (stor
 	if !store.ValidRoleName(name) {
 		return store.Group{}, fmt.Errorf("group %q: %w", name, store.ErrInvalidRoleName)
 	}
-	if _, ok := f.groups[name]; ok {
+	key := "local/" + name
+	if _, ok := f.groups[key]; ok {
 		return store.Group{}, fmt.Errorf("group %q: already recorded", name)
 	}
 	g := store.Group{Name: name, Source: "local"}
-	f.groups[name] = g
+	f.groups[key] = g
 	return g, nil
 }
 
-func (f *fakeAuth) DeleteGroup(_ context.Context, _ audit.By, name string) error {
-	if _, ok := f.groups[name]; !ok {
+func (f *fakeAuth) DeleteGroup(_ context.Context, _ audit.By, source, name string, allowLastAdmin bool) error {
+	key := source + "/" + name
+	g, ok := f.groups[key]
+	if !ok {
 		return store.ErrNotFound
 	}
-	delete(f.groups, name)
+	before := len(f.adminHolders())
+	delete(f.groups, key)
+	if !allowLastAdmin && before > 0 && len(f.adminHolders()) == 0 {
+		f.groups[key] = g
+		return store.ErrLastAdmin
+	}
 	return nil
 }
 
-func (f *fakeAuth) GrantGroupRole(_ context.Context, _ audit.By, group, role string) error {
-	g, ok := f.groups[group]
+func (f *fakeAuth) GrantGroupRole(_ context.Context, _ audit.By, source, name, role string) error {
+	key := source + "/" + name
+	g, ok := f.groups[key]
 	if !ok {
 		return store.ErrNotFound
 	}
@@ -285,15 +382,16 @@ func (f *fakeAuth) GrantGroupRole(_ context.Context, _ audit.By, group, role str
 		return store.ErrNotFound
 	}
 	if slices.Contains(g.Roles, role) {
-		return fmt.Errorf("group %q already maps role %q", group, role)
+		return fmt.Errorf("group %q already maps role %q", name, role)
 	}
 	g.Roles = append(g.Roles, role)
-	f.groups[group] = g
+	f.groups[key] = g
 	return nil
 }
 
-func (f *fakeAuth) RevokeGroupRole(_ context.Context, _ audit.By, group, role string) error {
-	g, ok := f.groups[group]
+func (f *fakeAuth) RevokeGroupRole(_ context.Context, _ audit.By, source, name, role string, allowLastAdmin bool) error {
+	key := source + "/" + name
+	g, ok := f.groups[key]
 	if !ok {
 		return store.ErrNotFound
 	}
@@ -304,10 +402,16 @@ func (f *fakeAuth) RevokeGroupRole(_ context.Context, _ audit.By, group, role st
 		}
 	}
 	if len(set) == len(g.Roles) {
-		return fmt.Errorf("group %q doesn't map role %q", group, role)
+		return fmt.Errorf("group %q doesn't map role %q", name, role)
 	}
+	before := len(f.adminHolders())
+	old := g
 	g.Roles = set
-	f.groups[group] = g
+	f.groups[key] = g
+	if !allowLastAdmin && before > 0 && len(f.adminHolders()) == 0 {
+		f.groups[key] = old
+		return store.ErrLastAdmin
+	}
 	return nil
 }
 
@@ -647,7 +751,7 @@ func TestAdminGroupFlow(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("create group: status = %d, want 303 (body: %s)", rec.Code, rec.Body.String())
 	}
-	if _, ok := f.groups["nocs"]; !ok {
+	if _, ok := f.groups["local/nocs"]; !ok {
 		t.Fatal("group nocs wasn't recorded")
 	}
 
@@ -656,25 +760,95 @@ func TestAdminGroupFlow(t *testing.T) {
 		t.Fatalf("duplicate group: status = %d, want 400", rec.Code)
 	}
 
-	rec = postForm(t, s, "/admin/groups/nocs/roles/grant", cookie, url.Values{"role": {"viewer"}})
+	rec = postForm(t, s, "/admin/groups/local/nocs/roles/grant", cookie, url.Values{"role": {"viewer"}})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("map role: status = %d, want 303", rec.Code)
 	}
-	if !slices.Contains(f.groups["nocs"].Roles, "viewer") {
-		t.Errorf("group roles = %v, want viewer mapped", f.groups["nocs"].Roles)
+	if !slices.Contains(f.groups["local/nocs"].Roles, "viewer") {
+		t.Errorf("group roles = %v, want viewer mapped", f.groups["local/nocs"].Roles)
 	}
 
-	rec = postForm(t, s, "/admin/groups/nocs/roles/revoke", cookie, url.Values{"role": {"viewer"}})
+	rec = postForm(t, s, "/admin/groups/local/nocs/roles/revoke", cookie, url.Values{"role": {"viewer"}})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("unmap role: status = %d, want 303", rec.Code)
 	}
 
-	rec = postForm(t, s, "/admin/groups/nocs/delete", cookie, url.Values{})
+	rec = postForm(t, s, "/admin/groups/local/nocs/delete", cookie, url.Values{})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("delete group: status = %d, want 303", rec.Code)
 	}
-	if _, ok := f.groups["nocs"]; ok {
+	if _, ok := f.groups["local/nocs"]; ok {
 		t.Error("group nocs is still recorded")
+	}
+}
+
+// TestAdminShowsOIDCUsersAndGroups checks that the admin pages show an
+// OpenID Connect account's email and groups, and address OIDC groups by
+// source and name so a local group of the same name stays separate.
+func TestAdminShowsOIDCUsersAndGroups(t *testing.T) {
+	t.Parallel()
+
+	s, f := adminTestServer(t)
+	cookie := signinAs(t, s, "admin")
+	f.users["alice"] = store.User{
+		ID: 10, Username: "alice", Kind: "oidc",
+		OIDCIssuer: "https://idp.example.com", OIDCSubject: "sub-1",
+		Email: "alice@example.com", DisplayName: "Alice", Groups: []string{"netops"},
+	}
+	f.groups["oidc/netops"] = store.Group{Name: "netops", Source: "oidc"}
+
+	rec := getAs(t, s, "/admin/users", cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/users: status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"alice", "oidc", "alice@example.com", "netops"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("users page missing %q", want)
+		}
+	}
+
+	rec = getAs(t, s, "/admin/groups", cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/groups: status = %d, want 200", rec.Code)
+	}
+	body = rec.Body.String()
+	for _, want := range []string{
+		"netops", "oidc",
+		"/admin/groups/oidc/netops/roles/grant",
+		"/admin/groups/oidc/netops/delete",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("groups page missing %q", want)
+		}
+	}
+
+	rec = postForm(t, s, "/admin/groups/oidc/netops/roles/grant", cookie, url.Values{"role": {"viewer"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("map role to the OIDC group: status = %d, want 303 (body: %s)", rec.Code, rec.Body.String())
+	}
+	if !slices.Contains(f.groups["oidc/netops"].Roles, "viewer") {
+		t.Errorf("OIDC group roles = %v, want viewer mapped", f.groups["oidc/netops"].Roles)
+	}
+
+	// A local group of the same name is a separate group.
+	rec = postForm(t, s, "/admin/groups", cookie, url.Values{"name": {"netops"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("create local group netops: status = %d, want 303 (body: %s)", rec.Code, rec.Body.String())
+	}
+	if _, ok := f.groups["local/netops"]; !ok {
+		t.Error("the local group netops was not recorded")
+	}
+
+	rec = postForm(t, s, "/admin/groups/oidc/netops/delete", cookie, url.Values{})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("delete the OIDC group: status = %d, want 303 (body: %s)", rec.Code, rec.Body.String())
+	}
+	if _, ok := f.groups["oidc/netops"]; ok {
+		t.Error("the OIDC group is still recorded")
+	}
+	if _, ok := f.groups["local/netops"]; !ok {
+		t.Error("deleting the OIDC group removed the local group")
 	}
 }
 

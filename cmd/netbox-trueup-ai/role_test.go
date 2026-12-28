@@ -210,6 +210,42 @@ func TestRoleCommands(t *testing.T) {
 	}
 }
 
+// TestRoleUpdateLastAdminGuard checks that removing the admin action from a
+// role that is the last enabled administrator's only source of it is refused
+// while local accounts are on, and allowed once another administrator exists.
+func TestRoleUpdateLastAdminGuard(t *testing.T) {
+	t.Parallel()
+	env := userEnv(t)
+
+	if r := runCLIApp(t, nil, pipe(userPassword), env, "user", "create", "alice", "--admin"); r.code != exitOK {
+		t.Fatalf("user create alice --admin: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+	if r := runCLI(t, nil, env, "role", "create", "onlyadmin", "--action", "admin"); r.code != exitOK {
+		t.Fatalf("role create onlyadmin: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+	if r := runCLI(t, nil, env, "user", "grant", "alice", "onlyadmin"); r.code != exitOK {
+		t.Fatalf("user grant alice onlyadmin: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+	if r := runCLI(t, nil, env, "user", "revoke", "alice", "administrator"); r.code != exitOK {
+		t.Fatalf("user revoke alice administrator: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+
+	// Alice is now the only enabled administrator, through onlyadmin.
+	if r := runCLI(t, nil, env, "role", "update", "onlyadmin", "--action", "view"); r.code != exitFailure ||
+		!strings.Contains(r.stderr, "last enabled administrator") {
+		t.Errorf("role update removing the last admin's only admin action: exit code %d, stderr %q; want %d and the guard",
+			r.code, r.stderr, exitFailure)
+	}
+
+	// With another administrator, the update is allowed.
+	if r := runCLIApp(t, nil, pipe(userPassword), env, "user", "create", "bob", "--admin"); r.code != exitOK {
+		t.Fatalf("user create bob --admin: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+	if r := runCLI(t, nil, env, "role", "update", "onlyadmin", "--action", "view"); r.code != exitOK {
+		t.Errorf("role update with another administrator: exit code %d\nstderr: %s", r.code, r.stderr)
+	}
+}
+
 // TestRoleCommandUsage checks the shared usage rules of the new commands.
 func TestRoleCommandUsage(t *testing.T) {
 	t.Parallel()

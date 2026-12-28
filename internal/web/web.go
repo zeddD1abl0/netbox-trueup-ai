@@ -23,6 +23,7 @@ import (
 
 	"github.com/a-h/templ"
 
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/auth"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/policy"
 )
@@ -69,6 +70,9 @@ type Config struct {
 	// sessions: local accounts and session cookies exist only when it is
 	// set (docs/adr/0047-sessions-and-openid-connect-library.md).
 	Auth Auth
+	// OIDC, if set, is the OpenID Connect client: the SSO button and the
+	// /auth/oidc routes exist only when it is set.
+	OIDC *auth.OIDC
 	// Session are the session settings (auth.session.*): the idle and
 	// absolute timeouts and the cookie name.
 	Session config.AuthSession
@@ -105,6 +109,9 @@ type Server struct {
 
 // New builds the web server from cfg.
 func New(cfg Config) (*Server, error) {
+	if cfg.OIDC != nil && cfg.Auth == nil {
+		return nil, fmt.Errorf("OpenID Connect needs Auth")
+	}
 	if cfg.Theme == "" {
 		cfg.Theme = config.ThemeNetBox
 	}

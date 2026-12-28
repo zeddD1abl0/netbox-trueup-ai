@@ -110,7 +110,17 @@ func TestEveryEnvironmentVariableSetsItsSetting(t *testing.T) {
 		"auth.session.absolute_timeout": {env: []string{"TRUEUP_AUTH_SESSION_ABSOLUTE_TIMEOUT=24h"}},
 		"auth.session.cookie_name":      {env: []string{"TRUEUP_AUTH_SESSION_COOKIE_NAME=trueup_session"}},
 		"auth.password.min_length":      {env: []string{"TRUEUP_AUTH_PASSWORD_MIN_LENGTH=16"}},
-		"sources":                       {env: []string{`TRUEUP_SOURCES=[{"name":"lib","kind":"git","url":"https://example.com/lib.git","format":"devicetype-library"}]`}},
+		"auth.oidc.enabled":             {env: []string{"TRUEUP_AUTH_OIDC_ENABLED=false"}},
+		"auth.oidc.issuer":              {env: []string{"TRUEUP_AUTH_OIDC_ISSUER=https://idp.example.com"}},
+		"auth.oidc.client_id":           {env: []string{"TRUEUP_AUTH_OIDC_CLIENT_ID=trueup"}},
+		"auth.oidc.client_secret":       {env: []string{"TRUEUP_AUTH_OIDC_CLIENT_SECRET=example"}},
+		"auth.oidc.scopes":              {env: []string{"TRUEUP_AUTH_OIDC_SCOPES=openid,profile,email"}},
+		"auth.oidc.groups_claim":        {env: []string{"TRUEUP_AUTH_OIDC_GROUPS_CLAIM=groups"}},
+		"auth.oidc.redirect_url": {
+			env:  []string{"TRUEUP_AUTH_OIDC_REDIRECT_URL=https://trueup.example.com/auth/oidc/callback", "TRUEUP_WEB_BASE_URL=https://trueup.example.com"},
+			also: []string{"web.base_url"},
+		},
+		"sources": {env: []string{`TRUEUP_SOURCES=[{"name":"lib","kind":"git","url":"https://example.com/lib.git","format":"devicetype-library"}]`}},
 	}
 	for _, s := range settings {
 		t.Run(s.key, func(t *testing.T) {
@@ -176,11 +186,12 @@ func TestRegisterFlags(t *testing.T) {
 	fs.VisitAll(func(f *pflag.Flag) { names = append(names, f.Name) })
 	got := strings.Join(names, " ")
 	// pflag lists flags sorted. Secrets have only their _file flag.
-	want := "auth-local-enabled auth-password-min-length auth-session-absolute-timeout auth-session-cookie-name " +
-		"auth-session-idle-timeout config data-dir database-url-file log-format log-level netbox-branching netbox-ca-bundle " +
-		"netbox-manage-branches netbox-max-requests netbox-max-response-size netbox-protect-main netbox-retries netbox-timeout " +
-		"netbox-token-file netbox-url web-base-url web-idle-timeout web-listen web-max-request-size web-read-timeout web-theme " +
-		"web-tls-cert-file web-tls-client-ca-file web-tls-enabled web-tls-key-file web-tls-min-version web-trusted-proxies web-write-timeout"
+	want := "auth-local-enabled auth-oidc-client-id auth-oidc-client-secret-file auth-oidc-enabled auth-oidc-groups-claim " +
+		"auth-oidc-issuer auth-oidc-redirect-url auth-oidc-scopes auth-password-min-length auth-session-absolute-timeout " +
+		"auth-session-cookie-name auth-session-idle-timeout config data-dir database-url-file log-format log-level netbox-branching " +
+		"netbox-ca-bundle netbox-manage-branches netbox-max-requests netbox-max-response-size netbox-protect-main netbox-retries " +
+		"netbox-timeout netbox-token-file netbox-url web-base-url web-idle-timeout web-listen web-max-request-size web-read-timeout " +
+		"web-theme web-tls-cert-file web-tls-client-ca-file web-tls-enabled web-tls-key-file web-tls-min-version web-trusted-proxies web-write-timeout"
 	if got != want {
 		t.Errorf("flags = %q, want %q", got, want)
 	}
