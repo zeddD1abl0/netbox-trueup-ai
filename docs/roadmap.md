@@ -333,9 +333,10 @@ Steps not connected in the graph can run in parallel. Each step updates the docs
   - Users and Roles page: users (local and external), status, roles and last sign-in; create a local user when local sign-in is enabled; disable and delete users; roles list and editor; group mappings; SCIM providers and tokens.
   - ADR 0049 (to be written): custom roles and permissions.
 
-- **32. `feat(auth): sign in with OpenID Connect`.**
+- **32. `feat(auth): sign in with OpenID Connect`.** Done in #73.
   - `auth.oidc.*` settings; authorization code flow with PKCE, state and nonce, ID token signature, issuer, audience, expiry and nonce checks; group claims mapped to built-in and custom roles; just-in-time provisioning; local fallback; audit.
-  - Tests with a fake OIDC provider.
+  - Migration 00014 adds OIDC identity columns on `users`, widens `groups.source` to `oidc` and adds `user_groups`; the last-administrator guard follows group mappings through revokes, group changes and role updates.
+  - Tests with a fake OIDC provider in `internal/auth/oidctest`; 45 mutations, all killed.
 
 - **33. `feat(auth): sign in with SAML`.**
   - Spike and ADR 0052 (to be written): compare maintained SAML libraries, check XML signature wrapping defenses, replay protection and test support.
