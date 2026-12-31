@@ -29,9 +29,10 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusNotFound, "Page not found")
 		return
 	}
-	next := r.URL.Query().Get("next")
-	if !isLocalURL(next, s.basePath) {
-		next = s.basePath + "/"
+	rawNext := r.URL.Query().Get("next")
+	next := s.basePath + "/"
+	if isLocalURL(rawNext, s.basePath) {
+		next = rawNext
 	}
 	if _, ok := identityFrom(r.Context()); ok {
 		//nolint:gosec // G710: isLocalURL keeps the target a local path under the base path
@@ -144,9 +145,10 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, r, token)
-	next := st.Next
-	if !isLocalURL(next, s.basePath) {
-		next = s.basePath + "/"
+	rawNext := st.Next
+	next := s.basePath + "/"
+	if isLocalURL(rawNext, s.basePath) {
+		next = rawNext
 	}
 	http.Redirect(w, r, s.safeNext(next), http.StatusSeeOther)
 }

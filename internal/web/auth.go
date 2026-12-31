@@ -310,9 +310,10 @@ func (s *Server) handleSignin(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet, http.MethodHead:
 		// A signed-in person has nothing to sign in as.
 		if _, ok := identityFrom(r.Context()); ok {
-			next := r.URL.Query().Get("next")
-			if !isLocalURL(next, s.basePath) {
-				next = s.basePath + "/"
+			rawNext := r.URL.Query().Get("next")
+			next := s.basePath + "/"
+			if isLocalURL(rawNext, s.basePath) {
+				next = rawNext
 			}
 			//nolint:gosec // G710: isLocalURL keeps the target a local path under the base path
 			http.Redirect(w, r, s.safeNext(next), http.StatusSeeOther)
@@ -333,9 +334,10 @@ func (s *Server) handleSignin(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPost:
 		if _, ok := identityFrom(r.Context()); ok {
-			next := r.PostFormValue("next")
-			if !isLocalURL(next, s.basePath) {
-				next = s.basePath + "/"
+			rawNext := r.PostFormValue("next")
+			next := s.basePath + "/"
+			if isLocalURL(rawNext, s.basePath) {
+				next = rawNext
 			}
 			//nolint:gosec // G710: isLocalURL keeps the target a local path under the base path
 			http.Redirect(w, r, s.safeNext(next), http.StatusSeeOther)
@@ -520,9 +522,10 @@ func (s *Server) signinSubmit(w http.ResponseWriter, r *http.Request, username s
 		return
 	}
 	s.setSessionCookie(w, r, token)
-	next := r.PostForm.Get("next")
-	if !isLocalURL(next, s.basePath) {
-		next = s.basePath + "/"
+	rawNext := r.PostForm.Get("next")
+	next := s.basePath + "/"
+	if isLocalURL(rawNext, s.basePath) {
+		next = rawNext
 	}
 	//nolint:gosec // G710: isLocalURL keeps the target a local path under the base path
 	http.Redirect(w, r, s.safeNext(next), http.StatusSeeOther)
