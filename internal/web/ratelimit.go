@@ -21,6 +21,10 @@ var defaultLimits = map[string]Limit{
 	// (docs/handoff/state/step30/decisions.md §7).
 	"signin_ip":   {Rate: 10.0 / 60.0, Burst: 10},
 	"signin_user": {Rate: 5.0 / (15.0 * 60.0), Burst: 5},
+	// Ten OpenID Connect sign-in starts and callbacks a minute per client
+	// address.
+	"oidc_start":    {Rate: 10.0 / 60.0, Burst: 10},
+	"oidc_callback": {Rate: 10.0 / 60.0, Burst: 10},
 }
 
 // Limiter is an in-process token-bucket rate limiter keyed by route and

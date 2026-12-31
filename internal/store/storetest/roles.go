@@ -96,13 +96,13 @@ func testRoles(t *testing.T, s store.Store) {
 
 	// A built-in role can be neither changed nor deleted; an unknown
 	// one is neither updatable nor deletable.
-	if _, err := s.UpdateRole(t.Context(), By, "viewer", "different", []string{"view"}); !errors.Is(err, store.ErrSystemRole) {
+	if _, err := s.UpdateRole(t.Context(), By, "viewer", "different", []string{"view"}, false); !errors.Is(err, store.ErrSystemRole) {
 		t.Errorf("UpdateRole of a built-in = %v; want an error wrapping ErrSystemRole", err)
 	}
 	if err := s.DeleteRole(t.Context(), By, "administrator"); !errors.Is(err, store.ErrSystemRole) {
 		t.Errorf("DeleteRole of a built-in = %v; want an error wrapping ErrSystemRole", err)
 	}
-	if _, err := s.UpdateRole(t.Context(), By, "nothere", "", nil); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.UpdateRole(t.Context(), By, "nothere", "", nil, false); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("UpdateRole of an unknown role = %v; want an error wrapping ErrNotFound", err)
 	}
 	if err := s.DeleteRole(t.Context(), By, "nothere"); !errors.Is(err, store.ErrNotFound) {
@@ -110,7 +110,7 @@ func testRoles(t *testing.T, s store.Store) {
 	}
 
 	// Updating replaces the whole action set, and re-reads the role.
-	updated, err := s.UpdateRole(t.Context(), By, "netops", "still network", []string{"plan", "apply"})
+	updated, err := s.UpdateRole(t.Context(), By, "netops", "still network", []string{"plan", "apply"}, false)
 	if err != nil {
 		t.Fatalf("UpdateRole netops: %v", err)
 	}
@@ -125,10 +125,10 @@ func testRoles(t *testing.T, s store.Store) {
 	}
 	// An unknown action is refused, and empties are allowed: a role
 	// with no actions grants nothing until it gains some.
-	if _, err := s.UpdateRole(t.Context(), By, "netops", "still network", []string{"wizard"}); !errors.Is(err, store.ErrInvalidAction) {
+	if _, err := s.UpdateRole(t.Context(), By, "netops", "still network", []string{"wizard"}, false); !errors.Is(err, store.ErrInvalidAction) {
 		t.Errorf("UpdateRole with an unknown action = %v; want an error wrapping ErrInvalidAction", err)
 	}
-	if _, err := s.UpdateRole(t.Context(), By, "netops", "no actions", nil); err != nil {
+	if _, err := s.UpdateRole(t.Context(), By, "netops", "no actions", nil, false); err != nil {
 		t.Fatalf("UpdateRole netops to no actions: %v", err)
 	}
 	roles, err = s.ListRoles(t.Context())
@@ -385,19 +385,19 @@ func testGroups(t *testing.T, s store.Store) {
 	}
 
 	// Mappings need a recorded group and role, and one mapping each.
-	if err := s.GrantGroupRole(t.Context(), By, "nothere", "viewer"); !errors.Is(err, store.ErrNotFound) {
+	if err := s.GrantGroupRole(t.Context(), By, "local", "nothere", "viewer"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("GrantGroupRole to an unknown group = %v; want an error wrapping ErrNotFound", err)
 	}
-	if err := s.GrantGroupRole(t.Context(), By, "netops", "nothere"); !errors.Is(err, store.ErrNotFound) {
+	if err := s.GrantGroupRole(t.Context(), By, "local", "netops", "nothere"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("GrantGroupRole of an unknown role = %v; want an error wrapping ErrNotFound", err)
 	}
-	if err := s.GrantGroupRole(t.Context(), By, "netops", "viewer"); err != nil {
+	if err := s.GrantGroupRole(t.Context(), By, "local", "netops", "viewer"); err != nil {
 		t.Fatalf("GrantGroupRole netops viewer: %v", err)
 	}
-	if err := s.GrantGroupRole(t.Context(), By, "netops", "viewer"); err == nil || !strings.Contains(err.Error(), "already maps") {
+	if err := s.GrantGroupRole(t.Context(), By, "local", "netops", "viewer"); err == nil || !strings.Contains(err.Error(), "already maps") {
 		t.Errorf("GrantGroupRole twice = %v; want an error saying the mapping is recorded", err)
 	}
-	if err := s.GrantGroupRole(t.Context(), By, "netops", "netrole"); err != nil {
+	if err := s.GrantGroupRole(t.Context(), By, "local", "netops", "netrole"); err != nil {
 		t.Fatal(err)
 	}
 	groups, err := s.ListGroups(t.Context())
@@ -414,22 +414,22 @@ func testGroups(t *testing.T, s store.Store) {
 	if err := s.DeleteRole(t.Context(), By, "netrole"); !errors.Is(err, store.ErrRoleInUse) {
 		t.Errorf("DeleteRole of a mapped role = %v; want an error wrapping ErrRoleInUse", err)
 	}
-	if err := s.RevokeGroupRole(t.Context(), By, "netops", "approver"); !errors.Is(err, store.ErrNotFound) {
+	if err := s.RevokeGroupRole(t.Context(), By, "local", "netops", "approver", false); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RevokeGroupRole of an unmapped role = %v; want an error wrapping ErrNotFound", err)
 	}
-	if err := s.RevokeGroupRole(t.Context(), By, "nothere", "viewer"); !errors.Is(err, store.ErrNotFound) {
+	if err := s.RevokeGroupRole(t.Context(), By, "local", "nothere", "viewer", false); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RevokeGroupRole of an unknown group = %v; want an error wrapping ErrNotFound", err)
 	}
-	if err := s.RevokeGroupRole(t.Context(), By, "netops", "viewer"); err != nil {
+	if err := s.RevokeGroupRole(t.Context(), By, "local", "netops", "viewer", false); err != nil {
 		t.Fatalf("RevokeGroupRole netops viewer: %v", err)
 	}
-	if err := s.DeleteGroup(t.Context(), By, "netops"); err != nil {
+	if err := s.DeleteGroup(t.Context(), By, "local", "netops", false); err != nil {
 		t.Fatalf("DeleteGroup netops: %v", err)
 	}
 	if groups, err := s.ListGroups(t.Context()); err != nil || len(groups) != 0 {
 		t.Errorf("ListGroups after deleting the group = %v, %v; want none", groups, err)
 	}
-	if err := s.DeleteGroup(t.Context(), By, "netops"); !errors.Is(err, store.ErrNotFound) {
+	if err := s.DeleteGroup(t.Context(), By, "local", "netops", false); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("DeleteGroup again = %v; want an error wrapping ErrNotFound", err)
 	}
 	// The role is deletable once nothing names it.
@@ -449,7 +449,7 @@ func testGroups(t *testing.T, s store.Store) {
 	checkEvents(t, listEvents(t, s, audit.Filter{Actions: []audit.Action{
 		audit.GroupAdded, audit.GroupRemoved, audit.GroupRoleGranted, audit.GroupRoleRevoked,
 	}}).Events, from, time.Now(),
-		groupEvent(audit.GroupAdded, `{}`),
+		groupEvent(audit.GroupAdded, `{"source":"local"}`),
 		groupEvent(audit.GroupRoleGranted, `{"role":"viewer"}`),
 		groupEvent(audit.GroupRoleGranted, `{"role":"netrole"}`),
 		groupEvent(audit.GroupRoleRevoked, `{"role":"viewer"}`),

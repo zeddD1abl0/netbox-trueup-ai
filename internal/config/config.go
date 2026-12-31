@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"time"
 )
 
@@ -27,10 +28,42 @@ type Settings struct {
 type Auth struct {
 	// Local is the built-in account store in TrueUp's database.
 	Local AuthLocal
+	// OIDC configures OpenID Connect sign-in
+	// (docs/adr/0046-sign-in-methods-and-proxy-authentication.md).
+	OIDC AuthOIDC
 	// Session configures web sessions.
 	Session AuthSession
 	// Password configures what a local account's password must satisfy.
 	Password AuthPassword
+}
+
+// AuthOIDC configures OpenID Connect sign-in
+// (docs/adr/0046-sign-in-methods-and-proxy-authentication.md).
+type AuthOIDC struct {
+	// Enabled lets people sign in with an OpenID Connect provider.
+	Enabled bool
+	// Issuer is the provider's issuer URL, which its discovery document
+	// and ID tokens must name.
+	Issuer string
+	// ClientID and ClientSecret identify TrueUp to the provider.
+	ClientID     string
+	ClientSecret Secret
+	// Scopes are the scopes requested; they must include openid.
+	Scopes []string
+	// GroupsClaim is the ID token claim that lists the user's groups.
+	GroupsClaim string
+	// RedirectURL is the callback URL registered with the provider, or ""
+	// for web.base_url plus /auth/oidc/callback.
+	RedirectURL string
+}
+
+// RedirectURLFor returns the callback URL to register with the provider:
+// RedirectURL when set, otherwise baseURL plus /auth/oidc/callback.
+func (o AuthOIDC) RedirectURLFor(baseURL string) string {
+	if o.RedirectURL != "" {
+		return o.RedirectURL
+	}
+	return strings.TrimRight(baseURL, "/") + "/auth/oidc/callback"
 }
 
 // AuthLocal configures TrueUp's built-in accounts.

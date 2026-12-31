@@ -213,7 +213,13 @@ func defaultsLayer() *layer {
 	l := newLayer(OriginDefault)
 	for _, s := range settings {
 		if s.def != "" {
-			l.values[s.key] = value{v: s.def}
+			var v any = s.def
+			if s.kind == kindList {
+				// A list's default is written comma-separated, as the
+				// environment and flags give it.
+				v = strings.Split(s.def, ",")
+			}
+			l.values[s.key] = value{v: v}
 		}
 	}
 	return l

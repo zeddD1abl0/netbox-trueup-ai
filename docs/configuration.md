@@ -118,13 +118,20 @@ A setting's environment variable is `TRUEUP_` followed by its key in upper case,
 | `auth.session.absolute_timeout` | `TRUEUP_AUTH_SESSION_ABSOLUTE_TIMEOUT` | `--auth-session-absolute-timeout` | `168h` | How long a web session lives however active it is, from `1h` to `30d`. Signing in again starts a new one. |
 | `auth.session.cookie_name` | `TRUEUP_AUTH_SESSION_COOKIE_NAME` | `--auth-session-cookie-name` | `trueup_session` | The name of the session cookie: an HTTP token of at most 64 characters, and not `trueup_theme`, which the theme switcher uses. |
 | `auth.password.min_length` | `TRUEUP_AUTH_PASSWORD_MIN_LENGTH` | `--auth-password-min-length` | `12` | The fewest characters a local account's password may have, from 8 to 128, counted in characters. |
+| `auth.oidc.enabled` | `TRUEUP_AUTH_OIDC_ENABLED` | `--auth-oidc-enabled` | `false` | Whether people can sign in with an OpenID Connect provider. Given alone, true. Requires `auth.oidc.issuer`, `auth.oidc.client_id`, `auth.oidc.client_secret` and `web.base_url`. See [Authentication](#authentication). |
+| `auth.oidc.issuer` | `TRUEUP_AUTH_OIDC_ISSUER` | `--auth-oidc-issuer` | not set | The provider's issuer URL, such as `https://idp.example.com`: an absolute `https` URL (or `http` on this machine, with a warning), with no user name, query or fragment. It must match the provider's `iss` claim exactly. |
+| `auth.oidc.client_id` | `TRUEUP_AUTH_OIDC_CLIENT_ID` | `--auth-oidc-client-id` | not set | The client ID TrueUp is registered as with the provider. |
+| `auth.oidc.client_secret` | `TRUEUP_AUTH_OIDC_CLIENT_SECRET` | `--auth-oidc-client-secret-file` | not set | The client secret, as a secret: never displayed, and given to the flag only through its `_file` companion. |
+| `auth.oidc.scopes` | `TRUEUP_AUTH_OIDC_SCOPES` | `--auth-oidc-scopes` | `openid profile email` | The scopes to request: a YAML list in the config file, comma-separated in the environment and flag. Must include `openid`. |
+| `auth.oidc.groups_claim` | `TRUEUP_AUTH_OIDC_GROUPS_CLAIM` | `--auth-oidc-groups-claim` | `groups` | The ID token claim that lists the user's groups, as a JSON array of strings or a single string. |
+| `auth.oidc.redirect_url` | `TRUEUP_AUTH_OIDC_REDIRECT_URL` | `--auth-oidc-redirect-url` | not set | The callback URL registered with the provider. When unset, `web.base_url` plus `/auth/oidc/callback`. When set, it must be on the same scheme and host as `web.base_url` and have the path `<base path>/auth/oidc/callback`. |
 | `sources` | `TRUEUP_SOURCES`, as JSON | none | none | The sources to read definitions from. See below. |
 
 ### Web UI
 
 `netbox-trueup-ai serve` serves the web UI on `web.listen`. `web.listen`, the three timeouts, `web.max_request_size` and `web.tls.*` are process settings: they can only be declared, and changing them needs a restart. `web.base_url`, `web.theme` and `web.trusted_proxies` are runtime settings in step 36; until then they are declared settings too.
 
-- **`web.base_url`** is the URL people reach the UI at. Redirects use it, never the `Host` header; HSTS, `Secure` cookies and the Content Security Policy's `upgrade-insecure-requests` follow it and the resolved request scheme; and OIDC and SAML callbacks will be built from it. It is required when OIDC or SAML is configured. An optional path prefix, such as `https://example.com/trueup`, mounts every route under that path. When it isn't set, redirects are relative, and HSTS and `Secure` cookies follow the resolved scheme: `https` when the connection is TLS or a trusted proxy sends `X-Forwarded-Proto: https`.
+- **`web.base_url`** is the URL people reach the UI at. Redirects use it, never the `Host` header; HSTS, `Secure` cookies and the Content Security Policy's `upgrade-insecure-requests` follow it and the resolved request scheme; and OIDC callbacks are built from it, as SAML's will be. It is required when OIDC or SAML is configured. An optional path prefix, such as `https://example.com/trueup`, mounts every route under that path. When it isn't set, redirects are relative, and HSTS and `Secure` cookies follow the resolved scheme: `https` when the connection is TLS or a trusted proxy sends `X-Forwarded-Proto: https`.
 - **`web.theme`** is the default theme for people without a preference. The three built-in themes are `netbox` (the default, Style A's light content with a dark sidebar), `light` and `dark`. A signed-in user's preference (step 30) and the `trueup_theme` cookie override it; the sidebar's theme switcher sets the cookie.
 - **HTTPS and mTLS.** By default `serve` listens with plain HTTP on `web.listen` for an upstream reverse proxy. With `web.tls.enabled`, it listens with HTTPS directly, using `web.tls.cert_file` and `web.tls.key_file`; `web.tls.min_version` sets the lowest TLS version (`1.2` by default, or `1.3`). With `web.tls.client_ca_file`, clients must present a certificate signed by one of the CAs in that file (mTLS), which suits a proxy authenticating to TrueUp. Certificates, keys and the client CA are read and checked when settings load, so a bad file is a configuration error (exit 3); rotating them needs a restart. There is no way to turn off certificate verification.
 - **Trusted proxies.** `web.trusted_proxies` lists the CIDRs of reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted. Headers from any other address are ignored. `X-Forwarded-For` is walked from right to left, skipping trusted addresses; the first untrusted address is the client, or the leftmost if all are trusted. A malformed header is ignored and the connection's address is used. `X-Forwarded-Proto` is trusted only from a trusted proxy, and only `http` or `https` is accepted. `X-Forwarded-Host`, `Forwarded` and `X-Real-IP` are never trusted; redirects use `web.base_url` or relative paths. The resolved client address is used for logging, rate limiting and, from step 30, audit events.
@@ -183,13 +190,14 @@ A file is read when an `include` pattern matches it, or `include` isn't set, and
 
 ## Authentication
 
-TrueUp's web UI requires signing in. Today the only method is local accounts, kept in TrueUp's database; OpenID Connect and the rest arrive in later steps ([ADR 0046](adr/0046-sign-in-methods-and-proxy-authentication.md), [ADR 0047](adr/0047-sessions-and-openid-connect-library.md)).
+TrueUp's web UI requires signing in. Local accounts and OpenID Connect are supported; SAML, proxy authentication and SCIM arrive in later steps ([ADR 0046](adr/0046-sign-in-methods-and-proxy-authentication.md), [ADR 0047](adr/0047-sessions-and-openid-connect-library.md)).
 
-- **Local accounts.** `auth.local.enabled` defaults to true. While it is false, local sign-in is off and `serve` refuses to start (exit 3) until another method is configured — in time, turning local accounts off is how a deployment that signs in elsewhere closes the local path. `user create` and `user passwd` also refuse while it is off. The first account is made with `user create --admin`; see [usage](usage.md#managing-users).
+- **OpenID Connect.** `auth.oidc.enabled` turns on sign-in with an OpenID Connect provider, using the authorization code flow with PKCE (S256), `state` and `nonce`, and ID token checks for signature, issuer, audience, expiry and nonce. Discovery runs on the first sign-in attempt and is cached; `serve` doesn't contact the provider at startup, so a brief provider outage doesn't stop TrueUp. The state, nonce and PKCE verifier travel in a short-lived HMAC-signed cookie (`trueup_oidc_state`, ten minutes), so a restart or another replica invalidates a flow in flight. The first successful sign-in provisions an account with no roles, deriving its username from `preferred_username`, the email's local part or the subject, with a suffix on collision; a local account of the same name is never taken over. Group names from `auth.oidc.groups_claim` are recorded as groups with source `oidc`, and the roles mapped to those groups on the Groups page grant actions; nothing is granted by default, and a group removed from the claim stops granting on the next sign-in. A disabled account stays refused. Local sign-in remains available alongside it while `auth.local.enabled` is true; the first administrator must be created with `user create --admin` before local sign-in is turned off. The callback URL is `web.base_url` plus `/auth/oidc/callback` unless `auth.oidc.redirect_url` says otherwise. `/auth/oidc/start` and `/auth/oidc/callback` are rate limited per address, and failed sign-ins are audited with method `oidc` and a generic message to the person.
+- **Local accounts.** `auth.local.enabled` defaults to true. While it is false, local sign-in is off and `serve` refuses to start (exit 3) until another method is configured — OpenID Connect now, and SAML and proxy authentication in later steps. `user create` and `user passwd` also refuse while it is off. The first account is made with `user create --admin`; see [usage](usage.md#managing-users).
 - **Passwords.** Stored as argon2id hashes and never in the clear, and never accepted as a flag or environment variable — `user create` and `user passwd` prompt for them (or read them from a pipe). A password needs at least `auth.password.min_length` characters (counted in characters, not bytes), at most 1024 bytes, and no control characters. A hash made with weaker parameters than TrueUp uses now is quietly re-hashed when its user signs in.
 - **Sessions.** Signing in sets a session cookie named `auth.session.cookie_name`. The cookie is `HttpOnly` and `SameSite=Lax`, `Secure` over HTTPS, and scoped to TrueUp's base path; it holds only a random token, and the database keeps just its hash, so a database read can't be replayed as a cookie ([ADR 0047](adr/0047-sessions-and-openid-connect-library.md)). A session expires after `auth.session.idle_timeout` without a request — each request pushes the deadline forward — and always by `auth.session.absolute_timeout`; the idle timeout must not exceed the absolute one. Signing in replaces any session the cookie carried, and sign-out, a password change, disabling or deleting the account revoke its sessions at once. `serve` deletes expired sessions hourly.
-- **Failed sign-ins** are answered the same way whether the account doesn't exist, is disabled or the password is wrong, and are rate limited per address and per address-and-username; every sign-in, failure and sign-out is audited.
-- **The last enabled administrator** can't be disabled or deleted by `user disable` and `user delete` while local accounts are enabled, so a deployment can't lock itself out; while `auth.local.enabled` is false, the guard lifts, since sign-in doesn't depend on local accounts then.
+- **Failed sign-ins** are answered the same way whether the account doesn't exist, is disabled or the password is wrong, and are rate limited per address and per address-and-username; OpenID Connect failures get one generic message too, and are rate limited per address. Every sign-in, failure and sign-out is audited.
+- **The last enabled administrator** can't be disabled, deleted, or stripped of the `admin` action — through a direct role grant, a group mapping, a role update or a group change — while local accounts are enabled, so a deployment can't lock itself out; while `auth.local.enabled` is false, the guard lifts, since sign-in doesn't depend on local accounts then.
 
 For example, a deployment that keeps local sign-in but shortens sessions:
 
@@ -203,6 +211,25 @@ auth:
   password:
     min_length: 16
 ```
+
+And one that signs people in with an OpenID Connect provider, keeping local accounts for a break-glass administrator:
+
+```yaml
+web:
+  base_url: https://trueup.example.com
+auth:
+  local:
+    enabled: true
+  oidc:
+    enabled: true
+    issuer: https://idp.example.com
+    client_id: trueup
+    client_secret_file: /etc/netbox-trueup-ai/oidc-client-secret
+    scopes: [openid, profile, email]
+    groups_claim: groups
+```
+
+Register `https://trueup.example.com/auth/oidc/callback` as the client's redirect URL with the provider. Map the provider's group names to roles on the Groups page; an unmapped group grants nothing.
 
 ## Connecting to NetBox
 

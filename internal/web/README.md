@@ -7,8 +7,10 @@ Step 28 serves the shell: the setup page, `/healthz`, the theme switcher and
 the bundled JavaScript and CSS. Step 30 adds local sign-in, sessions and the
 deny-by-default route guard. Step 31 adds the administration pages — users,
 roles and groups — for accounts holding the `admin` action
-(../../docs/adr/0049-custom-roles-and-permissions.md). Data routes arrive from
-step 38.
+(../../docs/adr/0049-custom-roles-and-permissions.md). Step 32 adds OpenID
+Connect sign-in, just-in-time provisioning and group memberships
+(../../docs/handoff/decisions/step32-oidc-decisions.md). Data routes arrive
+from step 38.
 
 ## Routes
 
@@ -24,16 +26,18 @@ route that forgets its access level is denied, not open.
 | --- | --- | --- | --- |
 | `/` | `GET`, `HEAD` | anyone | The setup page while no account exists, the home page for a signed-in person, otherwise a 303 to `/signin`. |
 | `/healthz` | `GET`, `HEAD` | public | Liveness probe: `200` with `ok\n`, no authentication, no store access, `Cache-Control: no-store`. |
-| `/signin` | `GET`, `HEAD`, `POST` | public | The sign-in form and its handler. POSTs check both sign-in rate limits, verify the password (argon2id, constant-time), rotate any session the cookie still carries, and 303 to a validated local `next`. Failures share one message and a 401. A signed-in GET goes home. |
+| `/signin` | `GET`, `HEAD`, `POST` | public | The sign-in form and its handler, with a "Sign in with OpenID Connect" link when OIDC is configured. POSTs check both sign-in rate limits, verify the password (argon2id, constant-time), rotate any session the cookie still carries, and 303 to a validated local `next`. Failures share one message and a 401. A signed-in GET goes home. |
 | `/signout` | `POST` | signed in | Revokes the session the cookie names, clears the cookie, 303 to `/signin`. No GET sign-out: changes come by POST. |
+| `/auth/oidc/start` | `GET`, `HEAD` | public | Starts an OpenID Connect sign-in: makes the state, nonce and PKCE verifier, sets the signed `trueup_oidc_state` cookie, and 303s to the provider's authorization endpoint. Rate limited per address (`oidc_start`). A signed-in GET goes to the safe `next`. |
+| `/auth/oidc/callback` | `GET`, `HEAD` | public | Finishes an OpenID Connect sign-in: checks the state cookie and provider state, exchanges the code with the PKCE verifier, verifies the ID token and nonce, records the sign-in (provisioning the account and syncing groups), sets the session cookie and 303s to the signed state's safe `next`. Rate limited per address (`oidc_callback`). Failures 303 to `/signin?error=oidc`. |
 | `/theme` | `POST` | public | Stores the chosen theme — the signed-in user's preference in the store, or the `trueup_theme` cookie — and redirects 303 to a validated local `next` path. |
 | `/assets/<name>` | `GET`, `HEAD` | public | One file from the embedded bundle (`app.js`, `app.css`), with an ETag and `Cache-Control: no-cache`. Only top-level files are served. |
-| `/admin/users` | `GET`, `POST` | `admin` | The users page: everyone with status, roles and last sign-in; POST creates a local account when `auth.local.enabled`. |
+| `/admin/users` | `GET`, `POST` | `admin` | The users page: everyone with kind, email, status, roles, groups and last sign-in; POST creates a local account when `auth.local.enabled`. |
 | `/admin/users/<name>/<action>` | `POST` | `admin` | `disable`, `delete`, `roles/grant` and `roles/revoke` for one account, each with the last-administrator guard. |
 | `/admin/roles` | `GET`, `POST` | `admin` | The roles page: built-in and custom roles with their actions and grant counts; POST records a custom role from the action matrix. |
 | `/admin/roles/<name>[/<action>]` | `POST` | `admin` | A bare name updates the role's description and action set; `/delete` removes a custom role that no grant or mapping names. Built-ins refuse both. |
-| `/admin/groups` | `GET`, `POST` | `admin` | The groups page: local groups and their role mappings; POST adds a group. Mappings take effect when steps 32–35 deliver memberships. |
-| `/admin/groups/<name>[/<action>]` | `POST` | `admin` | `/delete` removes a group and its mappings; `/roles/grant` and `/roles/revoke` map and unmap a role. |
+| `/admin/groups` | `GET`, `POST` | `admin` | The groups page: local and OIDC groups with their source and role mappings; POST adds a local group. |
+| `/admin/groups/<source>/<name>[/<action>]` | `POST` | `admin` | `/delete` removes a group and its mappings; `/roles/grant` and `/roles/revoke` map and unmap a role. `source` is `local` or `oidc`, so groups of the same name stay separate. |
 
 Everything else is a 404 rendered in the shell layout. Wrong methods get a 405
 with an `Allow` header. An anonymous request to a guarded route 303s to
@@ -82,10 +86,11 @@ Then the mux, with each route wrapped in its guard. Rate limits are not a
 chain level but per route, keyed by the resolved client address (IPv6
 normalized to /64) or session: `/theme` allows 10 a minute per address;
 `/signin` allows 10 a minute per address (`signin_ip`) and 5 per fifteen
-minutes per address and username (`signin_user`); live edit (step 41) adds
-its own. A refused request gets a 429 with `Retry-After`. The limiter is
-in-process and single-node in M3. M6 moves rate limits to shared state so
-they apply across replicas.
+minutes per address and username (`signin_user`); `/auth/oidc/start` and
+`/auth/oidc/callback` allow 10 a minute per address each (`oidc_start`,
+`oidc_callback`); live edit (step 41) adds its own. A refused request gets a
+429 with `Retry-After`. The limiter is in-process and single-node in M3. M6
+moves rate limits to shared state so they apply across replicas.
 
 Sign-in is audited by the store in its own transaction (`auth.signed_in`,
 `auth.signed_out`); the web layer records only `auth.sign_in_failed`, because
@@ -133,6 +138,15 @@ is the parsed `web.trusted_proxies` list. See
 - Sign-in answers never reveal whether a username exists: unknown users,
   wrong passwords and disabled users all get the same 401 and message, and
   an unknown user still costs a dummy argon2id verification.
+- OpenID Connect uses PKCE S256, state and nonce in an HMAC-SHA256-signed
+  `trueup_oidc_state` cookie (ten minutes, `HttpOnly`, `SameSite=Lax`,
+  `Secure` over HTTPS, scoped to `<base path>/auth/oidc`), and verifies the
+  ID token's signature, issuer, audience, expiry and nonce before an account
+  is found or provisioned. The state cookie is cleared on the callback. A
+  failure answers `/signin?error=oidc` with one generic message; the detail
+  is logged and audited. `next` comes from the signed state, never the
+  callback query. No local account is matched by username or email, so an
+  identity provider can't take over a local administrator.
 - `next` is only ever followed when it is a local path under the base path,
   and never to `/signin` or `/signout`, so the sign-in page cannot be turned
   into an open redirect.
@@ -180,9 +194,16 @@ Secure cookies, CSP upgrade and redirects with hostile host headers.
 session cookie's flags, rotation of a dead session, sign-out revoking and
 clearing, the sign-in rate limits, local sign-in disabled, the failed sign-in
 audit event, `next` validation, and the theme preference of a signed-in user.
-`admin_test.go` covers the admin pages per role — anonymous redirected, Viewer
-and Operator 403, Administrator served — creating users and roles, granting
-and revoking, the guard's refusal shown as a banner, built-in roles refusing
-edit and delete, and custom roles changing the effective actions and the
-sidebar. The store contract (`internal/store/storetest`) covers what the
-engines do inside sign-in, sign-out and every role and grant change.
+`oidc_test.go` covers the OpenID Connect flow against the fake provider:
+PKCE, state and nonce, issuer, audience, expiry and signature checks, code
+replay, discovery caching and failure, provisioning and username collisions,
+profile updates, group claims and mappings, disabled users, the generic
+failure message and audit, rate limits, proxy header trust, base paths,
+`next` validation and session rotation. `admin_test.go` covers the admin
+pages per role — anonymous redirected, Viewer and Operator 403, Administrator
+served — creating users and roles, granting and revoking, the guard's refusal
+shown as a banner, built-in roles refusing edit and delete, custom roles
+changing the effective actions and the sidebar, and OIDC users and groups
+with source-aware URLs. The store contract (`internal/store/storetest`)
+covers what the engines do inside sign-in, sign-out, OIDC provisioning and
+group sync, and every role and grant change.

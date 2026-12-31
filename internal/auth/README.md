@@ -1,7 +1,10 @@
 # internal/auth
 
-Passwords and session tokens, with no I/O: the store keeps the strings
-this package produces (docs/adr/0047-sessions-and-openid-connect-library.md).
+Passwords, session tokens and OpenID Connect sign-in
+(docs/adr/0047-sessions-and-openid-connect-library.md). The store keeps the
+strings this package produces. Passwords, tokens, the state cookie and the
+username and claim helpers do no I/O; the OpenID Connect client is the one
+part that does.
 
 ## Passwords
 
@@ -36,9 +39,53 @@ for the store. The token itself never reaches the database, so a database
 leak doesn't yield usable sessions. `TokenHash` hashes a cookie's token
 the same way, for lookup.
 
+## OpenID Connect
+
+`OIDC` is a client for one provider, built by `NewOIDC` from the
+`auth.oidc.*` settings. `NewOIDC` checks the settings and generates the
+state key; it does no network I/O. Discovery runs on the first
+`AuthCodeURL` or `Exchange` and is cached; a failure isn't cached, so the
+next attempt tries again. The HTTP client has a 10-second timeout, a
+1 MiB response limit, refuses redirects and verifies TLS.
+
+- `AuthCodeURL` builds the provider's authorization URL with the state,
+  nonce and PKCE S256 challenge.
+- `Exchange` trades the code for tokens with the PKCE verifier, verifies
+  the ID token with go-oidc (signature via JWKS, issuer, audience,
+  expiry), checks the nonce in constant time, and returns the claims
+  TrueUp uses: subject, email, name, preferred username and the groups
+  claim.
+- `ParseGroups` reads the groups claim as a JSON array of strings or a
+  single string, trims and lowercases each name, keeps only names that
+  match the group name rules, and refuses more than 1000 names.
+- `DeriveUsername` picks the preferred username, the email's local part
+  or the subject, normalized to a username, or a hash of the subject if
+  none of them is.
+
+`NewState` and `ParseState` carry a sign-in flow in a short-lived
+HMAC-SHA256-signed cookie (`StateCookieName`, `StateTTL` ten minutes):
+the state, nonce, PKCE verifier, safe `next` and expiry. The key is 32
+random bytes per process, so a restart or another replica invalidates a
+flow in flight. `ParseState` returns `ErrInvalidState` for a missing,
+malformed or tampered cookie and `ErrStateExpired` past its expiry.
+
+## Fake provider
+
+`internal/auth/oidctest` is a fake OpenID Connect provider for tests: an
+`httptest` server with a generated RSA key, discovery, JWKS, an
+authorization endpoint and a token endpoint. It checks the client
+credentials, the redirect URI and the PKCE verifier, issues one-time
+codes, and signs ID tokens with configurable claims and failures (wrong
+nonce, audience, issuer, expiry or signature; token endpoint errors;
+discovery failures).
+
 ## Tests
 
 Round-trips; wrong passwords, salts and parameters; every malformed PHC
 string refused; rehash detection when parameters differ; policy bounds,
 including multi-byte runes and control characters; token shape and
-hashing.
+hashing; the OpenID Connect flow against the fake provider, including
+wrong nonce, audience, issuer, expiry and signature, replayed codes,
+wrong PKCE verifiers, discovery failures and caching, the response limit,
+no redirects, state signing, tampering and expiry, username derivation
+and groups claim parsing.

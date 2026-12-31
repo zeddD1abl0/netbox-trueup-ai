@@ -130,7 +130,8 @@ func (q *Queries) GetSessionByToken(ctx context.Context, tokenHash string) (GetS
 }
 
 const getUserByName = `-- name: GetUserByName :one
-SELECT id, username, kind, password_hash, disabled_at, created_at, last_sign_in_at, theme
+SELECT id, username, kind, password_hash, oidc_issuer, oidc_subject, email, display_name,
+    disabled_at, created_at, last_sign_in_at, theme
 FROM users
 WHERE username = ?
 `
@@ -140,6 +141,10 @@ type GetUserByNameRow struct {
 	Username     string
 	Kind         string
 	PasswordHash sql.NullString
+	OidcIssuer   sql.NullString
+	OidcSubject  sql.NullString
+	Email        sql.NullString
+	DisplayName  sql.NullString
 	DisabledAt   sql.NullString
 	CreatedAt    string
 	LastSignInAt sql.NullString
@@ -154,12 +159,94 @@ func (q *Queries) GetUserByName(ctx context.Context, username string) (GetUserBy
 		&i.Username,
 		&i.Kind,
 		&i.PasswordHash,
+		&i.OidcIssuer,
+		&i.OidcSubject,
+		&i.Email,
+		&i.DisplayName,
 		&i.DisabledAt,
 		&i.CreatedAt,
 		&i.LastSignInAt,
 		&i.Theme,
 	)
 	return i, err
+}
+
+const getUserByOIDC = `-- name: GetUserByOIDC :one
+SELECT id, username, kind, password_hash, oidc_issuer, oidc_subject, email, display_name,
+    disabled_at, created_at, last_sign_in_at, theme
+FROM users
+WHERE oidc_issuer = ? AND oidc_subject = ?
+`
+
+type GetUserByOIDCParams struct {
+	OidcIssuer  sql.NullString
+	OidcSubject sql.NullString
+}
+
+type GetUserByOIDCRow struct {
+	ID           int64
+	Username     string
+	Kind         string
+	PasswordHash sql.NullString
+	OidcIssuer   sql.NullString
+	OidcSubject  sql.NullString
+	Email        sql.NullString
+	DisplayName  sql.NullString
+	DisabledAt   sql.NullString
+	CreatedAt    string
+	LastSignInAt sql.NullString
+	Theme        sql.NullString
+}
+
+// Reads the account an OpenID Connect identity belongs to.
+func (q *Queries) GetUserByOIDC(ctx context.Context, arg GetUserByOIDCParams) (GetUserByOIDCRow, error) {
+	row := q.db.QueryRowContext(ctx, getUserByOIDC, arg.OidcIssuer, arg.OidcSubject)
+	var i GetUserByOIDCRow
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.Kind,
+		&i.PasswordHash,
+		&i.OidcIssuer,
+		&i.OidcSubject,
+		&i.Email,
+		&i.DisplayName,
+		&i.DisabledAt,
+		&i.CreatedAt,
+		&i.LastSignInAt,
+		&i.Theme,
+	)
+	return i, err
+}
+
+const insertOIDCUser = `-- name: InsertOIDCUser :one
+INSERT INTO users (username, kind, oidc_issuer, oidc_subject, email, display_name, created_at)
+VALUES (?, 'oidc', ?, ?, ?, ?, ?)
+RETURNING id
+`
+
+type InsertOIDCUserParams struct {
+	Username    string
+	OidcIssuer  sql.NullString
+	OidcSubject sql.NullString
+	Email       sql.NullString
+	DisplayName sql.NullString
+	CreatedAt   string
+}
+
+// Records an OpenID Connect account, returning its ID.
+func (q *Queries) InsertOIDCUser(ctx context.Context, arg InsertOIDCUserParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, insertOIDCUser,
+		arg.Username,
+		arg.OidcIssuer,
+		arg.OidcSubject,
+		arg.Email,
+		arg.DisplayName,
+		arg.CreatedAt,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const insertRoleGrant = `-- name: InsertRoleGrant :exec
@@ -266,7 +353,8 @@ func (q *Queries) ListRoleGrants(ctx context.Context, userID int64) ([]string, e
 }
 
 const listUsers = `-- name: ListUsers :many
-SELECT id, username, kind, disabled_at, created_at, last_sign_in_at, theme
+SELECT id, username, kind, oidc_issuer, oidc_subject, email, display_name,
+    disabled_at, created_at, last_sign_in_at, theme
 FROM users
 ORDER BY username
 `
@@ -275,6 +363,10 @@ type ListUsersRow struct {
 	ID           int64
 	Username     string
 	Kind         string
+	OidcIssuer   sql.NullString
+	OidcSubject  sql.NullString
+	Email        sql.NullString
+	DisplayName  sql.NullString
 	DisabledAt   sql.NullString
 	CreatedAt    string
 	LastSignInAt sql.NullString
@@ -294,6 +386,10 @@ func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
 			&i.ID,
 			&i.Username,
 			&i.Kind,
+			&i.OidcIssuer,
+			&i.OidcSubject,
+			&i.Email,
+			&i.DisplayName,
 			&i.DisabledAt,
 			&i.CreatedAt,
 			&i.LastSignInAt,
@@ -420,5 +516,21 @@ type TouchSessionParams struct {
 // Extends a live session's idle expiry and records the use.
 func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) error {
 	_, err := q.db.ExecContext(ctx, touchSession, arg.LastSeenAt, arg.IdleExpiresAt, arg.ID)
+	return err
+}
+
+const updateOIDCUserProfile = `-- name: UpdateOIDCUserProfile :exec
+UPDATE users SET email = ?, display_name = ? WHERE id = ?
+`
+
+type UpdateOIDCUserProfileParams struct {
+	Email       sql.NullString
+	DisplayName sql.NullString
+	ID          int64
+}
+
+// Updates the email and display name an OpenID Connect sign-in reported.
+func (q *Queries) UpdateOIDCUserProfile(ctx context.Context, arg UpdateOIDCUserProfileParams) error {
+	_, err := q.db.ExecContext(ctx, updateOIDCUserProfile, arg.Email, arg.DisplayName, arg.ID)
 	return err
 }

@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net/netip"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -437,6 +438,141 @@ func TestWebBaseURLProblem(t *testing.T) {
 			t.Parallel()
 			if got := WebBaseURLProblem(tt.url); got != tt.want {
 				t.Errorf("WebBaseURLProblem(%q) = %q, want %q", tt.url, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestOIDCProblems(t *testing.T) {
+	t.Parallel()
+
+	issuerTests := []struct {
+		in, want string
+	}{
+		{in: "https://idp.example.com"},
+		{in: "https://idp.example.com/realms/main"},
+		{in: "http://127.0.0.1:8080"},
+		{in: "http://localhost:8080"},
+		{in: "http://idp.example.com", want: "must use https: http is allowed only on this machine"},
+		{in: "idp.example.com", want: "must be an https URL, such as https://idp.example.com"},
+		{in: "ftp://idp.example.com", want: "must be an https URL, such as https://idp.example.com"},
+		{in: "https://", want: "must be an https URL, such as https://idp.example.com"},
+		{in: "https://user@idp.example.com", want: "must not contain a user name or password"},
+		{in: "https://idp.example.com?x=1", want: "must not have a query or fragment"},
+		{in: "https://idp.example.com#x", want: "must not have a query or fragment"},
+		{in: "https://idp.example.com/a b", want: "must not contain white space or control characters"},
+	}
+	for _, tt := range issuerTests {
+		t.Run("issuer "+tt.in, func(t *testing.T) {
+			t.Parallel()
+			if got := OIDCIssuerProblem(tt.in); got != tt.want {
+				t.Errorf("OIDCIssuerProblem(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+
+	clientIDTests := []struct {
+		in, want string
+	}{
+		{in: "trueup"},
+		{in: "trueup-client"},
+		{in: "has space", want: "must not contain white space or control characters"},
+		{in: strings.Repeat("x", 513), want: "must be at most 512 characters"},
+	}
+	for _, tt := range clientIDTests {
+		t.Run("client id "+tt.in, func(t *testing.T) {
+			t.Parallel()
+			if got := OIDCClientIDProblem(tt.in); got != tt.want {
+				t.Errorf("OIDCClientIDProblem(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+
+	secretTests := []struct {
+		in, want string
+	}{
+		{in: "example"},
+		{in: "line\nbreak", want: "must not contain control characters"},
+		{in: strings.Repeat("x", 4097), want: "must be at most 4096 bytes"},
+	}
+	for _, tt := range secretTests {
+		t.Run("client secret", func(t *testing.T) {
+			t.Parallel()
+			if got := OIDCClientSecretProblem(tt.in); got != tt.want {
+				t.Errorf("OIDCClientSecretProblem(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+
+	scopeTests := []struct {
+		in, want string
+	}{
+		{in: "openid"},
+		{in: "profile"},
+		{in: "", want: "must not be empty"},
+		{in: "two words", want: "must be one word, with no white space or control characters"},
+		{in: strings.Repeat("x", 129), want: "must be at most 128 characters"},
+	}
+	for _, tt := range scopeTests {
+		t.Run("scope "+tt.in, func(t *testing.T) {
+			t.Parallel()
+			if got := OIDCScopeProblem(tt.in); got != tt.want {
+				t.Errorf("OIDCScopeProblem(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+
+	claimTests := []struct {
+		in, want string
+	}{
+		{in: "groups"},
+		{in: "https://example.com/groups"},
+		{in: "has space", want: "must not contain white space or control characters"},
+		{in: strings.Repeat("x", 129), want: "must be at most 128 characters"},
+	}
+	for _, tt := range claimTests {
+		t.Run("groups claim "+tt.in, func(t *testing.T) {
+			t.Parallel()
+			if got := OIDCGroupsClaimProblem(tt.in); got != tt.want {
+				t.Errorf("OIDCGroupsClaimProblem(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+
+	redirectTests := []struct {
+		in, want string
+	}{
+		{in: "https://trueup.example.com/auth/oidc/callback"},
+		{in: "http://127.0.0.1:8080/auth/oidc/callback"},
+		{in: "trueup.example.com/auth/oidc/callback", want: "must be an https or http URL, such as https://trueup.example.com/auth/oidc/callback"},
+		{in: "https://user@trueup.example.com/auth/oidc/callback", want: "must not contain a user name or password"},
+		{in: "https://trueup.example.com/auth/oidc/callback?x=1", want: "must not have a query or fragment"},
+		{in: "https://trueup.example.com/auth/oidc/callback#x", want: "must not have a query or fragment"},
+	}
+	for _, tt := range redirectTests {
+		t.Run("redirect "+tt.in, func(t *testing.T) {
+			t.Parallel()
+			if got := OIDCRedirectURLProblem(tt.in); got != tt.want {
+				t.Errorf("OIDCRedirectURLProblem(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+
+	matchTests := []struct {
+		base, redirect, want string
+	}{
+		{base: "https://trueup.example.com", redirect: "https://trueup.example.com/auth/oidc/callback"},
+		{base: "https://trueup.example.com/trueup", redirect: "https://trueup.example.com/trueup/auth/oidc/callback"},
+		{base: "https://trueup.example.com", redirect: "https://other.example.com/auth/oidc/callback", want: "must be on the same scheme and host as web.base_url (https://trueup.example.com)"},
+		{base: "https://trueup.example.com", redirect: "http://trueup.example.com/auth/oidc/callback", want: "must be on the same scheme and host as web.base_url (https://trueup.example.com)"},
+		{base: "https://trueup.example.com", redirect: "https://trueup.example.com/other", want: "must have the path /auth/oidc/callback, as in https://trueup.example.com/auth/oidc/callback"},
+		{base: "https://trueup.example.com/trueup", redirect: "https://trueup.example.com/auth/oidc/callback", want: "must have the path /trueup/auth/oidc/callback, as in https://trueup.example.com/trueup/auth/oidc/callback"},
+	}
+	for _, tt := range matchTests {
+		t.Run("match "+tt.base+" "+tt.redirect, func(t *testing.T) {
+			t.Parallel()
+			if got := oidcRedirectMatchProblem(tt.base, tt.redirect); got != tt.want {
+				t.Errorf("oidcRedirectMatchProblem(%q, %q) = %q, want %q", tt.base, tt.redirect, got, tt.want)
 			}
 		})
 	}

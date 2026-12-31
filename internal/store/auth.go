@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -44,9 +46,16 @@ var ErrInvalidUsername = errors.New("not a valid username: use 1 to 64 lowercase
 type User struct {
 	ID       int64
 	Username string
-	// Kind is how the user signs in: "local" now; "oidc", "saml" and
+	// Kind is how the user signs in: "local" or "oidc"; "saml" and
 	// "proxy" come later.
 	Kind string
+	// OIDCIssuer and OIDCSubject are the OpenID Connect identity the
+	// account belongs to, or "" for a local account.
+	OIDCIssuer  string
+	OIDCSubject string
+	// Email and DisplayName are what the identity provider reported, or "".
+	Email       string
+	DisplayName string
 	// PasswordHash is the user's argon2id hash, as auth.Hash returns it.
 	// Only Store.UserByName fills it in, for verifying a sign-in; no
 	// listing returns it.
@@ -60,8 +69,10 @@ type User struct {
 	LastSignInAt time.Time
 	// Theme is the user's theme preference, or "" for the default.
 	Theme string
-	// Roles are the roles granted to the user, sorted.
+	// Roles are the roles granted to the user directly, sorted.
 	Roles []string
+	// Groups are the groups the user is a member of, sorted.
+	Groups []string
 }
 
 // UserCreate is a local account to record.
@@ -130,6 +141,98 @@ type SignIn struct {
 	At time.Time
 }
 
+// OIDCSignIn is an OpenID Connect sign-in to record: the identity, the
+// claims, the groups and the session.
+type OIDCSignIn struct {
+	// Issuer and Subject identify the account; the pair is unique.
+	Issuer  string
+	Subject string
+	// Email and DisplayName are the claims to keep on the account.
+	Email       string
+	DisplayName string
+	// UsernameBase is the username to provision if the identity is new;
+	// the store suffixes it if another account has it.
+	UsernameBase string
+	// Groups are the normalized group names from the groups claim; the
+	// user's OIDC group memberships are replaced with them.
+	Groups []string
+	// TokenHash is the hex SHA-256 of the new session's token.
+	TokenHash string
+	// AuthMethod is how the user signed in: "oidc".
+	AuthMethod string
+	// IdleTimeout and AbsoluteTimeout bound the new session.
+	IdleTimeout, AbsoluteTimeout time.Duration
+	// ClientAddress and UserAgent are where the sign-in came from.
+	ClientAddress string
+	UserAgent     string
+	// RotateTokenHash is the hash of the token the request's cookie named,
+	// or "".
+	RotateTokenHash string
+	// At is when the sign-in happened.
+	At time.Time
+}
+
+// Prepare checks an OpenID Connect sign-in and returns it as an engine
+// records it.
+func (in OIDCSignIn) Prepare() (OIDCSignIn, error) {
+	switch {
+	case in.Issuer == "" || in.Subject == "":
+		return OIDCSignIn{}, errors.New("OpenID Connect sign-in: it needs the issuer and subject")
+	case !ValidUsername(in.UsernameBase):
+		return OIDCSignIn{}, fmt.Errorf("OpenID Connect sign-in: %q: %w", in.UsernameBase, ErrInvalidUsername)
+	case !ValidTokenHash(in.TokenHash):
+		return OIDCSignIn{}, errors.New("OpenID Connect sign-in: the session token's hash isn't 64 lowercase hexadecimal digits")
+	case in.AuthMethod == "":
+		return OIDCSignIn{}, errors.New("OpenID Connect sign-in: it must say how the user signed in")
+	case in.IdleTimeout <= 0 || in.AbsoluteTimeout <= 0:
+		return OIDCSignIn{}, errors.New("OpenID Connect sign-in: the session needs its idle and absolute timeouts")
+	case in.IdleTimeout > in.AbsoluteTimeout:
+		return OIDCSignIn{}, errors.New("OpenID Connect sign-in: the idle timeout is longer than the absolute timeout")
+	case in.At.IsZero():
+		return OIDCSignIn{}, errors.New("OpenID Connect sign-in: it must say when the sign-in happened")
+	}
+	if in.RotateTokenHash != "" && !ValidTokenHash(in.RotateTokenHash) {
+		return OIDCSignIn{}, errors.New("OpenID Connect sign-in: the session to rotate has no valid token hash")
+	}
+	groups := make([]string, 0, len(in.Groups))
+	for _, g := range in.Groups {
+		if !ValidRoleName(g) {
+			return OIDCSignIn{}, fmt.Errorf("OpenID Connect sign-in: group %q: %w", g, ErrInvalidRoleName)
+		}
+		if !slices.Contains(groups, g) {
+			groups = append(groups, g)
+		}
+	}
+	slices.Sort(groups)
+	in.Groups = groups
+	in.Email = cleanTextLimit(in.Email, maxEmail)
+	in.DisplayName = cleanTextLimit(in.DisplayName, maxDisplayName)
+	in.ClientAddress = cleanText(in.ClientAddress)
+	in.UserAgent = CleanUserAgent(in.UserAgent)
+	in.At = in.At.UTC().Truncate(time.Microsecond)
+	return in, nil
+}
+
+// maxEmail and maxDisplayName bound what TrueUp keeps of an identity
+// provider's claims.
+const (
+	maxEmail       = 320
+	maxDisplayName = 256
+)
+
+// UsernameWithSuffix returns base for n = 1, and base with "-n" appended
+// for n > 1, cutting base so the result is at most 64 characters.
+func UsernameWithSuffix(base string, n int) string {
+	if n <= 1 {
+		return base
+	}
+	suffix := "-" + strconv.Itoa(n)
+	if len(base)+len(suffix) > 64 {
+		base = base[:64-len(suffix)]
+	}
+	return base + suffix
+}
+
 // PrepareSignIn checks a sign-in and returns it as an engine records it.
 func (in SignIn) Prepare() (SignIn, error) {
 	switch {
@@ -174,11 +277,17 @@ const maxUserAgent = 512
 // its text cleaned as PrepareEvent cleans it, truncated to 512 bytes on
 // a UTF-8 boundary.
 func CleanUserAgent(s string) string {
+	return cleanTextLimit(s, maxUserAgent)
+}
+
+// cleanTextLimit cleans s as PrepareEvent cleans text and truncates it to
+// max bytes on a UTF-8 boundary.
+func cleanTextLimit(s string, max int) string {
 	s = cleanText(s)
-	if len(s) <= maxUserAgent {
+	if len(s) <= max {
 		return s
 	}
-	b := []byte(s[:maxUserAgent])
+	b := []byte(s[:max])
 	for len(b) > 0 && !utf8.RuneStart(b[len(b)-1]) {
 		b = b[:len(b)-1]
 	}
@@ -189,6 +298,44 @@ func CleanUserAgent(s string) string {
 		}
 	}
 	return string(b)
+}
+
+// ProvisionedEvent returns the audit event of provisioning an account for
+// an OpenID Connect sign-in, as by's action.
+func ProvisionedEvent(by audit.By, username string) (audit.Event, error) {
+	details, err := json.Marshal(struct {
+		AuthMethod string `json:"auth_method"`
+	}{AuthMethod: by.AuthMethod})
+	if err != nil {
+		return audit.Event{}, fmt.Errorf("the details of %s: %w", audit.UserProvisioned, err)
+	}
+	return audit.Event{
+		By: by, Action: audit.UserProvisioned, Result: audit.Succeeded,
+		ObjectType: "user", Object: username, Details: details,
+	}, nil
+}
+
+// SignedInEvent returns the audit event of a successful sign-in, with the
+// groups the sign-in applied when there are any.
+func SignedInEvent(userID int64, username, authMethod, clientAddress string, groups []string) audit.Event {
+	details := json.RawMessage("{}")
+	if len(groups) > 0 {
+		if b, err := json.Marshal(struct {
+			Groups []string `json:"groups"`
+		}{Groups: groups}); err == nil {
+			details = b
+		}
+	}
+	return audit.Event{
+		By: audit.By{
+			Actor:         audit.Actor{Kind: audit.WebUser, Name: username, ID: strconv.FormatInt(userID, 10)},
+			Through:       audit.Web,
+			AuthMethod:    authMethod,
+			ClientAddress: clientAddress,
+		},
+		Action: audit.AuthSignedIn, Result: audit.Succeeded,
+		Details: details,
+	}
 }
 
 // CreatedEvents returns the audit events of creating a local account as

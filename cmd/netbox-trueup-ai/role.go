@@ -43,11 +43,11 @@ underscores and hyphens, starting with a letter or digit, and can't
 reuse a built-in's name. A custom role still granted to a user or mapped
 to a group can't be deleted: revoke those grants first.
 
-'user grant' and 'user revoke' add and remove a role from a local
-account. The last enabled administrator — the only enabled account whose
-actions include admin, through any role — can't lose it: create another
-administrator first. While auth.local.enabled is false the guard lifts,
-so the last one can be removed when no one signs in locally.
+'user grant' and 'user revoke' add and remove a role from an account.
+The last enabled administrator — the only enabled account whose actions
+include admin, through any role or group mapping — can't lose it: create
+another administrator first. While auth.local.enabled is false the guard
+lifts, so the last one can be removed when no one signs in locally.
 
 Every change is recorded in the audit log as the operating system user
 running the command. Reading isn't audited.
@@ -174,7 +174,8 @@ replaces the description, and without it the description stays. At
 least one of the two is needed.
 
 Refused when the role isn't recorded or is a built-in, which is
-immutable.`,
+immutable, or when removing the admin action would leave no enabled
+administrator while auth.local.enabled is true.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name, err := roleName(args[0])
@@ -212,7 +213,7 @@ immutable.`,
 			if cmd.Flags().Changed("action") {
 				existing.Actions = actions
 			}
-			role, err := s.UpdateRole(cmd.Context(), by, name, existing.Description, existing.Actions)
+			role, err := s.UpdateRole(cmd.Context(), by, name, existing.Description, existing.Actions, !cfg.Settings.Auth.Local.Enabled)
 			if err != nil {
 				return err
 			}

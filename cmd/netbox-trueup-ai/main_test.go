@@ -237,6 +237,13 @@ auth.session.idle_timeout      default                     12h
 auth.session.absolute_timeout  default                     168h
 auth.session.cookie_name       default                     trueup_session
 auth.password.min_length       default                     12
+auth.oidc.enabled              default                     false
+auth.oidc.issuer               default                     (not set)
+auth.oidc.client_id            default                     (not set)
+auth.oidc.client_secret        default                     (not set)
+auth.oidc.scopes               default                     ["openid","profile","email"]
+auth.oidc.groups_claim         default                     groups
+auth.oidc.redirect_url         default                     (not set)
 sources[0].name                file                        devicetype-library
 sources[0].kind                file                        git
 sources[0].url                 file                        https://github.com/netbox-community/devicetype-library.git
@@ -304,6 +311,13 @@ func TestConfigShowJSON(t *testing.T) {
 			{Key: "auth.session.absolute_timeout", Value: "168h", Origin: "default"},
 			{Key: "auth.session.cookie_name", Value: "trueup_session", Origin: "default"},
 			{Key: "auth.password.min_length", Value: "12", Origin: "default"},
+			{Key: "auth.oidc.enabled", Value: "false", Origin: "default"},
+			{Key: "auth.oidc.issuer", Value: "", Origin: "default"},
+			{Key: "auth.oidc.client_id", Value: "", Origin: "default"},
+			{Key: "auth.oidc.client_secret", Value: "", Secret: true, Origin: "default"},
+			{Key: "auth.oidc.scopes", Value: []any{"openid", "profile", "email"}, Origin: "default"},
+			{Key: "auth.oidc.groups_claim", Value: "groups", Origin: "default"},
+			{Key: "auth.oidc.redirect_url", Value: "", Origin: "default"},
 			{
 				Key: "sources", Origin: "file", Name: "sources",
 				Value: []any{map[string]any{
@@ -367,6 +381,13 @@ auth.session.idle_timeout      default  12h
 auth.session.absolute_timeout  default  168h
 auth.session.cookie_name       default  trueup_session
 auth.password.min_length       default  12
+auth.oidc.enabled              default  false
+auth.oidc.issuer               default  (not set)
+auth.oidc.client_id            default  (not set)
+auth.oidc.client_secret        default  (not set)
+auth.oidc.scopes               default  ["openid","profile","email"]
+auth.oidc.groups_claim         default  groups
+auth.oidc.redirect_url         default  (not set)
 sources                        default  []
 `
 	if diff := cmp.Diff(want, r.stdout); diff != "" {

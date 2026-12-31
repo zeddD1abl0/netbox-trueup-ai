@@ -28,6 +28,8 @@ type fakeAuth struct {
 	signIns int
 	// signOuts records the token hashes signed out.
 	signOuts []string
+	// lastOIDCSignIn is the last OpenID Connect sign-in the fake recorded.
+	lastOIDCSignIn *store.OIDCSignIn
 	// roles and groups back the admin methods; roles starts as the
 	// built-ins, so the store's effective-actions resolution has the same
 	// seed here as the migrations give the real store.
@@ -72,7 +74,7 @@ func (f *fakeAuth) SignIn(_ context.Context, in store.SignIn) (store.Session, er
 	}
 	sess := store.Session{
 		ID: int64(f.signIns), UserID: u.ID, Username: u.Username, Theme: u.Theme,
-		Roles: u.Roles, Actions: f.actionsFor(u.Roles), AuthMethod: in.AuthMethod,
+		Roles: u.Roles, Actions: f.actionsForUser(u), AuthMethod: in.AuthMethod,
 		IdleExpires:     in.At.Add(in.IdleTimeout),
 		AbsoluteExpires: in.At.Add(in.AbsoluteTimeout),
 	}
@@ -94,7 +96,7 @@ func (f *fakeAuth) UseSession(_ context.Context, tokenHash string, now time.Time
 	}
 	sess.Theme = u.Theme
 	sess.Roles = u.Roles
-	sess.Actions = f.actionsFor(u.Roles)
+	sess.Actions = f.actionsForUser(u)
 	return sess, nil
 }
 

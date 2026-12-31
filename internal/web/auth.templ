@@ -1,6 +1,6 @@
 package web
 
-templ signinPage(action string, next string, username string, disabled bool, message string) {
+templ signinPage(action string, next string, username string, disabled bool, oidcURL string, message string) {
 	<div class="panel signin-panel">
 		<div class="panel-header">
 			<h2>Sign in</h2>
@@ -24,6 +24,12 @@ templ signinPage(action string, next string, username string, disabled bool, mes
 					</div>
 					<button type="submit" class="btn primary">Sign in</button>
 				</form>
+			}
+			if oidcURL != "" {
+				if !disabled {
+					<p class="muted">or</p>
+				}
+				<a class="btn" href={ oidcURL }>Sign in with OpenID Connect</a>
 			}
 		</div>
 	</div>

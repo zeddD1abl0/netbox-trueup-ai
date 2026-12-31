@@ -24,12 +24,12 @@ import (
 // threads, a 16-byte salt and a 32-byte key. A hash made with anything
 // else verifies and reports that it needs rehashing.
 const (
-	version = 19
-	memory  = 65536 // KiB
-	time    = 1
-	threads = 4
-	keyLen  = 32
-	saltLen = 16
+	version   = 19
+	memory    = 65536 // KiB
+	argonTime = 1
+	threads   = 4
+	keyLen    = 32
+	saltLen   = 16
 )
 
 // Bounds a parsed hash may ask for, so a corrupt or hostile hash can't
@@ -63,7 +63,7 @@ func HashPassword(password string) (string, error) {
 	if _, err := randRead(salt); err != nil {
 		return "", fmt.Errorf("generate a password salt: %w", err)
 	}
-	key := argon2.IDKey([]byte(password), salt, time, memory, threads, keyLen)
+	key := argon2.IDKey([]byte(password), salt, argonTime, memory, threads, keyLen)
 	return format(salt, key), nil
 }
 
@@ -80,7 +80,7 @@ func VerifyPassword(stored, password string) (ok, needsRehash bool, err error) {
 	// parse bounds threads to 1..16, so the narrowing can't overflow.
 	key := argon2.IDKey([]byte(password), p.salt, p.time, p.memory, uint8(p.threads), uint32(len(p.key))) //nolint:gosec // G115: threads is bounded to 1..16 by parse
 	ok = subtle.ConstantTimeCompare(key, p.key) == 1
-	needsRehash = p.version != version || p.memory != memory || p.time != time || p.threads != threads || len(p.key) != keyLen || len(p.salt) != saltLen
+	needsRehash = p.version != version || p.memory != memory || p.time != argonTime || p.threads != threads || len(p.key) != keyLen || len(p.salt) != saltLen
 	return ok, needsRehash, nil
 }
 
@@ -100,7 +100,7 @@ func VerifyDummy(password string) bool {
 		if _, err := randRead(salt); err != nil {
 			panic(fmt.Sprintf("auth: generate the dummy salt: %v", err))
 		}
-		key := argon2.IDKey(seed, salt, time, memory, threads, keyLen)
+		key := argon2.IDKey(seed, salt, argonTime, memory, threads, keyLen)
 		dummy = format(salt, key)
 	})
 	ok, _, _ := VerifyPassword(dummy, password)
@@ -144,7 +144,7 @@ type parsed struct {
 // unpadded standard base64 for the salt and key.
 func format(salt, key []byte) string {
 	return "$argon2id$v=" + strconv.Itoa(version) +
-		"$m=" + strconv.Itoa(memory) + ",t=" + strconv.Itoa(time) + ",p=" + strconv.Itoa(threads) +
+		"$m=" + strconv.Itoa(memory) + ",t=" + strconv.Itoa(argonTime) + ",p=" + strconv.Itoa(threads) +
 		"$" + base64.RawStdEncoding.EncodeToString(salt) +
 		"$" + base64.RawStdEncoding.EncodeToString(key)
 }

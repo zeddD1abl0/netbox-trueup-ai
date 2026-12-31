@@ -202,13 +202,16 @@ type Store interface {
 	// chooses, each with its plan and run, the latest first: by when each was
 	// started, or for one never started, when its result was recorded.
 	Writes(ctx context.Context, f WriteFilter) ([]Write, error)
-	// Users returns every account, sorted by username, each with its roles,
-	// and no password hash.
+	// Users returns every account, sorted by username, each with its roles
+	// and groups, and no password hash.
 	Users(ctx context.Context) ([]User, error)
-	// UserByName returns an account with its roles and its password hash,
-	// for verifying a sign-in. No other method returns the hash. It
+	// UserByName returns an account with its roles, groups and password
+	// hash, for verifying a sign-in. No other method returns the hash. It
 	// returns an error wrapping ErrNotFound if there is no such account.
 	UserByName(ctx context.Context, username string) (User, error)
+	// UserByOIDC returns the account an OpenID Connect identity belongs
+	// to, with its roles and groups, or an error wrapping ErrNotFound.
+	UserByOIDC(ctx context.Context, issuer, subject string) (User, error)
 	// CountUsers returns how many accounts TrueUp holds, which decides
 	// whether the web UI shows its setup page.
 	CountUsers(ctx context.Context) (int, error)
@@ -249,6 +252,18 @@ type Store interface {
 	// actions, and fails with an error wrapping ErrNotFound if the user
 	// is gone or disabled.
 	SignIn(ctx context.Context, in SignIn) (Session, error)
+	// SignInOIDC records an OpenID Connect sign-in in one transaction: it
+	// finds the account by (issuer, subject) or provisions one with a
+	// suffixed username, updates its email and display name, creates
+	// unknown OIDC groups and replaces the user's OIDC group memberships,
+	// revokes the session named to rotate, records the new session within
+	// its idle and absolute timeouts, updates when the user last signed
+	// in, and records the events: user.provisioned for a new account,
+	// group.added for each new group, and auth.signed_in with the groups
+	// applied. It returns the new session with its user's name, theme,
+	// roles and effective actions, and fails with an error wrapping
+	// ErrNotFound if the account is disabled.
+	SignInOIDC(ctx context.Context, in OIDCSignIn) (Session, error)
 	// UseSession returns the session a cookie's token hash names, with
 	// its user's name, theme, roles and effective actions, or an error
 	// wrapping ErrNotFound if there is none, it is revoked or past
@@ -282,9 +297,12 @@ type Store interface {
 	// UpdateRole sets a custom role's description and replaces its action
 	// set, and records it (RoleUpdatedEvent), in one transaction. It
 	// fails with an error wrapping ErrNotFound if no such role is
-	// recorded, and with an error wrapping ErrSystemRole if the role is
-	// a built-in, which is immutable.
-	UpdateRole(ctx context.Context, by audit.By, name, description string, actions []string) (Role, error)
+	// recorded, with an error wrapping ErrSystemRole if the role is a
+	// built-in, which is immutable, and with an error wrapping
+	// ErrLastAdmin, changing nothing, if removing the admin action from
+	// the role would leave no enabled administrator and allowLastAdmin is
+	// false.
+	UpdateRole(ctx context.Context, by audit.By, name, description string, actions []string, allowLastAdmin bool) (Role, error)
 	// DeleteRole deletes a custom role and its action set, and records
 	// it (RoleDeletedEvent), in one transaction. It fails with an error
 	// wrapping ErrNotFound if no such role is recorded, with an error
@@ -304,27 +322,32 @@ type Store interface {
 	// wrapping ErrLastAdmin, changing nothing, unless allowLastAdmin.
 	RevokeUserRole(ctx context.Context, by audit.By, username, role string, allowLastAdmin bool) error
 	// ListGroups returns every group, sorted by name, each with its
-	// mapped roles.
+	// source and mapped roles.
 	ListGroups(ctx context.Context) ([]Group, error)
 	// CreateGroup records a local group and its event (GroupAddedEvent),
 	// in one transaction. It fails with an error wrapping
 	// ErrInvalidRoleName if the name isn't one, and with an error saying
-	// so if a group of that name is recorded.
+	// so if a local group of that name is recorded.
 	CreateGroup(ctx context.Context, by audit.By, name string) (Group, error)
-	// DeleteGroup deletes a group and its role mappings, and records it
-	// (GroupRemovedEvent), in one transaction. It fails with an error
-	// wrapping ErrNotFound if no such group is recorded.
-	DeleteGroup(ctx context.Context, by audit.By, name string) error
+	// DeleteGroup deletes a group, its role mappings and its memberships,
+	// and records it (GroupRemovedEvent), in one transaction. It fails
+	// with an error wrapping ErrNotFound if no such group is recorded,
+	// and with an error wrapping ErrLastAdmin, changing nothing, if the
+	// group's mappings are the only source of the admin action for the
+	// last enabled administrator and allowLastAdmin is false.
+	DeleteGroup(ctx context.Context, by audit.By, source, name string, allowLastAdmin bool) error
 	// GrantGroupRole maps a recorded role to a group and records it
 	// (GroupRoleGrantedEvent), in one transaction. It fails with an
 	// error wrapping ErrNotFound if the group or the role isn't
 	// recorded, and with an error saying so if the mapping is recorded.
-	GrantGroupRole(ctx context.Context, by audit.By, group, role string) error
+	GrantGroupRole(ctx context.Context, by audit.By, source, name, role string) error
 	// RevokeGroupRole unmaps a role from a group and records it
 	// (GroupRoleRevokedEvent), in one transaction. It fails with an
 	// error wrapping ErrNotFound if the group isn't recorded or the
-	// mapping isn't.
-	RevokeGroupRole(ctx context.Context, by audit.By, group, role string) error
+	// mapping isn't, and with an error wrapping ErrLastAdmin, changing
+	// nothing, if the mapping is the only source of the admin action for
+	// the last enabled administrator and allowLastAdmin is false.
+	RevokeGroupRole(ctx context.Context, by audit.By, source, name, role string, allowLastAdmin bool) error
 	// RecordEvents records audit events, all of them or none, for actions
 	// that change nothing else TrueUp records, such as a write to NetBox.
 	// It returns an error, recording nothing, if an event isn't as

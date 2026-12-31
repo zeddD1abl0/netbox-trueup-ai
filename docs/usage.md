@@ -41,7 +41,8 @@ netbox-trueup-ai serve
 
 `serve` opens and migrates the database, listens on `web.listen` (by default `127.0.0.1:8080`), and serves the web UI: sign-in and sign-out, the home page, `/healthz`, the theme switcher and the embedded JavaScript and CSS. Every page but the sign-in page, `/healthz` and the static assets requires signing in; an unauthenticated visit is redirected to `/signin`, and sent back where it was going afterwards. When no account exists yet, `/` shows a setup page explaining how to create the first administrator with `netbox-trueup-ai user create --admin`. Accounts holding the `admin` action also get the administration pages — `/admin/users`, `/admin/roles` and `/admin/groups` — which do everything the `user` and `role` commands do (see [Managing users](#managing-users) and [Managing roles](#managing-roles)).
 
-- **Sign in and sign out.** `GET /signin` shows the sign-in form; signing in sets a session cookie and lands on the page a redirect came from, when that page is a safe local path. Sign-out is a POST from the sidebar. Sign-ins, failed sign-ins and sign-outs are audited, and failed sign-ins are rate limited per address and per address-and-username. Sessions expire when idle (`auth.session.idle_timeout`) and absolutely (`auth.session.absolute_timeout`); see [Authentication](configuration.md#authentication).
+- **Sign in and sign out.** `GET /signin` shows the sign-in form, and a "Sign in with OpenID Connect" link when `auth.oidc.enabled` is true; with local sign-in off, the form is replaced by the link. Signing in sets a session cookie and lands on the page a redirect came from, when that page is a safe local path. Sign-out is a POST from the sidebar. Sign-ins, failed sign-ins and sign-outs are audited, and failed sign-ins are rate limited per address and per address-and-username; OpenID Connect starts and callbacks are rate limited per address too. Sessions expire when idle (`auth.session.idle_timeout`) and absolutely (`auth.session.absolute_timeout`); see [Authentication](configuration.md#authentication).
+- **OpenID Connect.** With `auth.oidc.enabled`, the first successful sign-in provisions an account with no roles, and the provider's groups become groups with source `oidc` on the Groups page. Map those groups to roles there; nothing is granted by default. A local account of the same name is never taken over: the OIDC account gets a suffixed username instead. The provider's discovery document is read on the first sign-in attempt, not at startup.
 - **Themes.** The sidebar switches between the built-in `netbox` (default), `light` and `dark` themes. A signed-in user's choice is saved to their account; unauthenticated pages keep it in the `trueup_theme` cookie. `web.theme` sets the default.
 - **HTTPS and mTLS.** By default `serve` listens with plain HTTP for an upstream reverse proxy. With `web.tls.enabled`, it listens with HTTPS directly, using `web.tls.cert_file` and `web.tls.key_file`; `web.tls.min_version` sets the lowest TLS version (`1.2` by default, or `1.3`). With `web.tls.client_ca_file`, clients must present a certificate signed by one of the CAs in that file (mTLS). Certificates, keys and the client CA are read and checked when settings load, so a bad file is a configuration error (exit 3); rotating them needs a restart. There is no way to turn off certificate verification.
 - **Trusted proxies.** `web.trusted_proxies` lists the CIDRs of reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted. Headers from any other address are ignored. `X-Forwarded-For` is walked from right to left, skipping trusted addresses; the first untrusted address is the client, or the leftmost if all are trusted. A malformed header is ignored and the connection's address is used. `X-Forwarded-Proto` is trusted only from a trusted proxy, and only `http` or `https` is accepted. `X-Forwarded-Host`, `Forwarded` and `X-Real-IP` are never trusted; redirects use `web.base_url` or relative paths. The resolved client address is used for logging, rate limiting and, from step 30, audit events.
@@ -77,7 +78,7 @@ web:
 
 ## Managing users
 
-The web UI signs people in with local accounts until other sign-in methods arrive. The first account — an administrator — is made at the command line:
+The web UI signs people in with local accounts and, when configured, OpenID Connect. The first account — an administrator — is made at the command line:
 
 ```sh
 netbox-trueup-ai user create --admin alice
@@ -87,16 +88,17 @@ netbox-trueup-ai user create --admin alice
 
 ```console
 $ netbox-trueup-ai user list
-USERNAME  STATUS   ROLES          CREATED              LAST SIGN-IN
-alice     enabled  administrator  2026-12-21T09:00:00Z  2026-12-21T09:15:00Z
-bob       enabled  -              2026-12-21T09:05:00Z  -
+USERNAME  KIND   STATUS   ROLES          CREATED              LAST SIGN-IN
+alice     local  enabled  administrator  2026-12-21T09:00:00Z  2026-12-21T09:15:00Z
+bob       oidc   enabled  -              2026-12-21T09:05:00Z  2026-12-21T09:20:00Z
 ```
 
-- **`user passwd <username>`** prompts for a new password and revokes the account's web sessions, so every device signs in again.
-- **`user disable <username>`** stops the account signing in and revokes its sessions; its sign-ins are refused while it stays disabled.
-- **`user delete <username>`** removes the account, its sessions and its role grants.
-- **`user grant <username> <role>`** and **`user revoke <username> <role>`** add and remove one role grant. A user's actions are the union of the actions of all their roles, so a grant or revoke takes effect on the account's next request; no session is revoked, and the change is audited.
-- **The last enabled administrator** — the only enabled account holding the `admin` action, through any role — can't be disabled, deleted, or stripped of it by a revoke that would leave no one, while `auth.local.enabled` is true, so no one loses their way in; create another administrator first. While local accounts are off the guard lifts, since sign-in no longer depends on them.
+- **`user passwd <username>`** prompts for a new password and revokes the account's web sessions, so every device signs in again. It refuses an OpenID Connect account, whose password isn't TrueUp's to change.
+- **`user disable <username>`** stops the account signing in and revokes its sessions; its sign-ins are refused while it stays disabled. It works on both local and OpenID Connect accounts.
+- **`user delete <username>`** removes the account, its sessions and its role grants. It works on both kinds.
+- **`user grant <username> <role>`** and **`user revoke <username> <role>`** add and remove one role grant. A user's actions are the union of the actions of all their roles and their groups' mappings, so a grant or revoke takes effect on the account's next request; no session is revoked, and the change is audited.
+- **OpenID Connect accounts** are provisioned on their first successful sign-in, with no roles; `user list` shows them with kind `oidc`, and `--output json` includes `kind`. Their groups come from the provider's groups claim and are mapped to roles on the Groups page; a group removed from the claim stops granting on the next sign-in. A local account and an OIDC account for the same person are separate rows, so an identity provider can never take over a local administrator.
+- **The last enabled administrator** — the only enabled account holding the `admin` action, through any role or group mapping — can't be disabled, deleted, or stripped of it by a revoke, a role update or a group change that would leave no one, while `auth.local.enabled` is true, so no one loses their way in; create another administrator first. While local accounts are off the guard lifts, since sign-in no longer depends on them.
 - **`auth.local.enabled` off** makes `user create` and `user passwd` refuse; `user list`, `user disable` and `user delete` still work, which is how local accounts are removed once another method signs people in. `serve` refuses to start while no sign-in method is enabled (exit 3).
 - Every change is recorded in the audit log as the operating system user running the command; `--output json` gives the same results as JSON. See [configuration.md](configuration.md#authentication) for the settings and how sessions work.
 

@@ -95,6 +95,11 @@ const (
 	defaultAuthPasswordMinLength      = 12
 	minAuthPasswordMinLength          = 8
 	maxAuthPasswordMinLength          = 128
+	// defaultAuthOIDCScopes is comma-separated because kindList defaults
+	// are split on commas, as the environment and flags give them.
+	defaultAuthOIDCScopes      = "openid,profile,email"
+	defaultAuthOIDCGroupsClaim = "groups"
+	maxAuthOIDCGroupsClaim     = 128
 )
 
 // Defaults and bounds of each source's limits (docs/configuration.md).
@@ -332,6 +337,41 @@ var settings = []setting{
 		apply: func(ld *loader, st *Settings, r resolved) {
 			st.Auth.Password.MinLength = ld.integer(r, minAuthPasswordMinLength, maxAuthPasswordMinLength, defaultAuthPasswordMinLength)
 		},
+	},
+	{
+		key: "auth.oidc.enabled", kind: kindBool, flag: true, def: "false",
+		usage: "let people sign in with an OpenID Connect provider; given alone, true",
+		apply: func(_ *loader, st *Settings, r resolved) { st.Auth.OIDC.Enabled = r.str == "true" },
+	},
+	{
+		key: "auth.oidc.issuer", kind: kindString, flag: true,
+		usage: "OpenID Connect issuer URL, such as https://idp.example.com",
+		apply: func(ld *loader, st *Settings, r resolved) { st.Auth.OIDC.Issuer = ld.oidcIssuer(r) },
+	},
+	{
+		key: "auth.oidc.client_id", kind: kindString, flag: true,
+		usage: "OpenID Connect client ID",
+		apply: func(ld *loader, st *Settings, r resolved) { st.Auth.OIDC.ClientID = ld.oidcClientID(r) },
+	},
+	{
+		key: "auth.oidc.client_secret", kind: kindString, secret: true, flag: true,
+		usage: "file to read the OpenID Connect client secret from",
+		apply: func(ld *loader, st *Settings, r resolved) { st.Auth.OIDC.ClientSecret = ld.oidcClientSecret(r) },
+	},
+	{
+		key: "auth.oidc.scopes", kind: kindList, flag: true, def: defaultAuthOIDCScopes,
+		usage: "comma-separated OpenID Connect scopes to request; must include openid",
+		apply: func(ld *loader, st *Settings, r resolved) { st.Auth.OIDC.Scopes = ld.oidcScopes(r) },
+	},
+	{
+		key: "auth.oidc.groups_claim", kind: kindString, flag: true, def: defaultAuthOIDCGroupsClaim,
+		usage: "ID token claim that lists the user's groups",
+		apply: func(ld *loader, st *Settings, r resolved) { st.Auth.OIDC.GroupsClaim = ld.oidcGroupsClaim(r) },
+	},
+	{
+		key: "auth.oidc.redirect_url", kind: kindString, flag: true,
+		usage: "callback URL registered with the provider (default: web.base_url plus /auth/oidc/callback)",
+		apply: func(ld *loader, st *Settings, r resolved) { st.Auth.OIDC.RedirectURL = ld.oidcRedirectURL(r) },
 	},
 	{
 		key: "sources", kind: kindSources,

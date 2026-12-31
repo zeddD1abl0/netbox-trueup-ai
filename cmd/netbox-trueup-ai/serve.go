@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/zeddD1abl0/netbox-trueup-ai/internal/auth"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/config"
 	"github.com/zeddD1abl0/netbox-trueup-ai/internal/web"
 )
@@ -25,6 +26,10 @@ func newServeCommand(a *app) *cobra.Command {
 		Use:   "serve",
 		Short: "Serve the web UI",
 		Long: `Serve NetBox TrueUp AI's web UI on the address web.listen names.
+
+People sign in with local accounts while auth.local.enabled is true and with
+OpenID Connect while auth.oidc.enabled is true; at least one must be on.
+OpenID Connect discovery runs on the first sign-in attempt, not at startup.
 
 By default the web UI is served over plain HTTP for an upstream reverse proxy.
 With web.tls.enabled, serve listens with HTTPS directly, using web.tls.cert_file
@@ -52,11 +57,27 @@ func (a *app) serve(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	// serve needs a way for people to sign in. Only local accounts exist
-	// so far; OpenID Connect, SAML and proxy authentication arrive in
-	// later steps (docs/adr/0046-sign-in-methods-and-proxy-authentication.md).
-	if !cfg.Settings.Auth.Local.Enabled {
-		return configError{errors.New("no sign-in method is enabled: set auth.local.enabled to true; OpenID Connect, SAML and proxy authentication arrive in later steps")}
+	// serve needs a way for people to sign in: local accounts, OpenID
+	// Connect, or both. SAML and proxy authentication arrive in later
+	// steps (docs/adr/0046-sign-in-methods-and-proxy-authentication.md).
+	if !cfg.Settings.Auth.Local.Enabled && !cfg.Settings.Auth.OIDC.Enabled {
+		return configError{errors.New("no sign-in method is enabled: set auth.local.enabled or auth.oidc.enabled to true; SAML and proxy authentication arrive in later steps")}
+	}
+	var oidcClient *auth.OIDC
+	if cfg.Settings.Auth.OIDC.Enabled {
+		o := cfg.Settings.Auth.OIDC
+		oidcClient, err = auth.NewOIDC(auth.OIDCConfig{
+			Issuer:       o.Issuer,
+			ClientID:     o.ClientID,
+			ClientSecret: o.ClientSecret.Reveal(),
+			Scopes:       o.Scopes,
+			GroupsClaim:  o.GroupsClaim,
+			RedirectURL:  o.RedirectURLFor(cfg.Settings.Web.BaseURL),
+		})
+		if err != nil {
+			return configError{fmt.Errorf("configure OpenID Connect: %w", err)}
+		}
+		a.logger.Info("OpenID Connect sign-in enabled", "issuer", o.Issuer, "client_id", o.ClientID)
 	}
 	s, _, err := a.openStore(ctx, cfg)
 	if err != nil {
@@ -119,6 +140,7 @@ func (a *app) serve(cmd *cobra.Command) error {
 		TrustedProxies:    cfg.Settings.Web.TrustedProxies,
 		Logger:            a.logger,
 		Auth:              s,
+		OIDC:              oidcClient,
 		Session:           cfg.Settings.Auth.Session,
 		LocalEnabled:      cfg.Settings.Auth.Local.Enabled,
 		PasswordMinLength: cfg.Settings.Auth.Password.MinLength,
